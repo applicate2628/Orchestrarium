@@ -244,6 +244,51 @@ class SkillWorkflowProbeTests(unittest.TestCase):
         self.assertEqual(len(result["skill_sha256"]), 64)
         self.assertTrue(all(case["criteria"][0] not in msg for msg in observed))
 
+    def test_real_resolver_delivery_requires_exact_open_request(self):
+        case = probe.load_cases()["mesh-importer"]
+        identity = "pack:" + case["skill"]
+        skill = probe.ROOT / "src.codex" / "skills" / case["skill"] / "SKILL.md"
+        original_open = Path.read_bytes
+        expected = original_open(skill)
+        body = "Exact skill read result:\n" + expected.decode("utf-8-sig") + "\nAnswer the original task now. Do not invoke tools."
+        for choice, opened, read, calls in (
+            (identity, identity, "confirmed", 3),
+            (identity, "pack:review-changes", "not-requested", 2),
+            ("pack:review-changes", identity, "not-run", 1),
+        ):
+            with self.subTest(choice=choice, opened=opened):
+                events = []
+                messages_seen = []
+                def fake_worker(messages):
+                    events.append("receiver")
+                    messages_seen.append(messages)
+                    if len(messages_seen) == 1:
+                        return "complete", json.dumps({"skill_id": choice})
+                    if len(messages_seen) == 2:
+                        return "complete", json.dumps({"open_skill": opened})
+                    self.assertEqual(messages[-1], {"role": "user", "content": body})
+                    return "complete", "fixture acknowledgement"
+
+                def read_bytes(path):
+                    if path == skill:
+                        events.append("opened")
+                    return original_open(path)
+
+                with patch.object(Path, "read_bytes", read_bytes):
+                    result = probe.evaluate(case, fake_worker)
+                self.assertIn(identity, result["offered"])
+                self.assertEqual(result["read"], read)
+                self.assertEqual(len(messages_seen), calls)
+                for messages in messages_seen[:2]:
+                    self.assertTrue(all(item["content"] != body for item in messages))
+                if read == "confirmed":
+                    self.assertEqual(events, ["receiver", "receiver", "opened", "receiver"])
+                    self.assertEqual(result["skill_sha256"], probe.hashlib.sha256(expected).hexdigest())
+                    self.assertEqual(result["task_answer"], "fixture acknowledgement")
+                else:
+                    self.assertEqual(events, ["receiver"] * calls)
+                    self.assertNotIn("skill_sha256", result)
+
     def test_selection_does_not_count_as_read(self):
         case = probe.load_cases()["mesh-importer"]
         target = "pack:" + case["skill"]
