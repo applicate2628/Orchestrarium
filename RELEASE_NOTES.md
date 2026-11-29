@@ -7,6 +7,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-11-29
 
+- On Windows, retry scanner source capture once from scratch when only the directory timestamp races the open. File identity, later currentness checks, and a second refusal remain unchanged.
 - Avoid rebuilding publication scan input: capture the review data separately, serialize the final native packet once, and report fixed preparation or finalization labels on provenance failures. Fresh range and native-object checks, currentness and refusals remain in force.
 - Remove repeated parsing or encoding in ledger replay, archived-work-item receipts, recovery receipts, SDK child-choice metadata and publication path locators. Existing wire formats, hashes, review authority and publication rules are unchanged.
 

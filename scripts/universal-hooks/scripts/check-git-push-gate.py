@@ -1763,6 +1763,11 @@ def _open_windows_source(path: Path, *, owned_fds: list[int] | None = None) -> i
     return _open_windows_path(path, directory=False, owned_fds=owned_fds)
 
 
+class _ScannerDirectoryMetadataDrift(ValueError):
+    def __init__(self) -> None:
+        super().__init__("directory-open-identity")
+
+
 def _capture_directory(
     path: Path, *, owned_fds: list[int] | None = None,
 ) -> tuple[int, tuple[int, ...]]:
@@ -1785,6 +1790,9 @@ def _capture_directory(
     try:
         opened_identity = _directory_identity(os.fstat(fd))
         if opened_identity != path_identity:
+            # Only the timestamp may differ, and the stable object ID must exist.
+            if os.name == "nt" and path_identity[1] and opened_identity[:-1] == path_identity[:-1]:
+                raise _ScannerDirectoryMetadataDrift()
             raise ValueError("directory-open-identity")
         return fd, opened_identity
     except BaseException as primary:
@@ -1999,6 +2007,17 @@ def _capture_path_components(
 
 
 def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
+    try:
+        return _capture_source_closure_once()
+    except _ScannerDirectoryMetadataDrift as exc:
+        if exc.__cause__ is not None or getattr(exc, "publication_gate_descriptor_cleanup_failures", ()):
+            raise
+    # Restart before any scan exists. Do not reuse the locator or any captured
+    # handle, ignore a new mismatch, or retry rechecks during a scan.
+    return _capture_source_closure_once()
+
+
+def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     gate = Path(os.path.abspath(__file__))
     layout, logical_root = _layout_for_gate(gate)
     locator = _observe_root_locator(gate, layout, logical_root)
