@@ -854,7 +854,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
         (other_origin / "reviewed-exceptions.json").write_bytes(policy.canonical_document(1, [record_a]))
     # Both versions share actual old roots. A deletion of this same commit
     # now leaves no newly disclosed commit and cannot authorize publication.
-    v3_only = scenario.startswith("v3-only-")
+    zero_union = scenario.startswith("zero-union-")
     wire = f"HEAD {commit} refs/heads/first {old}\n".encode()
     if zero_union:
         wire += f"(delete) {'0' * 40} refs/heads/retired {commit}\n".encode()
@@ -919,7 +919,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
             result = owner._native_pre_push_main(["origin", str(remote)])
             assert "_orchestrarium_publication_review_policy_v1" not in sys.modules
             assert "_orchestrarium_linked_runtime_subroots_v1" not in sys.modules
-    if v3_only:
+    if zero_union:
         # Shared receiver scope removes the former V3/V4 asymmetry. Neither
         # an active nor a revoked grant can turn empty coverage into authority.
         assert result == 2 and "PS-MSG-COVERAGE" in errors.getvalue()

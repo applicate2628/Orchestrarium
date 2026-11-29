@@ -158,7 +158,17 @@ class _ScannerFindingDenied(PrRouteDenied):
         self.sample = tuple((*key, count) for key, count in sorted(counts.items()))
 
 
+class _NativeScanProvenanceDenied(PrRouteDenied):
+    """Report only the fixed capture step, never exception or input text."""
+
+    def __init__(self, step: str) -> None:
+        super().__init__("PGG-SCAN-PROVENANCE")
+        self.step = step
+
+
 def _format_scanner_refusal(exc: PrRouteDenied) -> str:
+    if type(exc) is _NativeScanProvenanceDenied:
+        return f" Capture step: {exc.step}."
     if type(exc) is _ScannerFindingDenied and exc.sample:
         counts = "; ".join(f"{kind} {category}={count}" for kind, category, count in exc.sample)
         return f" Scanner finding sample: {counts}."
@@ -408,19 +418,22 @@ class CapturedReviewModules:
 
 
 @dataclass(frozen=True)
-class CapturedReviewPayload:
+class CapturedReviewInputs:
     modules: CapturedReviewModules
     snapshot: object
     snapshot_id: str
     repository_observation: object
     repository: object | None
     origin_is_outside_repository: bool
-    payload_bytes: bytes
-    payload_sha256: str
-
     @property
     def policy_module(self) -> object:
         return self.modules.policy_module
+
+
+@dataclass(frozen=True)
+class CapturedReviewPayload(CapturedReviewInputs):
+    payload_bytes: bytes
+    payload_sha256: str
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{64}", self.snapshot_id) is None:
@@ -2294,14 +2307,13 @@ def _capture_repository_observation(
     return observation
 
 
-def _capture_review_payload(
+def _capture_review_inputs(
     modules: CapturedReviewModules,
-    closure: CanonicalSourceClosure,
     selected_root: Path,
     git_executable: str,
     *,
     require_repository: bool = False,
-) -> CapturedReviewPayload:
+) -> CapturedReviewInputs:
     policy_module = modules.policy_module
     if (
         sys.modules.get("_orchestrarium_publication_review_policy_v1")
@@ -2345,17 +2357,40 @@ def _capture_review_payload(
         if type(origin_is_outside) is not bool:
             raise ValueError("policy-origin-exclusion")
 
+    return CapturedReviewInputs(
+        modules, snapshot, snapshot_id, repository_observation, repository, origin_is_outside
+    )
+
+
+def _encode_captured_review(
+    closure: CanonicalSourceClosure, review: CapturedReviewInputs,
+    *, native_push: dict | None = None, receiver_scope=None,
+) -> CapturedReviewPayload:
     review_document = {
         "schemaVersion": 1,
-        "repositoryObservation": repository_observation,
-        "snapshot": snapshot,
-        "snapshotId": snapshot_id,
+        "repositoryObservation": review.repository_observation,
+        "snapshot": review.snapshot,
+        "snapshotId": review.snapshot_id,
     }
-    payload = _closure_payload(closure, review_document, policy_module.C)
-    return CapturedReviewPayload(
-        modules, snapshot, snapshot_id, repository_observation, repository,
-        origin_is_outside, payload, hashlib.sha256(payload).hexdigest(),
+    payload = _closure_payload(
+        closure, review_document, review.policy_module.C,
+        native_push=native_push, receiver_scope=receiver_scope,
     )
+    return CapturedReviewPayload(
+        review.modules, review.snapshot, review.snapshot_id, review.repository_observation,
+        review.repository, review.origin_is_outside_repository, payload,
+        hashlib.sha256(payload).hexdigest(),
+    )
+
+
+def _capture_review_payload(
+    modules: CapturedReviewModules, closure: CanonicalSourceClosure, selected_root: Path,
+    git_executable: str, *, require_repository: bool = False,
+) -> CapturedReviewPayload:
+    review = _capture_review_inputs(
+        modules, selected_root, git_executable, require_repository=require_repository,
+    )
+    return _encode_captured_review(closure, review)
 
 
 def _decode_used_decisions(
@@ -3357,31 +3392,42 @@ def _run_authoritative_scan(
     primary_failure: BaseException | None = None
     try:
         try:
+            capture_step = "scanner-source"
             fds, closure_before = _capture_source_closure()
+            capture_step = "interpreter-identity"
             interpreter_before = _interpreter_identity()
             if closure_before.interpreter_identity != interpreter_before:
                 raise ValueError("interpreter-capture")
+            capture_step = "review-modules"
             modules = _load_captured_review_modules(closure_before)
-            captured_review = _capture_review_payload(
-                modules, closure_before, Path(repository_workdir), git_exe,
-                **({"require_repository": True} if native is not None else {}),
-            )
-            if native is not None:
+            capture_step = "review-input"
+            if native is None:
+                captured_review = _capture_review_payload(
+                    modules, closure_before, Path(repository_workdir), git_exe
+                )
+            else:
+                review = _capture_review_inputs(
+                    modules, Path(repository_workdir), git_exe, require_repository=True
+                )
+                capture_step = "native-input-binding"
                 request, native_binding = _native_push_selection(
-                    native, captured_review.repository_observation, modules.policy_module.C,
+                    native, review.repository_observation, modules.policy_module.C,
                     repository_workdir=repository_workdir, git_exe=git_exe,
                     receiver_scope=receiver_scope,
                 )
                 if native_objects:
                     binding = native_binding
-                document = _strict_json(captured_review.payload_bytes.decode("ascii"), dict, "PGG-SCAN-PROVENANCE")["review"]
-                payload = _closure_payload(closure_before, document, modules.policy_module.C, native_push=request, receiver_scope=receiver_scope)
-                captured_review = replace(captured_review, payload_bytes=payload, payload_sha256=hashlib.sha256(payload).hexdigest())
+                capture_step = "scan-payload"
+                captured_review = _encode_captured_review(
+                    closure_before, review, native_push=request, receiver_scope=receiver_scope
+                )
         except PrRouteDenied:
             raise
         except Exception as exc:
             if hasattr(exc, "publication_review_query_results"):
                 raise PrRouteDenied(prefix + "-SCAN-EXECUTION") from exc
+            if native is not None:
+                raise _NativeScanProvenanceDenied(capture_step) from None
             raise PrRouteDenied(prefix + "-SCAN-PROVENANCE") from None
         invocation_id = secrets.token_hex(32)
         attempt_id = secrets.token_hex(16)
@@ -3486,7 +3532,7 @@ def _run_authoritative_scan(
                 except BaseException:
                     pass
                 raise primary_failure from cleanup_failures[0]
-            failure = PrRouteDenied(prefix + "-SCAN-PROVENANCE")
+            failure = (_NativeScanProvenanceDenied("scan-finalization") if native is not None else PrRouteDenied(prefix + "-SCAN-PROVENANCE"))
             try:
                 setattr(
                     failure,

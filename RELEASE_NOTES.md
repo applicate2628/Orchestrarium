@@ -5,6 +5,11 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-11-29
+
+- Avoid rebuilding publication scan input: capture the review data separately, serialize the final native packet once, and report fixed preparation or finalization labels on provenance failures. Fresh range and native-object checks, currentness and refusals remain in force.
+- Remove repeated parsing or encoding in ledger replay, archived-work-item receipts, recovery receipts, SDK child-choice metadata and publication path locators. Existing wire formats, hashes, review authority and publication rules are unchanged.
+
 ## 2026-11-25
 
 - Batch commit metadata reads for large Windows publication scans. The ordinary push still scans only the objects being introduced to the receiver, with the same findings and review rules.
