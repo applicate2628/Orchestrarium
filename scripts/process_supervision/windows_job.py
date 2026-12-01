@@ -264,6 +264,7 @@ class WindowsJobClosureV1:
     job_terminated: bool
     handles_closed: bool
     issues: tuple[str, ...]
+    stop_termination_failed: bool = False
 
     @property
     def complete(self) -> bool:
@@ -373,7 +374,13 @@ class WindowsJobProcessV1:
             self._issues.append("WJOB-JOB-TERMINATE")
         return terminated
 
-    def settle(self, deadline: float, *, terminate: bool = False) -> WindowsJobClosureV1:
+    def settle(
+        self,
+        deadline: float,
+        *,
+        terminate: bool = False,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> WindowsJobClosureV1:
         if self._closure is not None:
             return self._closure
         if not math.isfinite(deadline):
@@ -381,14 +388,23 @@ class WindowsJobProcessV1:
         if terminate:
             self.terminate_job()
         active_zero = self._handles["job"] is None and self._pid == 0
+        stop_termination_failed = False
         try:
             while self._handles["job"] is not None:
                 if self._active_processes() == 0:
                     active_zero = True
                     break
                 now = time.monotonic()
-                if not self._job_terminated and now >= deadline - 0.25:
-                    self.terminate_job()
+                if not self._job_terminated:
+                    stop = stop_requested is not None and stop_requested()
+                    if stop:
+                        stop_requested = None
+                        if not self.terminate_job():
+                            stop_termination_failed = True
+                            self._close_handle("job")
+                            break
+                    elif now >= deadline - 0.25:
+                        self.terminate_job()
                 if now >= deadline:
                     self._issues.append("WJOB-JOB-NONEMPTY")
                     break
@@ -421,7 +437,7 @@ class WindowsJobProcessV1:
         self._closure = WindowsJobClosureV1(
             self._exit_code, self._exit_code is not None or self._pid == 0, active_zero,
             self._job_terminated, not any(self._handles.values()) and not any(self._fds.values()),
-            tuple(self._issues),
+            tuple(self._issues), stop_termination_failed=stop_termination_failed,
         )
         return self._closure
 

@@ -887,3 +887,63 @@ def test_process_exit_waits_for_readers_without_spinning(monkeypatch) -> None:
         release_reader.set()
         request.capture_sink_binding.close()
         assert owner.close().outcome == "closed"
+
+
+
+@pytest.mark.parametrize("terminate_fails", [False, True])
+def test_cancel_after_eof_stops_silent_owned_descendant(monkeypatch, terminate_fails) -> None:
+    """Cancellation still reaches the Job after the direct process and pipes finish."""
+    runner = _load_runner()
+    cancel = threading.Event()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    original_query = job_type._active_processes
+
+    def observe_active(self):
+        active = original_query(self)
+        if active and self.poll() is not None:
+            cancel.set()
+        return active
+
+    monkeypatch.setattr(job_type, "_active_processes", observe_active)
+    parent = (
+        "import subprocess, sys;"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+    )
+    request = _request(runner, (sys.executable, "-c", parent))
+    request = runner.dataclasses.replace(
+        request, cancellation_probe=cancel.is_set, settle_policy=runner.SettlePolicyV1(2.0)
+    )
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    attempts = []
+
+    class Probe:
+        def TerminateJobObject(self, *args):
+            # Really terminate the owned fixture even when simulating an
+            # inconclusive native result; never leave a child for the host.
+            assert cancel.is_set()
+            result = native.TerminateJobObject(*args)
+            attempts.append(result)
+            return 0 if terminate_fails else result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    try:
+        result = owner.run(request)
+        assert cancel.is_set(), "never observed a silent live owned process after direct exit"
+        assert result.target_exit_code == 0
+        assert attempts and attempts[0]
+        if terminate_fails:
+            assert result.failure_id == "PSV1-JOB-TERMINATE"
+            assert result.tree.settlement_state == "AMBIGUOUS"
+        else:
+            assert result.tree.tree_empty is True
+            assert result.resources_closed
+            assert result.failure_id == "PSV1-CANCELLED"
+    finally:
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"

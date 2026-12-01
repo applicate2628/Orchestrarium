@@ -3205,6 +3205,21 @@ class _WindowsBackendV1:
                 if tree_settlement_first_cause is None:
                     tree_settlement_first_cause = cause
 
+        def observe_execution_stop(now: float) -> bool:
+            nonlocal failure_id, stage, cancelled, timed_out
+            if failure_id is not None:
+                return False
+            if dialogue is None and (
+                lifecycle.cancelled or (
+                    request.cancellation_probe is not None
+                    and request.cancellation_probe()
+                )
+            ):
+                failure_id, stage, cancelled = "PSV1-CANCELLED", "cancellation", True
+            elif now >= request.deadline_monotonic:
+                failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
+            return failure_id is not None
+
         def record_job_closure(closure: Any) -> None:
             nonlocal direct_reaped, exit_code, settlement, job_handle_closed
             nonlocal primary_thread_closed
@@ -3216,7 +3231,9 @@ class _WindowsBackendV1:
             primary_thread_closed = closure.handles_closed
             if closure.issues:
                 issues.extend(closure.issues)
-            if not closure.complete:
+            if closure.stop_termination_failed:
+                record_job_termination_failure()
+            elif not closure.complete:
                 record_tree_failure(TreeSettlementCauseV1.JOB_CLOSURE_INCOMPLETE)
             elif closure.job_terminated:
                 record_tree_failure(TreeSettlementCauseV1.JOB_REQUIRED_TERMINATION)
@@ -3266,11 +3283,14 @@ class _WindowsBackendV1:
                 return job_process.terminate_job()
             return True
 
-        def last_close_after_terminate_failure() -> None:
+        def record_job_termination_failure() -> None:
             nonlocal failure_id, stage, settlement
             failure_id = "PSV1-JOB-TERMINATE"
             stage = "tree-settlement"
             settlement = "AMBIGUOUS"
+
+        def last_close_after_terminate_failure() -> None:
+            record_job_termination_failure()
             if job_process is not None:
                 job_process._close_handle("job")
 
@@ -3463,13 +3483,8 @@ class _WindowsBackendV1:
                         stage, timed_out = "deadline", True
                     else:
                         stage = "stdin-delivery"
-                elif dialogue is None and (lifecycle.cancelled or (
-                    request.cancellation_probe is not None
-                    and request.cancellation_probe()
-                )):
-                    failure_id, stage, cancelled = "PSV1-CANCELLED", "cancellation", True
-                elif now >= request.deadline_monotonic:
-                    failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
+                else:
+                    observe_execution_stop(now)
                 if failure_id:
                     if not terminate_job():
                         last_close_after_terminate_failure()
@@ -3519,7 +3534,10 @@ class _WindowsBackendV1:
             if any(thread.is_alive() for thread in reader_threads) or (writer_thread and writer_thread.is_alive()):
                 issues.append("PSV1-RESOURCE-CLOSE")
             if job_process is not None:
-                record_job_closure(job_process.settle(phase_deadline()))
+                record_job_closure(job_process.settle(
+                    phase_deadline(),
+                    stop_requested=lambda: observe_execution_stop(time.monotonic()),
+                ))
         except ProcessSupervisionError as exc:
             if failure_id is None:
                 failure_id, stage = exc.failure_id, exc.terminal_stage
