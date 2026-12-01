@@ -1129,19 +1129,22 @@ class BoundedCaptureV1:
     def io_failed(self) -> bool:
         return self._io_failed.is_set()
 
+    @property
+    def is_hook_health_spool(self) -> bool:
+        return (
+            type(self.sink) is CaptureSinkBindingV1
+            and self.sink._sink_id == "hook-health-spool-v1"
+            and self.sink._hook_health_capability is not None
+            and self.sink._hook_health_capability.consumed
+        )
+
     def feed(self, stream: str, data: bytes) -> None:
         if stream not in self._streams or not isinstance(data, bytes):
             raise ProcessSupervisionError("PSV1-CAPTURE-IO", "execution")
         with self._lock:
             target = self._streams[stream]
             target.observe(data)
-            hook_stdout = (
-                type(self.sink) is CaptureSinkBindingV1
-                and self.sink._sink_id == "hook-health-spool-v1"
-                and self.sink._hook_health_capability is not None
-                and self.sink._hook_health_capability.consumed
-                and stream == "stdout"
-            )
+            hook_stdout = stream == "stdout" and self.is_hook_health_spool
             remaining = self.policy.aggregate_persisted_limit - self._persisted
             per_stream_limit = getattr(
                 self.policy, "per_stream_persisted_limit", None
@@ -3134,6 +3137,17 @@ def _result_from_parts(
         outcome = "supervisor-failure"
         failure_id = "PSV1-RESOURCE-CLOSE"
         stage = "resource-cleanup"
+    # Capture is part of hook-health success. The execution deadline leaves
+    # a distinct settlement reserve; neither can be renewed by a late sink.
+    finished = time.monotonic()
+    if (
+        outcome == "success"
+        and backend == "windows-job-v1"
+        and capture.is_hook_health_spool
+        and finished >= request.deadline_monotonic + request.settle_policy.timeout_seconds
+    ):
+        outcome, failure_id, stage = "supervisor-failure", "PSV1-DEADLINE", "deadline"
+        timed_out = True
     return ProcessResultV1(
         1,
         SETTLED_EVENT_ID,
@@ -3147,7 +3161,7 @@ def _result_from_parts(
         exit_code,
         timed_out,
         cancelled,
-        max(0.0, time.monotonic() - started),
+        max(0.0, finished - started),
         StdinObservationV1(
             int(stdin_state.get("expected", len(request.stdin_bytes or b""))),
             int(stdin_state.get("written", 0)),

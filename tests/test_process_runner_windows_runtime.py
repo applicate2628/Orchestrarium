@@ -1111,3 +1111,56 @@ def test_windows_hook_spool_write_does_not_delay_native_stop(tmp_path) -> None:
         assert result.failure_id == "PSV1-DEADLINE"
         assert result.tree.tree_empty is True and result.resources_closed
         assert stopped_before_release, "native stop waited for unrelated storage completion"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows hook-health output")
+@pytest.mark.parametrize("flush_phase", ["on-time", "reserve", "expired"])
+def test_windows_hook_spool_success_requires_timely_output(tmp_path, flush_phase) -> None:
+    runner = _load_runner()
+    script = tmp_path / "check-hook-health.py"
+    script.write_text("print('controlled', flush=True)\n", encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def flush(self):
+            entered.set()
+            if not release.wait(6.0):
+                raise RuntimeError("fixture release guard")
+            self.raw.flush()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    executable = Path(sys.executable).resolve()
+    environment = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        deadline = time.monotonic() + 3.0
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=environment, deadline_monotonic=deadline,
+            settle_timeout_seconds=0.6, stdout_spool=ControlledSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5), "ordinary flush did not begin before the deadline"
+                if flush_phase != "on-time":
+                    release_at = deadline + (0.8 if flush_phase == "expired" else 0.05)
+                    time.sleep(max(0.0, release_at - time.monotonic()))
+            finally:
+                release.set()
+            result = work.result(timeout=5)
+        assert result.target_exit_code == 0
+        assert result.tree.tree_empty and result.resources_closed
+        if flush_phase == "expired":
+            assert (result.outcome, result.failure_id, result.timed_out) == (
+                "supervisor-failure", "PSV1-DEADLINE", True,
+            )
+        else:
+            assert (result.outcome, result.failure_id, result.timed_out) == ("success", None, False)

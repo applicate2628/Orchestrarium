@@ -15,6 +15,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   Native termination monitoring no longer waits for disk-backed capture. The runner
   retains unresolved cleanup and allows only one active close action per owned resource.
   Interrupted cleanup leaves live reader and writer descriptors with their owning threads.
+- On Windows, a hook-health check whose captured output finishes after its execution
+  deadline and settlement reserve no longer reports success when the child exits zero.
 
 ## 2026-11-24
 
