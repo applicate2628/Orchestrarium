@@ -890,30 +890,42 @@ def test_process_exit_waits_for_readers_without_spinning(monkeypatch) -> None:
 
 
 
-@pytest.mark.parametrize("terminate_fails", [False, True])
-def test_cancel_after_eof_stops_silent_owned_descendant(monkeypatch, terminate_fails) -> None:
-    """Cancellation still reaches the Job after the direct process and pipes finish."""
+@pytest.mark.parametrize("mode", ["natural", "cancel", "deadline", "terminate-failed"])
+def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> None:
+    """An empty Job completes normally; an active Job observes request stop."""
     runner = _load_runner()
-    cancel = threading.Event()
+    armed = threading.Event()
     job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
     original_query = job_type._active_processes
 
     def observe_active(self):
         active = original_query(self)
         if active and self.poll() is not None:
-            cancel.set()
+            armed.set()
         return active
 
     monkeypatch.setattr(job_type, "_active_processes", observe_active)
+    delay = 0.5 if mode == "natural" else 30
     parent = (
         "import subprocess, sys;"
-        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
+        f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({delay})'], "
         "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
     )
     request = _request(runner, (sys.executable, "-c", parent))
     request = runner.dataclasses.replace(
-        request, cancellation_probe=cancel.is_set, settle_policy=runner.SettlePolicyV1(2.0)
+        request,
+        cancellation_probe=armed.is_set if mode in {"cancel", "terminate-failed"} else None,
+        settle_policy=runner.SettlePolicyV1(2.0),
     )
+    if mode == "deadline":
+        class RunnerClock:
+            def monotonic(self):
+                return max(time.monotonic(), request.deadline_monotonic) if armed.is_set() else time.monotonic()
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        monkeypatch.setattr(runner, "time", RunnerClock())
     api = runner._WindowsKernelV1()
     native = api.k32
     attempts = []
@@ -922,10 +934,10 @@ def test_cancel_after_eof_stops_silent_owned_descendant(monkeypatch, terminate_f
         def TerminateJobObject(self, *args):
             # Really terminate the owned fixture even when simulating an
             # inconclusive native result; never leave a child for the host.
-            assert cancel.is_set()
+            assert armed.is_set()
             result = native.TerminateJobObject(*args)
             attempts.append(result)
-            return 0 if terminate_fails else result
+            return 0 if mode == "terminate-failed" else result
 
         def __getattr__(self, name):
             return getattr(native, name)
@@ -934,16 +946,26 @@ def test_cancel_after_eof_stops_silent_owned_descendant(monkeypatch, terminate_f
     owner = runner.ProcessRunnerV1(windows_api=api)
     try:
         result = owner.run(request)
-        assert cancel.is_set(), "never observed a silent live owned process after direct exit"
+        assert armed.is_set(), "never observed a silent live owned process after direct exit"
         assert result.target_exit_code == 0
-        assert attempts and attempts[0]
-        if terminate_fails:
+        if mode == "natural":
+            assert not attempts
+            assert result.failure_id is None
+            assert result.outcome == "success"
+            assert result.tree.tree_empty is True
+            assert result.resources_closed
+        elif mode == "terminate-failed":
+            assert attempts and attempts[0]
             assert result.failure_id == "PSV1-JOB-TERMINATE"
             assert result.tree.settlement_state == "AMBIGUOUS"
         else:
             assert result.tree.tree_empty is True
             assert result.resources_closed
-            assert result.failure_id == "PSV1-CANCELLED"
+            assert attempts and attempts[0]
+            assert result.failure_id == (
+                "PSV1-DEADLINE" if mode == "deadline" else "PSV1-CANCELLED"
+            )
+            assert result.timed_out is (mode == "deadline")
     finally:
         request.capture_sink_binding.close()
         assert owner.close().outcome == "closed"
