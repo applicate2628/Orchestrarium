@@ -792,3 +792,64 @@ def test_close_resource_has_one_claimant_when_native_close_is_running() -> None:
         assert first.result(timeout=2.0)
     assert not second and calls == [1]
     assert lifecycle.resource_state("receipt") == "CLOSED"
+
+
+
+def test_finalizer_leaves_transferred_fd_to_the_live_worker() -> None:
+    import threading
+
+    runner = _load_runner()
+    owner = runner.ProcessRunnerV1()
+    lifecycle = owner._begin_lifecycle()
+    unlock = threading.Event()
+    started = threading.Event()
+    calls = []
+    closed = []
+
+    def action(_remaining):
+        calls.append(threading.current_thread())
+
+    def use_fd():
+        started.set()
+        try:
+            if unlock.wait(3):
+                closed.append(lifecycle.close_resource(
+                    "reader-fd", time.monotonic() + 1, worker_finally=True,
+                ))
+        finally:
+            lifecycle.release_worker("reader")
+
+    lifecycle.register_resource("reader-fd", lambda _: None)
+    lifecycle.transfer_resource("reader-fd", action, state="FD_OWNED")
+    worker = threading.Thread(target=use_fd, daemon=True)
+    lifecycle.register_worker("reader", resource_name="reader-fd", thread=worker)
+    worker.start()
+    try:
+        assert started.wait(1)
+        observation = lifecycle.finalize_once(time.monotonic() + 0.5)
+        assert observation.state == "incomplete"
+        assert lifecycle.resource_state("reader-fd") == "FD_OWNED"
+        assert calls == []
+        owner._release_lifecycle(lifecycle)
+        assert owner.close().unsettled_run_token_sha256 == (lifecycle.token.sha256,)
+    finally:
+        unlock.set()
+        worker.join(2)
+    assert closed == [True] and calls == [worker]
+    assert lifecycle.observation is observation
+    assert owner.close().outcome == "closed"
+
+
+def test_unstarted_worker_can_withdraw_its_fd_claim() -> None:
+    import threading
+
+    runner = _load_runner()
+    lifecycle = runner.RunLifecycleV1(runner.RunTokenV1(b"\0" * 16, 1))
+    calls = []
+    lifecycle.register_resource("reader-fd", lambda _: None)
+    lifecycle.transfer_resource("reader-fd", lambda _: calls.append(1), state="FD_OWNED")
+    worker = threading.Thread(target=lambda: None)
+    lifecycle.register_worker("reader", resource_name="reader-fd", thread=worker)
+    lifecycle.release_worker("reader")
+    assert lifecycle.finalize_once(time.monotonic() + 1).resources_closed
+    assert calls == [1]

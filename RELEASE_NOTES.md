@@ -14,6 +14,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   Post-exit cleanup phases now share one cutoff instead of renewing it between waits.
   Native termination monitoring no longer waits for disk-backed capture. The runner
   retains unresolved cleanup and allows only one active close action per owned resource.
+  Interrupted cleanup leaves live reader and writer descriptors with their owning threads.
 
 ## 2026-11-24
 

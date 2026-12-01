@@ -795,6 +795,7 @@ class _LifecycleResourceV1:
     name: str
     action: Callable[[float], None]
     state: str = "OWNED"
+    fd_worker: tuple[str, threading.Thread] | None = None
 
 
 class RunLifecycleV1:
@@ -897,17 +898,31 @@ class RunLifecycleV1:
                 return None
         return self.finalize_once(deadline)
 
-    def register_worker(self, name: str) -> None:
+    def register_worker(
+        self, name: str, *, resource_name: str | None = None,
+        thread: threading.Thread | None = None,
+    ) -> None:
         with self._condition:
             if self._state != "not-started" or name in self._workers:
                 raise ProcessSupervisionError("PSV1-WORKER-LIMIT", "execution")
             if len(self._workers) >= MAX_IO_WORKERS:
                 raise ProcessSupervisionError("PSV1-WORKER-LIMIT", "execution")
+            if resource_name is not None or thread is not None:
+                resource = next(
+                    (entry for entry in self._resources if entry.name == resource_name), None
+                )
+                if (resource is None or thread is None
+                    or resource.state != "FD_OWNED" or resource.fd_worker is not None):
+                    raise ProcessSupervisionError("PSV1-DESCRIPTOR-OWNERSHIP", "resource-cleanup")
+                resource.fd_worker = (name, thread)
             self._workers.add(name)
 
     def release_worker(self, name: str) -> None:
         with self._condition:
             self._workers.discard(name)
+            for resource in self._resources:
+                if resource.fd_worker is not None and resource.fd_worker[0] == name:
+                    resource.fd_worker = None
             self._condition.notify_all()
 
     def register_resource(
@@ -945,14 +960,20 @@ class RunLifecycleV1:
                 self._observation.state, False, tuple(dict.fromkeys(issues))
             )
 
-    def close_resource(self, name: str, deadline: float) -> bool:
+    def close_resource(
+        self, name: str, deadline: float, *, worker_finally: bool = False,
+    ) -> bool:
         with self._condition:
             resource = next(
                 (item for item in reversed(self._resources) if item.name == name),
                 None,
             )
-            if resource is None:
+            if resource is None or resource.state == "CLOSED":
                 return True
+            if resource.fd_worker is not None and not (
+                worker_finally and resource.fd_worker[1] is threading.current_thread()
+            ):
+                return False
             while resource.state == "CLOSING":
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -2975,10 +2996,11 @@ def _dialogue_fd(
     deadline: float,
     cancellation_probe: CancellationProbeV1 | None,
 ) -> None:
-    channel = ProcessDialogueChannelV1(
-        fd, lines, lifecycle, deadline, cancellation_probe
-    )
+    channel: ProcessDialogueChannelV1 | None = None
     try:
+        channel = ProcessDialogueChannelV1(
+            fd, lines, lifecycle, deadline, cancellation_probe
+        )
         dialogue.handler(channel)
         observation.update(
             expected=channel.written_bytes,
@@ -2988,18 +3010,19 @@ def _dialogue_fd(
     except ProcessSupervisionError as exc:
         observation.update(
             failure=exc.failure_id,
-            written=channel.written_bytes,
+            written=channel.written_bytes if channel is not None else 0,
             complete=False,
         )
     except BaseException:
         observation.update(
             failure=_dialogue_failure_id(dialogue.protocol_id),
-            written=channel.written_bytes,
+            written=channel.written_bytes if channel is not None else 0,
             complete=False,
         )
     finally:
         if not lifecycle.close_resource(
-            resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS
+            resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS,
+            worker_finally=True,
         ):
             issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
 
@@ -3031,7 +3054,8 @@ def _reader_fd(
             dialogue_lines.finish()
         if lifecycle is not None and resource_name is not None:
             if not lifecycle.close_resource(
-                resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS
+                resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS,
+                worker_finally=True,
             ):
                 issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
         else:
@@ -3059,7 +3083,8 @@ def _writer_fd(
     finally:
         if lifecycle is not None and resource_name is not None:
             if not lifecycle.close_resource(
-                resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS
+                resource_name, time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS,
+                worker_finally=True,
             ):
                 issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
         else:
@@ -3325,10 +3350,9 @@ class _WindowsBackendV1:
                 job_process._close_handle("job")
 
         def start_worker(
-            name: str, target: Callable[..., None], args: tuple[Any, ...],
+            name: str, resource_name: str, target: Callable[..., None], args: tuple[Any, ...],
         ) -> threading.Thread:
             worker_name = f"{worker_prefix}{name}"
-            lifecycle.register_worker(worker_name)
 
             def run_worker() -> None:
                 try:
@@ -3337,6 +3361,7 @@ class _WindowsBackendV1:
                     lifecycle.release_worker(worker_name)
 
             thread = threading.Thread(target=run_worker, daemon=True)
+            lifecycle.register_worker(worker_name, resource_name=resource_name, thread=thread)
             try:
                 thread.start()
             except RuntimeError:
@@ -3455,7 +3480,7 @@ class _WindowsBackendV1:
                 (stderr_fd, "stderr", stderr_resource),
             ):
                 thread = start_worker(
-                    name, _reader_fd,
+                    name, resource_name, _reader_fd,
                     (
                         fd,
                         name,
@@ -3469,7 +3494,7 @@ class _WindowsBackendV1:
                 )
                 reader_threads.append(thread)
             writer_thread = start_worker(
-                "stdin", _dialogue_fd if dialogue is not None else _writer_fd,
+                "stdin", stdin_resource, _dialogue_fd if dialogue is not None else _writer_fd,
                 (
                     (
                         stdin_fd,
