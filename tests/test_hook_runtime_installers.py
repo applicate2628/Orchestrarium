@@ -1163,3 +1163,105 @@ def test_hook_health_pending_file_is_disposed_only_after_operation(
         time.sleep(0.01)
     assert not paths[0].exists()
     assert len(closes) == 1
+
+
+
+@pytest.mark.parametrize("binary", (False, True))
+@pytest.mark.parametrize("progress", (1, 0))
+def test_hook_health_parent_stdout_requires_complete_replay(monkeypatch, binary, progress):
+    received = []
+    class Sink:
+        def write(self, value):
+            received.append(value[:progress])
+            return progress
+        def flush(self):
+            pass
+    destination = Sink()
+    if binary:
+        destination.buffer = destination
+    monkeypatch.setattr(PRODUCTION_INSTALLER.sys, "stdout", destination)
+    if progress:
+        PRODUCTION_INSTALLER._write_parent_stdout("\u00e9!".encode())
+        assert received == ([b"\xc3", b"\xa9", b"!"] if binary else ["\u00e9", "!"])
+    else:
+        with pytest.raises(OSError, match="replay"):
+            PRODUCTION_INSTALLER._write_parent_stdout(b"hello")
+
+
+@pytest.mark.parametrize("value", ("\u00e9", "\u20ac", "\U0001f680"))
+def test_hook_health_text_stdout_decodes_split_utf8(tmp_path, monkeypatch, value):
+    import io
+    i = PRODUCTION_INSTALLER
+    program = _write_health_program(tmp_path, stdout=("A" + value + "Z").encode())
+    out = io.StringIO()
+    monkeypatch.setattr(i.sys, "stdout", out)
+    monkeypatch.setattr(i, "_HOOK_HEALTH_CHUNK_BYTES", 1)
+    result = i._run_hook_health_bounded([str(program)], tmp_path, program)
+    assert result.returncode == 0
+    assert out.getvalue() == "A" + value + "Z"
+
+
+def test_hook_health_text_stdout_rejects_incomplete_final_utf8(tmp_path, monkeypatch):
+    import io
+    i = PRODUCTION_INSTALLER
+    program = _write_health_program(tmp_path, stdout=b"A\xf0\x9f\x9a")
+    out = io.StringIO()
+    monkeypatch.setattr(i.sys, "stdout", out)
+    monkeypatch.setattr(i, "_HOOK_HEALTH_CHUNK_BYTES", 1)
+    with pytest.raises(i._InstallFailure) as failure:
+        i._run_hook_health_bounded([str(program)], tmp_path, program)
+    assert isinstance(failure.value.__cause__, UnicodeDecodeError)
+    assert failure.value.__cause__.object == b"\xf0\x9f\x9a"
+    assert out.getvalue() == "A"
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_posix_hook_health_keeps_primary_and_closes_stderr(tmp_path, monkeypatch, close_fails):
+    from types import SimpleNamespace
+    i = PRODUCTION_INSTALLER
+    program = tmp_path / "owned.py"
+    program.write_text("pass", encoding="utf-8")
+    primary = i._hook_health_failure("primary test failure")
+    closed = []
+    def bind(_pid):
+        raise primary
+    def close():
+        closed.append(True)
+        if close_fails:
+            raise OSError("DO_NOT_RENDER_RAW_PATH")
+    proc = SimpleNamespace(pid=1, stderr=SimpleNamespace(close=close))
+    owner = SimpleNamespace(popen_kwargs={}, bind_process_group=bind,
+                            settle=lambda *a, **kw: SimpleNamespace(complete=False))
+    monkeypatch.setattr(i.PosixProcessGroupOwnerV1, "acquire", lambda: owner)
+    monkeypatch.setattr(i.subprocess, "Popen", lambda *a, **kw: proc)
+    with (tmp_path / "spool").open("w+b") as spool:
+        with pytest.raises(i._InstallFailure) as exc:
+            i._run_posix_hook_health_child([str(program)], tmp_path, program, {}, spool, time.monotonic() + 10)
+    assert closed == [True]
+    assert exc.value is primary
+    exc.value.add_note("DO_NOT_RENDER_RAW_NOTE")
+    message = i._installer_failure_text(exc.value)
+    assert message.startswith("E_HOOK_HEALTH_FAILED | context=health |")
+    expected = "process-group-unsettled"
+    if close_fails:
+        expected += ",stderr-close-failed"
+    assert message.split(" | ").count("hook-health-cleanup=" + expected) == 1
+    assert "DO_NOT_RENDER_RAW_PATH" not in message
+    assert "DO_NOT_RENDER_RAW_NOTE" not in message
+    assert "primary test failure" not in message
+
+
+def test_hook_health_formatter_ignores_untyped_cleanup_and_renders_typed_wrapped_cause():
+    i = PRODUCTION_INSTALLER
+    cause = OSError("DO_NOT_RENDER_RAW_PATH")
+    error = i._hook_health_failure(cause)
+    cause._posix_hook_health_cleanup = "DO_NOT_RENDER_UNTYPED"
+    error.add_note("DO_NOT_RENDER_RAW_NOTE")
+    bare = i._installer_failure_text(error)
+    assert "hook-health-cleanup=" not in bare
+    assert "DO_NOT_RENDER" not in bare
+    cause._posix_hook_health_cleanup = i._PosixHookHealthCleanup(False, True)
+    message = i._installer_failure_text(error)
+    assert message.startswith("E_HOOK_HEALTH_FAILED | context=health |")
+    assert "hook-health-cleanup=stderr-close-failed" in message.split(" | ")
+    assert "DO_NOT_RENDER" not in message
