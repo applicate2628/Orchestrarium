@@ -3419,14 +3419,16 @@ class _WindowsBackendV1:
             nonlocal failure_id, stage, timed_out
             if failure_id is not None:
                 return False
+            deadline = request.deadline_monotonic
+            owner_cancelled = dialogue is None and lifecycle.cancelled
             if dialogue is None and (
-                lifecycle.cancelled or (
-                    request.cancellation_probe is not None
-                    and request.cancellation_probe()
-                )
+                (owner_cancelled and lifecycle.cancelled_before(deadline))
+                # The independent external probe has no timestamp.
+                or (request.cancellation_probe is not None and request.cancellation_probe())
             ):
                 record_cancellation()
-            elif now >= request.deadline_monotonic:
+            elif owner_cancelled or now >= deadline:
+                # A late owner timestamp proves expiry even if now was sampled earlier.
                 failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
             return failure_id is not None
 

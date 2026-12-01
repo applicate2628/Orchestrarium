@@ -890,17 +890,32 @@ def test_process_exit_waits_for_readers_without_spinning(monkeypatch) -> None:
 
 
 
-@pytest.mark.parametrize("mode", ["natural", "cancel", "deadline", "terminate-failed"])
+@pytest.mark.parametrize(
+    "mode", ["natural", "cancel", "deadline", "terminate-failed",
+             "owner-before", "owner-after", "owner-after-probe"],
+)
 def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> None:
     """An empty Job completes normally; an active Job observes request stop."""
     runner = _load_runner()
     armed = threading.Event()
     job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
     original_query = job_type._active_processes
+    late_owner = mode in {"owner-after", "owner-after-probe"}
+    owner_mode = mode == "owner-before" or late_owner
+    timeout_expected = mode in {"deadline", "owner-after"}
+    lifecycle = None
 
     def observe_active(self):
         active = original_query(self)
         if active and self.poll() is not None:
+            if owner_mode and not armed.is_set():
+                assert lifecycle is not None
+                if late_owner:
+                    while (remaining := request.deadline_monotonic - time.monotonic()) > 0:
+                        time.sleep(remaining)
+                else:
+                    assert time.monotonic() < request.deadline_monotonic
+                lifecycle.request_cancel()
             armed.set()
         return active
 
@@ -913,12 +928,12 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
     )
     request = _request(
         runner, (sys.executable, "-c", parent),
-        deadline=2.5 if mode == "deadline" else 8.0,
+        deadline=2.5 if timeout_expected or late_owner else 8.0,
     )
     request = runner.dataclasses.replace(
         request,
-        cancellation_probe=armed.is_set if mode in {"cancel", "terminate-failed"} else None,
-        settle_policy=runner.SettlePolicyV1(5.0 if mode == "deadline" else 2.0),
+        cancellation_probe=armed.is_set if mode in {"cancel", "terminate-failed", "owner-after-probe"} else None,
+        settle_policy=runner.SettlePolicyV1(5.0 if timeout_expected or late_owner else 2.0),
     )
     api = runner._WindowsKernelV1()
     native = api.k32
@@ -938,8 +953,10 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
 
     api.k32 = Probe()
     owner = runner.ProcessRunnerV1(windows_api=api)
+    if owner_mode:
+        lifecycle = owner._begin_lifecycle()
     try:
-        result = owner.run(request)
+        result = owner.run(request, lifecycle=lifecycle)
         assert armed.is_set(), "never observed a silent live owned process after direct exit"
         assert result.target_exit_code == 0
         if mode == "natural":
@@ -957,9 +974,10 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
             assert result.resources_closed
             assert attempts and attempts[0]
             assert result.failure_id == (
-                "PSV1-DEADLINE" if mode == "deadline" else "PSV1-CANCELLED"
+                "PSV1-DEADLINE" if timeout_expected else "PSV1-CANCELLED"
             )
-            assert result.timed_out is (mode == "deadline")
+            assert result.timed_out is timeout_expected
+            assert result.cancelled is not timeout_expected
     finally:
         request.capture_sink_binding.close()
         closed = owner.close()
