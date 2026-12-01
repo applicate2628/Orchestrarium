@@ -652,6 +652,9 @@ def test_hook_health_preserves_interruption_after_runner_cleanup(
     cleanup_types: list[type[BaseException] | None] = []
 
     class FakeCapture:
+        def defer_hook_health_disposal(self, _disposer) -> bool:
+            return False
+
         def bytes_for(self, _stream: str) -> bytes:
             return b""
 
@@ -1079,3 +1082,84 @@ def test_posix_hook_health_accepts_already_exited_descendants(tmp_path: Path) ->
     )
     assert completed.returncode == 0
     assert not Path('/proc', marker.read_text()).exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows spool custody")
+@pytest.mark.parametrize("blocked_operation", ["write", "flush", "none"])
+def test_hook_health_pending_file_is_disposed_only_after_operation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_operation: str,
+) -> None:
+    import concurrent.futures
+    import threading
+
+    helper = tmp_path / "check-hook-health.py"
+    helper.write_text(
+        "import time\nprint('controlled', flush=True)\n"
+        + ("time.sleep(5)\n" if blocked_operation == "write" else ""),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(PRODUCTION_INSTALLER, "_HOOK_HEALTH_DEADLINE_SECONDS", 3.0)
+    monkeypatch.setattr(PRODUCTION_INSTALLER, "_HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS", 0.6)
+    real_spool = PRODUCTION_INSTALLER.tempfile.NamedTemporaryFile
+    entered, release, closed = (threading.Event() for _ in range(3))
+    paths, closes, flushes = [], [], []
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def _stall(self, operation):
+            if operation == blocked_operation:
+                entered.set()
+                if not release.wait(7):
+                    raise RuntimeError("fixture release guard")
+
+        def write(self, data):
+            self._stall("write")
+            return self.raw.write(data)
+
+        def flush(self):
+            flushes.append(threading.current_thread())
+            self._stall("flush")
+            return self.raw.flush()
+
+        def close(self):
+            closes.append(threading.current_thread())
+            try:
+                return self.raw.close()
+            finally:
+                closed.set()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    def open_spool(*args, **kwargs):
+        raw = real_spool(*args, **{**kwargs, "dir": tmp_path})
+        paths.append(Path(raw.name))
+        return ControlledSpool(raw)
+
+    monkeypatch.setattr(PRODUCTION_INSTALLER.tempfile, "NamedTemporaryFile", open_spool)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as execution:
+        future = execution.submit(
+            PRODUCTION_INSTALLER._run_hook_health_bounded, [str(helper)], tmp_path, helper,
+        )
+        if blocked_operation == "none":
+            assert future.result(timeout=5).returncode == 0
+            assert len(flushes) == 1
+            assert len(closes) == 1 and paths and not paths[0].exists()
+            return
+        try:
+            assert entered.wait(2), "the installer did not reach the controlled file operation"
+            with pytest.raises(PRODUCTION_INSTALLER._InstallFailure) as failure:
+                future.result(timeout=3.8)
+            assert failure.value.stable_id == "E_HOOK_HEALTH_FAILED"
+            assert "PSV1-DEADLINE" in str(failure.value.cause)
+            assert not closed.is_set() and paths[0].is_file()
+        finally:
+            release.set()
+        assert closed.wait(2.0), "the late owner did not release the output file"
+    until = time.monotonic() + 2.0
+    while paths[0].exists() and time.monotonic() < until:
+        time.sleep(0.01)
+    assert not paths[0].exists()
+    assert len(closes) == 1

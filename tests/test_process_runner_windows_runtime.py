@@ -1157,10 +1157,106 @@ def test_windows_hook_spool_success_requires_timely_output(tmp_path, flush_phase
                 release.set()
             result = work.result(timeout=5)
         assert result.target_exit_code == 0
-        assert result.tree.tree_empty and result.resources_closed
+        assert result.tree.tree_empty
+        assert result.resources_closed is (flush_phase != "expired")
         if flush_phase == "expired":
             assert (result.outcome, result.failure_id, result.timed_out) == (
                 "supervisor-failure", "PSV1-DEADLINE", True,
             )
         else:
             assert (result.outcome, result.failure_id, result.timed_out) == ("success", None, False)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows hook-health output")
+@pytest.mark.parametrize("blocked_operation", ["write", "flush"])
+@pytest.mark.parametrize("observe_only", [False, True], ids=["terminal", "snapshot"])
+def test_windows_hook_spool_deadline_returns_while_io_is_pending(
+    tmp_path, blocked_operation, observe_only, monkeypatch,
+):
+    runner = _load_runner()
+    captures = []
+    capture_class = runner.BoundedCaptureV1
+
+    class ObservedCapture(capture_class):
+        def __init__(self, policy, sink=None):
+            super().__init__(policy, sink)
+            if sink is not None:
+                captures.append(self)
+
+    if observe_only:
+        monkeypatch.setattr(runner, "BoundedCaptureV1", ObservedCapture)
+    script = tmp_path / "check-hook-health.py"
+    script.write_text(
+        "import time\nprint('controlled', flush=True)\n"
+        + ("time.sleep(4)\n" if blocked_operation == "write" else ""),
+        encoding="utf-8",
+    )
+    entered, release, flushed = threading.Event(), threading.Event(), threading.Event()
+    flush_calls = []
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def _stall(self, operation):
+            if operation == blocked_operation:
+                entered.set()
+                if not release.wait(7.0):
+                    raise RuntimeError("fixture release guard")
+
+        def write(self, data):
+            self._stall("write")
+            return self.raw.write(data)
+
+        def flush(self):
+            flush_calls.append(threading.current_thread())
+            self._stall("flush")
+            self.raw.flush()
+            flushed.set()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    executable = Path(sys.executable).resolve()
+    environment = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        deadline = time.monotonic() + 3.0
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=environment, deadline_monotonic=deadline,
+            settle_timeout_seconds=0.6, stdout_spool=ControlledSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5), "the controlled regular-file operation did not start"
+                if observe_only:
+                    capture = captures[-1]
+                    assert capture.is_hook_health_spool
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as snapshot_pool:
+                        observation = snapshot_pool.submit(capture.snapshot)
+                        try:
+                            stdout = observation.result(timeout=0.5)["stdout"]
+                            assert stdout.observed_bytes > 0
+                            if blocked_operation == "write":
+                                assert stdout.persisted_bytes == 0
+                                assert stdout.sink_reference is None
+                            else:
+                                assert stdout.persisted_bytes == stdout.observed_bytes
+                        finally:
+                            release.set()
+                    return
+                result = work.result(timeout=max(0.01, deadline + 1.0 - time.monotonic()))
+                assert not raw.closed
+                assert result.failure_id == "PSV1-DEADLINE" and result.timed_out
+                assert result.tree.tree_empty and not result.resources_closed
+                pending = owner.close()
+                assert pending.unsettled_run_token_sha256 == (result.run_token_sha256,)
+            finally:
+                release.set()
+        assert flushed.wait(2.0), "deferred owner did not finish after the fixture released"
+        assert len(flush_calls) == 1
+        assert work.result(timeout=5) is result

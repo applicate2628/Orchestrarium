@@ -17,6 +17,9 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   Interrupted cleanup leaves live reader and writer descriptors with their owning threads.
 - On Windows, a hook-health check whose captured output finishes after its execution
   deadline and settlement reserve no longer reports success when the child exits zero.
+  If storage is still busy, the check returns its deadline failure without closing
+  a file still in use. Its owner disposes of the file once the pending operation ends.
+  A successful Windows check reuses the already-flushed output for replay.
 
 ## 2026-11-24
 

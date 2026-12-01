@@ -12427,6 +12427,15 @@ def _run_hook_health_bounded(
     env = _installer_child_environment()
     spool = None
     spool_path: Path | None = None
+    capture = None
+
+    def dispose_spool() -> None:
+        try:
+            if spool is not None:
+                spool.close()
+        finally:
+            if spool_path is not None:
+                spool_path.unlink(missing_ok=True)
 
     try:
         spool = tempfile.NamedTemporaryFile(
@@ -12517,7 +12526,8 @@ def _run_hook_health_bounded(
         if successful:
             if stderr_probe:
                 raise _hook_health_failure("successful health child wrote stderr")
-            spool.flush()
+            if capture is None:
+                spool.flush()
             spool.seek(0)
             while True:
                 chunk = spool.read(_HOOK_HEALTH_CHUNK_BYTES)
@@ -12547,12 +12557,8 @@ def _run_hook_health_bounded(
     finally:
         if spool is not None:
             try:
-                spool.close()
-            except BaseException:
-                pass
-        if spool_path is not None:
-            try:
-                spool_path.unlink(missing_ok=True)
+                if capture is None or not capture.defer_hook_health_disposal(dispose_spool):
+                    dispose_spool()
             except BaseException:
                 pass
 

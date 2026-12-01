@@ -429,6 +429,12 @@ class HookHealthSpoolCaptureSinkV1:
         }
         self._closed = False
         self._lock = threading.Lock()
+        self._file_lock = threading.Lock()
+        self._file_users = 0
+        self._abandoned = False
+        self._disposer: Callable[[], None] | None = None
+        self._disposal_done: threading.Event | None = None
+        self._disposal_failed = False
         self._capability: HookHealthCapabilityV1 | None = None
 
     def _bind_capability(
@@ -440,31 +446,90 @@ class HookHealthSpoolCaptureSinkV1:
             )
         self._capability = capability
 
+    def _begin_file_use(self) -> bool:
+        with self._lock:
+            if self._abandoned or self._closed:
+                return False
+            self._file_users += 1
+            return True
+
+    def _end_file_use(self) -> None:
+        with self._lock:
+            self._file_users -= 1
+            if self._file_users or self._disposer is None:
+                return
+            disposer, self._disposer = self._disposer, None
+            done = self._disposal_done
+        assert done is not None
+        try:
+            disposer()
+        except Exception:
+            with self._lock:
+                self._disposal_failed = True
+        finally:
+            done.set()
+
+    def defer_stdout_disposal(self, disposer: Callable[[], None]) -> bool:
+        """Give an active file user the sole right to dispose of abandoned output."""
+        with self._lock:
+            if self._abandoned:
+                return True
+            self._abandoned = True
+            if not self._file_users:
+                return False
+            self._disposer = disposer
+            self._disposal_done = threading.Event()
+            return True
+
     def write(self, stream: str, data: bytes) -> int:
+        if not self._begin_file_use():
+            raise OSError("sink unavailable")
+        try:
+            return self._write_admitted(stream, data)
+        finally:
+            self._end_file_use()
+
+    def _write_admitted(self, stream: str, data: bytes) -> int:
         capability = self._capability
         if capability is None:
             raise OSError("hook-health capability unavailable")
         capability.verify_sink(self, require_consumed=True)
-        with self._lock:
-            if self._closed or stream not in self._digests:
-                raise OSError("sink unavailable")
-            if stream == "stdout":
+        if stream == "stdout":
+            with self._file_lock:
+                with self._lock:
+                    if self._closed:
+                        raise OSError("sink unavailable")
                 written = self._stdout_spool.write(data)
                 if written != len(data):
                     raise OSError("short stdout spool write")
-            else:
-                if len(self._stderr) + len(data) > HOOK_HEALTH_STDERR_LIMIT_BYTES:
-                    raise OSError("stderr probe exceeded sink contract")
-                self._stderr.extend(data)
-                written = len(data)
+                with self._lock:
+                    self._digests[stream].update(data)
+                return written
+        with self._lock:
+            if self._closed or stream != "stderr":
+                raise OSError("sink unavailable")
+            if len(self._stderr) + len(data) > HOOK_HEALTH_STDERR_LIMIT_BYTES:
+                raise OSError("stderr probe exceeded sink contract")
+            self._stderr.extend(data)
             self._digests[stream].update(data)
-            return written
+            return len(data)
 
     def close(self) -> None:
+        with self._file_lock:
+            if self._begin_file_use():
+                try:
+                    self._stdout_spool.flush()
+                    with self._lock:
+                        self._closed = True
+                finally:
+                    self._end_file_use()
         with self._lock:
-            if not self._closed:
-                self._stdout_spool.flush()
-                self._closed = True
+            done = self._disposal_done
+        if done is not None:
+            done.wait()
+            with self._lock:
+                if self._disposal_failed:
+                    raise OSError("hook-health output disposal failed")
 
     def bytes_for(self, stream: str) -> bytes:
         with self._lock:
@@ -557,13 +622,8 @@ class HookHealthCapabilityV1:
         require_consumed: bool,
     ) -> None:
         with self._lock:
-            valid = (
-                sink is self._sink
-                and (self._consumed or not require_consumed)
-                and _hook_spool_identity(sink._stdout_spool)
-                == self._spool_identity
-            )
-        if not valid:
+            valid = sink is self._sink and (self._consumed or not require_consumed)
+        if not valid or _hook_spool_identity(sink._stdout_spool) != self._spool_identity:
             raise OSError("hook-health sink capability mismatch")
 
 
@@ -579,6 +639,12 @@ class CaptureSinkBindingV1:
 
     def close(self) -> None:
         self._sink.close()
+
+    def defer_hook_health_disposal(self, disposer: Callable[[], None]) -> bool:
+        return (
+            type(self._sink) is HookHealthSpoolCaptureSinkV1
+            and self._sink.defer_stdout_disposal(disposer)
+        )
 
     def bytes_for(self, stream: str) -> bytes:
         return self._sink.bytes_for(stream)
@@ -796,6 +862,8 @@ class _LifecycleResourceV1:
     action: Callable[[float], None]
     state: str = "OWNED"
     fd_worker: tuple[str, threading.Thread] | None = None
+    deferred: bool = False
+    finished_at: float | None = None
 
 
 class RunLifecycleV1:
@@ -926,14 +994,14 @@ class RunLifecycleV1:
             self._condition.notify_all()
 
     def register_resource(
-        self, name: str, action: Callable[[float], None]
+        self, name: str, action: Callable[[float], None], *, deferred: bool = False,
     ) -> None:
         with self._condition:
             if self._state != "not-started" or any(
                 resource.name == name for resource in self._resources
             ):
                 raise ProcessSupervisionError("PSV1-INTERNAL", "resource-cleanup")
-            self._resources.append(_LifecycleResourceV1(name, action))
+            self._resources.append(_LifecycleResourceV1(name, action, deferred=deferred))
 
     def transfer_resource(
         self,
@@ -974,36 +1042,64 @@ class RunLifecycleV1:
                 worker_finally and resource.fd_worker[1] is threading.current_thread()
             ):
                 return False
-            while resource.state == "CLOSING":
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                self._condition.wait(remaining)
-            if resource.state == "CLOSED":
-                return True
+            if resource.state == "CLOSING":
+                return self._wait_for_close(resource, deadline)
             if resource.state == "CLOSE_UNCERTAIN":
                 return False
             resource.state = "CLOSING"
-        remaining = max(0.0, deadline - time.monotonic())
+        if not resource.deferred:
+            return self._perform_resource_close(resource, deadline)
         try:
-            resource.action(remaining)
-            with self._condition:
-                resource.state = "CLOSED"
-                self._condition.notify_all()
-            return True
+            threading.Thread(
+                target=self._perform_resource_close, args=(resource, deadline),
+                name="orche-resource-close", daemon=True,
+            ).start()
+        except RuntimeError:
+            self._complete_resource_close(resource, False)
+            return False
+        with self._condition:
+            return self._wait_for_close(resource, deadline)
+
+    def _wait_for_close(self, resource: _LifecycleResourceV1, deadline: float) -> bool:
+        while resource.state == "CLOSING":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._condition.wait(remaining)
+        return resource.state == "CLOSED"
+
+    def _perform_resource_close(self, resource: _LifecycleResourceV1, deadline: float) -> bool:
+        try:
+            resource.action(max(0.0, deadline - time.monotonic()))
         except BaseException:
-            with self._condition:
-                resource.state = "CLOSE_UNCERTAIN"
+            self._complete_resource_close(resource, False)
+            return False
+        self._complete_resource_close(resource, True)
+        return True
+
+    def _complete_resource_close(self, resource: _LifecycleResourceV1, complete: bool) -> None:
+        finished_at = time.monotonic()
+        with self._condition:
+            resource.finished_at = finished_at
+            resource.state = "CLOSED" if complete else "CLOSE_UNCERTAIN"
+            if not complete:
                 issues = (*self._observation.cleanup_issues, "PSV1-RESOURCE-CLOSE")
                 self._observation = FinalizerObservationV1(
-                    self._observation.state,
-                    False,
-                    tuple(dict.fromkeys(issues)),
+                    self._observation.state, False, tuple(dict.fromkeys(issues)),
                 )
-                self._condition.notify_all()
-            return False
+            self._condition.notify_all()
 
-    def finalize_once(self, deadline: float) -> FinalizerObservationV1:
+    def resource_finished_by(self, name: str, deadline: float) -> bool:
+        with self._condition:
+            return any(
+                resource.name == name and resource.finished_at is not None
+                and resource.finished_at < deadline
+                for resource in self._resources
+            )
+
+    def finalize_once(
+        self, deadline: float, *, deferred_deadline: float | None = None,
+    ) -> FinalizerObservationV1:
         with self._condition:
             if self._state in {"complete", "incomplete"}:
                 return self._observation
@@ -1022,10 +1118,13 @@ class RunLifecycleV1:
             if resource.state == "CLOSE_UNCERTAIN":
                 issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
                 continue
-            if time.monotonic() >= deadline:
+            cutoff = deadline
+            if resource.deferred and deferred_deadline is not None:
+                cutoff = deferred_deadline
+            if not resource.deferred and time.monotonic() >= cutoff:
                 issues.append("PSV1-RUNNER-CLOSE-INCOMPLETE")
                 continue
-            if not self.close_resource(resource.name, deadline):
+            if not self.close_resource(resource.name, cutoff):
                 issues.append("PSV1-RESOURCE-CLOSE")
         with self._condition:
             issues.extend(self._observation.cleanup_issues)
@@ -1120,6 +1219,7 @@ class BoundedCaptureV1:
         self._limit_crossed = threading.Event()
         self._io_failed = threading.Event()
         self._lock = threading.Lock()
+        self._spool_stdout_lock = threading.Lock()
 
     @property
     def limit_crossed(self) -> bool:
@@ -1141,17 +1241,33 @@ class BoundedCaptureV1:
     def feed(self, stream: str, data: bytes) -> None:
         if stream not in self._streams or not isinstance(data, bytes):
             raise ProcessSupervisionError("PSV1-CAPTURE-IO", "execution")
+        if stream == "stdout" and self.is_hook_health_spool:
+            # Serialize the spool writes, not observations or stderr capture.
+            assert self.sink is not None
+            with self._spool_stdout_lock:
+                target = self._streams[stream]
+                with self._lock:
+                    target.observe(data)
+                if data:
+                    try:
+                        if self.sink.write(stream, data) != len(data):
+                            raise OSError("short capture sink write")
+                    except BaseException:
+                        self._io_failed.set()
+                        return
+                    with self._lock:
+                        target.persist(data)
+            return
         with self._lock:
             target = self._streams[stream]
             target.observe(data)
-            hook_stdout = stream == "stdout" and self.is_hook_health_spool
             remaining = self.policy.aggregate_persisted_limit - self._persisted
             per_stream_limit = getattr(
                 self.policy, "per_stream_persisted_limit", None
             )
             if per_stream_limit is not None:
                 remaining = min(remaining, per_stream_limit - target.persisted)
-            accepted = data if hook_stdout else data[: max(0, remaining)]
+            accepted = data[: max(0, remaining)]
             if accepted:
                 try:
                     if self.sink is not None:
@@ -1162,8 +1278,7 @@ class BoundedCaptureV1:
                     self._io_failed.set()
                     return
                 target.persist(accepted)
-                if not hook_stdout:
-                    self._persisted += len(accepted)
+                self._persisted += len(accepted)
             if len(accepted) != len(data):
                 target.truncated = True
                 self._limit_crossed.set()
@@ -1179,7 +1294,12 @@ class BoundedCaptureV1:
                     tail_bytes=bytes(item.tail),
                     digest=item.digest.hexdigest(),
                     sink_reference=(
-                        self.sink.reference_digest(name) if self.sink is not None else None
+                        self.sink.reference_digest(name)
+                        if self.sink is not None and not (
+                            name == "stdout" and self.is_hook_health_spool
+                            and item.observed != item.persisted
+                        )
+                        else None
                     ),
                 )
                 for name, item in self._streams.items()
@@ -3651,7 +3771,24 @@ class _WindowsBackendV1:
                 issues.append("PSV1-RESOURCE-CLOSE")
             finalization = lifecycle.observation
         else:
-            finalization = lifecycle.finalize_once(final_cleanup_deadline())
+            spool_cutoff = (
+                request.deadline_monotonic + request.settle_policy.timeout_seconds
+                if capture.is_hook_health_spool else None
+            )
+            native_cutoff = final_cleanup_deadline()
+            finalization = lifecycle.finalize_once(
+                native_cutoff,
+                deferred_deadline=(
+                    spool_cutoff if failure_id is None or spool_cutoff is None
+                    else min(spool_cutoff, native_cutoff)
+                ),
+            )
+            if (
+                failure_id is None and spool_cutoff is not None
+                and time.monotonic() >= spool_cutoff
+                and not lifecycle.resource_finished_by("capture-sink", spool_cutoff)
+            ):
+                failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
         issues.extend(finalization.cleanup_issues)
         resources_closed = not any(handles.values()) and not issues
         if settlement == "AMBIGUOUS" and direct_reaped and ownership_confirmed:
@@ -4236,6 +4373,10 @@ class ProcessRunnerV1:
             owned_lifecycle.register_resource(
                 "capture-sink",
                 lambda _remaining: request.capture_sink_binding.close(),
+                deferred=(
+                    os.name == "nt"
+                    and request.capture_sink_binding._hook_health_capability is not None
+                ),
             )
         except ProcessSupervisionError:
             pass
