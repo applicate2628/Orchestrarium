@@ -911,21 +911,15 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
         f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({delay})'], "
         "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
     )
-    request = _request(runner, (sys.executable, "-c", parent))
+    request = _request(
+        runner, (sys.executable, "-c", parent),
+        deadline=2.5 if mode == "deadline" else 8.0,
+    )
     request = runner.dataclasses.replace(
         request,
         cancellation_probe=armed.is_set if mode in {"cancel", "terminate-failed"} else None,
-        settle_policy=runner.SettlePolicyV1(2.0),
+        settle_policy=runner.SettlePolicyV1(5.0 if mode == "deadline" else 2.0),
     )
-    if mode == "deadline":
-        class RunnerClock:
-            def monotonic(self):
-                return max(time.monotonic(), request.deadline_monotonic) if armed.is_set() else time.monotonic()
-
-            def __getattr__(self, name):
-                return getattr(time, name)
-
-        monkeypatch.setattr(runner, "time", RunnerClock())
     api = runner._WindowsKernelV1()
     native = api.k32
     attempts = []
@@ -1012,3 +1006,40 @@ def test_failed_named_handle_close_keeps_other_evidence(monkeypatch, failed_name
     finally:
         request.capture_sink_binding.close()
         owner.close()
+
+
+
+def test_final_windows_job_cleanup_reuses_one_absolute_deadline(tmp_path, monkeypatch) -> None:
+    """Time spent collecting direct exit cannot extend the Job cleanup allowance."""
+    runner = _load_runner()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    old_wait = job_type.wait
+    old_settle = job_type.settle
+    marker = tmp_path / "child-entered"
+    observed = {}
+
+    def observe_wait(owner, deadline):
+        if marker.is_file() and owner.pid > 0 and "wait" not in observed:
+            observed["wait"] = deadline
+            time.sleep(0.30)
+        return old_wait(owner, deadline)
+
+    def observe_settle(owner, deadline, **kwargs):
+        if marker.is_file() and owner.pid > 0:
+            observed.setdefault("settle", deadline)
+        return old_settle(owner, deadline, **kwargs)
+
+    monkeypatch.setattr(job_type, "wait", observe_wait)
+    monkeypatch.setattr(job_type, "settle", observe_settle)
+    script = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+    request = _request(runner, (sys.executable, "-c", script))
+    request = runner.dataclasses.replace(request, settle_policy=runner.SettlePolicyV1(0.6))
+    owner = runner.ProcessRunnerV1()
+    try:
+        result = owner.run(request)
+        assert result.outcome == "success" and result.resources_closed
+        assert set(observed) == {"wait", "settle"}
+        assert observed["wait"] == observed["settle"], "final cleanup received a renewed deadline"
+    finally:
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"

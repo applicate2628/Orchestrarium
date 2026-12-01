@@ -3167,6 +3167,14 @@ class _WindowsBackendV1:
             deadline = current + request.settle_policy.timeout_seconds
             return min(deadline, request.deadline_monotonic) if internal_probe else deadline
 
+        cleanup_cutoff: float | None = None
+
+        def final_cleanup_deadline() -> float:
+            nonlocal cleanup_cutoff
+            if cleanup_cutoff is None:
+                cleanup_cutoff = phase_deadline()
+            return cleanup_cutoff
+
         started = time.monotonic()
         k = self.api.k32
         handles: dict[str, int | None] = {name: None for name in (
@@ -3258,13 +3266,14 @@ class _WindowsBackendV1:
 
             lifecycle.register_resource(resource_name, close_owned_handle)
 
-        def close_handle(name: str) -> None:
+        def close_handle(name: str, deadline: float | None = None) -> None:
             nonlocal primary_thread_closed, job_handle_closed
             resource_name = f"{handle_prefix}{name}"
             if lifecycle.has_resource(resource_name):
                 if not lifecycle.close_resource(
                     resource_name,
-                    time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS,
+                    time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS
+                    if deadline is None else deadline,
                 ):
                     issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
             if job_closure_recorded or name not in ("thread", "job"):
@@ -3298,7 +3307,7 @@ class _WindowsBackendV1:
 
         def cleanup_windows_backend(remaining: float) -> None:
             before = len(issues)
-            deadline = time.monotonic() + remaining
+            deadline = min(final_cleanup_deadline(), time.monotonic() + remaining)
             named_threads = [
                 *(("stdout", thread) for thread in reader_threads[:1]),
                 *(("stderr", thread) for thread in reader_threads[1:2]),
@@ -3312,7 +3321,7 @@ class _WindowsBackendV1:
                 else:
                     lifecycle.release_worker(f"{worker_prefix}{name}")
             if job_process is not None:
-                closure = job_process.close()
+                closure = job_process.settle(deadline, terminate=True)
                 if not closure.complete:
                     issues.extend(closure.issues or ("PSV1-TREE-SETTLEMENT",))
             for name in (
@@ -3325,8 +3334,8 @@ class _WindowsBackendV1:
                 "stderr_child",
                 "stderr_parent",
             ):
-                close_handle(name)
-            close_handle("job")
+                close_handle(name, deadline)
+            close_handle("job", deadline)
             if len(issues) != before:
                 raise OSError("windows backend cleanup incomplete")
 
@@ -3517,27 +3526,28 @@ class _WindowsBackendV1:
                 if failure_id and k.WaitForSingleObject(handles["process"], 0) == self.api.WAIT_OBJECT_0:
                     direct_reaped = True
                     break
+            deadline = final_cleanup_deadline()
             if job_process is not None:
                 try:
-                    exit_code = job_process.wait(phase_deadline())
+                    exit_code = job_process.wait(deadline)
                 except helper.WindowsJobError:
                     # The authoritative settlement retries and records this failure.
                     pass
                 if exit_code is not None:
                     direct_reaped = True
             for name, thread in zip(("stdout", "stderr"), reader_threads):
-                thread.join(max(0.0, phase_deadline() - time.monotonic()))
+                thread.join(max(0.0, deadline - time.monotonic()))
                 if not thread.is_alive():
                     lifecycle.release_worker(f"{worker_prefix}{name}")
             if writer_thread is not None:
-                writer_thread.join(max(0.0, phase_deadline() - time.monotonic()))
+                writer_thread.join(max(0.0, deadline - time.monotonic()))
                 if not writer_thread.is_alive():
                     lifecycle.release_worker(f"{worker_prefix}stdin")
             if any(thread.is_alive() for thread in reader_threads) or (writer_thread and writer_thread.is_alive()):
                 issues.append("PSV1-RESOURCE-CLOSE")
             if job_process is not None:
                 record_job_closure(job_process.settle(
-                    phase_deadline(),
+                    deadline,
                     stop_requested=lambda: observe_execution_stop(time.monotonic()),
                 ))
         except ProcessSupervisionError as exc:
@@ -3552,7 +3562,7 @@ class _WindowsBackendV1:
             if closure is not None:
                 record_job_closure(closure)
             elif job_process is not None:
-                record_job_closure(job_process.settle(phase_deadline(), terminate=True))
+                record_job_closure(job_process.settle(final_cleanup_deadline(), terminate=True))
         except BaseException as exc:
             if helper is not None and isinstance(exc, helper.WindowsJobError):
                 mapping = {
@@ -3573,14 +3583,14 @@ class _WindowsBackendV1:
                     record_job_closure(closure)
             else:
                 if job_process is not None:
-                    job_process.close()
+                    job_process.settle(final_cleanup_deadline(), terminate=True)
                 raise
         if internal_probe:
-            if not lifecycle.close_resource(backend_resource_name, phase_deadline()):
+            if not lifecycle.close_resource(backend_resource_name, final_cleanup_deadline()):
                 issues.append("PSV1-RESOURCE-CLOSE")
             finalization = lifecycle.observation
         else:
-            finalization = lifecycle.finalize_once(phase_deadline())
+            finalization = lifecycle.finalize_once(final_cleanup_deadline())
         issues.extend(finalization.cleanup_issues)
         resources_closed = not any(handles.values()) and not issues
         if settlement == "AMBIGUOUS" and direct_reaped and ownership_confirmed:

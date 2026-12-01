@@ -11,6 +11,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   an owned descendant remains after the direct process and its output streams have finished.
   A failed Windows handle close no longer appears as confirmed closure for that handle
   in the supervision result.
+  Post-exit cleanup phases now share one cutoff instead of renewing it between waits.
 
 ## 2026-11-24
 
