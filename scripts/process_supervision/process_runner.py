@@ -822,6 +822,13 @@ class RunLifecycleV1:
             return len(self._workers)
 
     @property
+    def has_unsettled_custody(self) -> bool:
+        with self._condition:
+            return bool(self._workers) or any(
+                resource.state != "CLOSED" for resource in self._resources
+            )
+
+    @property
     def resource_count(self) -> int:
         with self._condition:
             return len(self._resources)
@@ -901,6 +908,7 @@ class RunLifecycleV1:
     def release_worker(self, name: str) -> None:
         with self._condition:
             self._workers.discard(name)
+            self._condition.notify_all()
 
     def register_resource(
         self, name: str, action: Callable[[float], None]
@@ -943,7 +951,14 @@ class RunLifecycleV1:
                 (item for item in reversed(self._resources) if item.name == name),
                 None,
             )
-            if resource is None or resource.state == "CLOSED":
+            if resource is None:
+                return True
+            while resource.state == "CLOSING":
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
+            if resource.state == "CLOSED":
                 return True
             if resource.state == "CLOSE_UNCERTAIN":
                 return False
@@ -953,6 +968,7 @@ class RunLifecycleV1:
             resource.action(remaining)
             with self._condition:
                 resource.state = "CLOSED"
+                self._condition.notify_all()
             return True
         except BaseException:
             with self._condition:
@@ -963,6 +979,7 @@ class RunLifecycleV1:
                     False,
                     tuple(dict.fromkeys(issues)),
                 )
+                self._condition.notify_all()
             return False
 
     def finalize_once(self, deadline: float) -> FinalizerObservationV1:
@@ -989,8 +1006,11 @@ class RunLifecycleV1:
                 continue
             if not self.close_resource(resource.name, deadline):
                 issues.append("PSV1-RESOURCE-CLOSE")
-        complete = not issues
         with self._condition:
+            issues.extend(self._observation.cleanup_issues)
+            if self._workers or any(resource.state != "CLOSED" for resource in self._resources):
+                issues.append("PSV1-RUNNER-CLOSE-INCOMPLETE")
+            complete = not issues
             self._state = "complete" if complete else "incomplete"
             self._observation = FinalizerObservationV1(
                 self._state,
@@ -1075,19 +1095,18 @@ class BoundedCaptureV1:
             for name in ("stdout", "stderr")
         }
         self._persisted = 0
-        self._limit_crossed = False
-        self._io_failed = False
+        # Monitoring signals must remain observable while a sink write is blocked.
+        self._limit_crossed = threading.Event()
+        self._io_failed = threading.Event()
         self._lock = threading.Lock()
 
     @property
     def limit_crossed(self) -> bool:
-        with self._lock:
-            return self._limit_crossed
+        return self._limit_crossed.is_set()
 
     @property
     def io_failed(self) -> bool:
-        with self._lock:
-            return self._io_failed
+        return self._io_failed.is_set()
 
     def feed(self, stream: str, data: bytes) -> None:
         if stream not in self._streams or not isinstance(data, bytes):
@@ -1116,14 +1135,14 @@ class BoundedCaptureV1:
                         if written != len(accepted):
                             raise OSError("short capture sink write")
                 except BaseException:
-                    self._io_failed = True
+                    self._io_failed.set()
                     return
                 target.persist(accepted)
                 if not hook_stdout:
                     self._persisted += len(accepted)
             if len(accepted) != len(data):
                 target.truncated = True
-                self._limit_crossed = True
+                self._limit_crossed.set()
 
     def snapshot(self) -> dict[str, StreamObservationV1]:
         with self._lock:
@@ -3305,21 +3324,34 @@ class _WindowsBackendV1:
             if job_process is not None:
                 job_process._close_handle("job")
 
+        def start_worker(
+            name: str, target: Callable[..., None], args: tuple[Any, ...],
+        ) -> threading.Thread:
+            worker_name = f"{worker_prefix}{name}"
+            lifecycle.register_worker(worker_name)
+
+            def run_worker() -> None:
+                try:
+                    target(*args)
+                finally:
+                    lifecycle.release_worker(worker_name)
+
+            thread = threading.Thread(target=run_worker, daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                lifecycle.release_worker(worker_name)
+                raise
+            return thread
+
         def cleanup_windows_backend(remaining: float) -> None:
             before = len(issues)
             deadline = min(final_cleanup_deadline(), time.monotonic() + remaining)
-            named_threads = [
-                *(("stdout", thread) for thread in reader_threads[:1]),
-                *(("stderr", thread) for thread in reader_threads[1:2]),
-            ]
-            if writer_thread is not None:
-                named_threads.append(("stdin", writer_thread))
-            for name, thread in named_threads:
+            threads = (*reader_threads, *((writer_thread,) if writer_thread else ()))
+            for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
                 if thread.is_alive():
                     issues.append("PSV1-RESOURCE-CLOSE")
-                else:
-                    lifecycle.release_worker(f"{worker_prefix}{name}")
             if job_process is not None:
                 closure = job_process.settle(deadline, terminate=True)
                 if not closure.complete:
@@ -3422,10 +3454,9 @@ class _WindowsBackendV1:
                 (stdout_fd, "stdout", stdout_resource),
                 (stderr_fd, "stderr", stderr_resource),
             ):
-                lifecycle.register_worker(f"{worker_prefix}{name}")
-                thread = threading.Thread(
-                    target=_reader_fd,
-                    args=(
+                thread = start_worker(
+                    name, _reader_fd,
+                    (
                         fd,
                         name,
                         capture,
@@ -3435,14 +3466,11 @@ class _WindowsBackendV1:
                         resource_name,
                         dialogue_lines if name == "stdout" else None,
                     ),
-                    daemon=True,
                 )
-                thread.start()
                 reader_threads.append(thread)
-            lifecycle.register_worker(f"{worker_prefix}stdin")
-            writer_thread = threading.Thread(
-                target=_dialogue_fd if dialogue is not None else _writer_fd,
-                args=(
+            writer_thread = start_worker(
+                "stdin", _dialogue_fd if dialogue is not None else _writer_fd,
+                (
                     (
                         stdin_fd,
                         dialogue,
@@ -3464,9 +3492,7 @@ class _WindowsBackendV1:
                         stdin_resource,
                     )
                 ),
-                daemon=True,
             )
-            writer_thread.start()
             settle_deadline: float | None = None
             while True:
                 wait = k.WaitForSingleObject(
@@ -3535,14 +3561,10 @@ class _WindowsBackendV1:
                     pass
                 if exit_code is not None:
                     direct_reaped = True
-            for name, thread in zip(("stdout", "stderr"), reader_threads):
+            for thread in reader_threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
-                if not thread.is_alive():
-                    lifecycle.release_worker(f"{worker_prefix}{name}")
             if writer_thread is not None:
                 writer_thread.join(max(0.0, deadline - time.monotonic()))
-                if not writer_thread.is_alive():
-                    lifecycle.release_worker(f"{worker_prefix}stdin")
             if any(thread.is_alive() for thread in reader_threads) or (writer_thread and writer_thread.is_alive()):
                 issues.append("PSV1-RESOURCE-CLOSE")
             if job_process is not None:
@@ -3907,7 +3929,7 @@ class ProcessRunnerV1:
             raise
 
     def _release_lifecycle(self, lifecycle: RunLifecycleV1) -> None:
-        if lifecycle._native_preparation_phase is not None and not lifecycle.observation.resources_closed:
+        if lifecycle.has_unsettled_custody:
             return
         lifecycle.mark_settled()
         with self._lock:
@@ -3927,6 +3949,13 @@ class ProcessRunnerV1:
             if observation is not None and observation.resources_closed:
                 self._release_lifecycle(lifecycle)
         for lifecycle in active:
+            if lifecycle.observation.state == "incomplete":
+                if lifecycle.has_unsettled_custody:
+                    unsettled.append(lifecycle.token.sha256)
+                else:
+                    self._release_lifecycle(lifecycle)
+                    settled.append(lifecycle.token.sha256)
+                continue
             observation = lifecycle.finalize_idle_preparation(deadline)
             if observation is not None and observation.resources_closed:
                 self._release_lifecycle(lifecycle)

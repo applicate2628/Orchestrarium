@@ -12,6 +12,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   A failed Windows handle close no longer appears as confirmed closure for that handle
   in the supervision result.
   Post-exit cleanup phases now share one cutoff instead of renewing it between waits.
+  Native termination monitoring no longer waits for disk-backed capture. The runner
+  retains unresolved cleanup and allows only one active close action per owned resource.
 
 ## 2026-11-24
 

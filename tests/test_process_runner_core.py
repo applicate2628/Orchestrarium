@@ -747,3 +747,48 @@ def test_request_bundle_rejects_duplicate_json_keys_and_trailing_data() -> None:
     with pytest.raises(runner.ProcessSupervisionError) as trailing:
         runner.decode_request_bundle(bundle + b"x")
     assert trailing.value.failure_id == "PSV1-REQUEST-INVALID"
+
+
+
+def test_runner_preserves_pending_custody_after_finalizer_cutoff() -> None:
+    runner = _load_runner()
+    owner = runner.ProcessRunnerV1()
+    lifecycle = owner._begin_lifecycle()
+    calls = []
+    lifecycle.register_resource("receipt", lambda _remaining: calls.append(1))
+    original = lifecycle.finalize_once(time.monotonic() - 1)
+    assert original.state == "incomplete" and not original.resources_closed
+    assert lifecycle.resource_state("receipt") == "OWNED"
+
+    owner._release_lifecycle(lifecycle)
+    outcome = owner.close()
+    assert outcome.outcome == "failed-unsettled"
+    assert outcome.unsettled_run_token_sha256 == (lifecycle.token.sha256,)
+    assert lifecycle.observation is original and not calls
+
+
+def test_close_resource_has_one_claimant_when_native_close_is_running() -> None:
+    import threading
+
+    runner = _load_runner()
+    lifecycle = runner.RunLifecycleV1(runner.RunTokenV1(b"\0" * 16, 1))
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def close_action(_remaining):
+        calls.append(1)
+        entered.set()
+        release.wait(0.7)
+
+    lifecycle.register_resource("receipt", close_action)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(lifecycle.close_resource, "receipt", time.monotonic() + 2.0)
+        try:
+            assert entered.wait(1.0)
+            second = lifecycle.close_resource("receipt", time.monotonic() + 0.12)
+        finally:
+            release.set()
+        assert first.result(timeout=2.0)
+    assert not second and calls == [1]
+    assert lifecycle.resource_state("receipt") == "CLOSED"

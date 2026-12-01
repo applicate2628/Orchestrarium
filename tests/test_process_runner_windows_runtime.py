@@ -962,7 +962,12 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
             assert result.timed_out is (mode == "deadline")
     finally:
         request.capture_sink_binding.close()
-        assert owner.close().outcome == "closed"
+        closed = owner.close()
+        if mode == "terminate-failed":
+            assert closed.outcome == "failed-unsettled"
+            assert len(closed.unsettled_run_token_sha256) == 1
+        else:
+            assert closed.outcome == "closed"
 
 
 
@@ -1043,3 +1048,66 @@ def test_final_windows_job_cleanup_reuses_one_absolute_deadline(tmp_path, monkey
     finally:
         request.capture_sink_binding.close()
         assert owner.close().outcome == "closed"
+
+
+
+def test_windows_hook_spool_write_does_not_delay_native_stop(tmp_path) -> None:
+    """The native owner can end the child while an admitted file write is pending."""
+    runner = _load_runner()
+    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    script = tmp_path / "check-hook-health.py"
+    script.write_text(
+        "import time\nprint('controlled', flush=True)\ntime.sleep(4)\n",
+        encoding="utf-8",
+    )
+
+    class GatedSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def write(self, data):
+            entered.set()
+            if not release.wait(7):
+                raise RuntimeError("fixture release guard")
+            return self.raw.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    api = runner._WindowsKernelV1()
+    native = api.k32
+
+    class Probe:
+        def TerminateJobObject(self, handle, code):
+            result = native.TerminateJobObject(handle, code)
+            if result and entered.is_set():
+                stopped.set()
+            return result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    exe = Path(sys.executable).resolve()
+    env = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1(windows_api=api) as owner:
+        deadline = time.monotonic() + 2.0
+        request = owner.build_hook_health_request(
+            argv=(str(exe), str(script)), resolved_executable=exe, cwd=str(tmp_path),
+            environment=env, deadline_monotonic=deadline, settle_timeout_seconds=1.0,
+            stdout_spool=GatedSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(1.8), "fixture never entered the admitted spool write"
+                stopped_before_release = stopped.wait(max(0.0, deadline + 0.5 - time.monotonic()))
+            finally:
+                release.set()
+            result = work.result(timeout=6)
+        assert result.failure_id == "PSV1-DEADLINE"
+        assert result.tree.tree_empty is True and result.resources_closed
+        assert stopped_before_release, "native stop waited for unrelated storage completion"
