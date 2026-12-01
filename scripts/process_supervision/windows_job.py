@@ -327,6 +327,8 @@ class WindowsJobProcessV1:
         return int(accounting.ActiveProcesses)
 
     def poll(self) -> int | None:
+        if self._exit_code is not None:
+            return self._exit_code
         handle = self._handles["process"]
         if handle is None:
             return self._exit_code

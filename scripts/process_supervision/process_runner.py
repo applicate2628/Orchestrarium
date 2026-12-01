@@ -3478,7 +3478,10 @@ class _WindowsBackendV1:
                     break
                 if wait == self.api.WAIT_OBJECT_0:
                     direct_reaped = True
-                    if all(not thread.is_alive() for thread in reader_threads):
+                    pending_reader = next(
+                        (thread for thread in reader_threads if thread.is_alive()), None
+                    )
+                    if pending_reader is None:
                         break
                     if settle_deadline is None:
                         settle_deadline = phase_deadline(now)
@@ -3487,19 +3490,24 @@ class _WindowsBackendV1:
                         if not terminate_job():
                             last_close_after_terminate_failure()
                             break
+                    if not failure_id:
+                        # A signaled process handle returns immediately; wait on
+                        # the pending reader instead, without delaying cancellation.
+                        pending_reader.join(max(0.0, min(
+                            ENGINE_POLL_INTERVAL_SECONDS,
+                            min(settle_deadline, request.deadline_monotonic) - time.monotonic(),
+                        )))
                 if failure_id and k.WaitForSingleObject(handles["process"], 0) == self.api.WAIT_OBJECT_0:
                     direct_reaped = True
                     break
-            code = wintypes.DWORD()
-            reap_until = phase_deadline()
-            while time.monotonic() <= reap_until:
-                if not k.GetExitCodeProcess(handles["process"], ctypes.byref(code)):
-                    break
-                if code.value != self.api.STILL_ACTIVE:
+            if job_process is not None:
+                try:
+                    exit_code = job_process.wait(phase_deadline())
+                except helper.WindowsJobError:
+                    # The authoritative settlement retries and records this failure.
+                    pass
+                if exit_code is not None:
                     direct_reaped = True
-                    exit_code = ctypes.c_int32(code.value).value
-                    break
-                time.sleep(ENGINE_POLL_INTERVAL_SECONDS)
             for name, thread in zip(("stdout", "stderr"), reader_threads):
                 thread.join(max(0.0, phase_deadline() - time.monotonic()))
                 if not thread.is_alive():

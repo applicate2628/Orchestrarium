@@ -813,3 +813,77 @@ def test_real_broken_stdin_pipe_reports_written_bytes_incomplete() -> None:
     assert result.stdin.complete is False
     assert result.stdin.written_bytes < result.stdin.expected_bytes
     assert result.tree.tree_empty is True
+
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native process exit status")
+def test_signaled_native_exit_259_does_not_poll_as_running() -> None:
+    runner = _load_runner()
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    reads = []
+
+    class Probe:
+        def GetExitCodeProcess(self, *args):
+            ok = native.GetExitCodeProcess(*args)
+            if ok:
+                reads.append(1)
+            return ok
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    request = _request(runner, (sys.executable, "-c", "raise SystemExit(259)"))
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    try:
+        result = owner.run(request)
+        assert result.target_exit_code == 259
+        assert len(reads) <= 2, f"exit status read {len(reads)} times"
+    finally:
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native process signal")
+def test_process_exit_waits_for_readers_without_spinning(monkeypatch) -> None:
+    runner = _load_runner()
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    reader = runner._reader_fd
+    release_reader = threading.Event()
+    exits_while_reader_pending = []
+    timer = threading.Timer(0.35, release_reader.set)
+    timer.daemon = True
+
+    def reader_after_signal(fd, stream, *args):
+        if stream == "stdout":
+            release_reader.wait(3)
+        return reader(fd, stream, *args)
+
+    class Probe:
+        def WaitForSingleObject(self, handle, timeout):
+            result = native.WaitForSingleObject(handle, timeout)
+            if timeout and result == api.WAIT_OBJECT_0 and not release_reader.is_set():
+                exits_while_reader_pending.append(1)
+                if len(exits_while_reader_pending) == 1:
+                    timer.start()
+            return result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    monkeypatch.setattr(runner, "_reader_fd", reader_after_signal)
+    request = _request(runner, (sys.executable, "-c", "print('drained')"))
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    try:
+        result = owner.run(request)
+        assert result.outcome == "success"
+        assert request.capture_sink_binding.bytes_for("stdout").strip() == b"drained"
+        assert 1 <= len(exits_while_reader_pending) <= 20, len(exits_while_reader_pending)
+    finally:
+        timer.cancel()
+        release_reader.set()
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"
