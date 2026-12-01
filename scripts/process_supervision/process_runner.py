@@ -922,7 +922,9 @@ class RunLifecycleV1:
             return self._observation
 
     def request_cancel(self) -> None:
-        self._cancel.set()
+        with self._condition:
+            self._cancel.set()
+            self._condition.notify_all()
 
     @property
     def native_preparation_used(self) -> bool:
@@ -991,7 +993,13 @@ class RunLifecycleV1:
             for resource in self._resources:
                 if resource.fd_worker is not None and resource.fd_worker[0] == name:
                     resource.fd_worker = None
-            self._condition.notify_all()
+            self._observe_custody_change()
+
+    def _observe_custody_change(self) -> None:
+        # Update current custody, not the terminal result already returned.
+        if self._state == "incomplete" and not self.has_unsettled_custody:
+            self._settled.set()
+        self._condition.notify_all()
 
     def register_resource(
         self, name: str, action: Callable[[float], None], *, deferred: bool = False,
@@ -1063,7 +1071,8 @@ class RunLifecycleV1:
     def _wait_for_close(self, resource: _LifecycleResourceV1, deadline: float) -> bool:
         while resource.state == "CLOSING":
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            # Deferred cleanup still owns its file after the waiter stops.
+            if remaining <= 0 or (resource.deferred and self.cancelled):
                 return False
             self._condition.wait(remaining)
         return resource.state == "CLOSED"
@@ -1087,7 +1096,7 @@ class RunLifecycleV1:
                 self._observation = FinalizerObservationV1(
                     self._observation.state, False, tuple(dict.fromkeys(issues)),
                 )
-            self._condition.notify_all()
+            self._observe_custody_change()
 
     def resource_finished_by(self, name: str, deadline: float) -> bool:
         with self._condition:
@@ -3392,8 +3401,12 @@ class _WindowsBackendV1:
                 if tree_settlement_first_cause is None:
                     tree_settlement_first_cause = cause
 
+        def record_cancellation() -> None:
+            nonlocal failure_id, stage, cancelled
+            failure_id, stage, cancelled = "PSV1-CANCELLED", "cancellation", True
+
         def observe_execution_stop(now: float) -> bool:
-            nonlocal failure_id, stage, cancelled, timed_out
+            nonlocal failure_id, stage, timed_out
             if failure_id is not None:
                 return False
             if dialogue is None and (
@@ -3402,7 +3415,7 @@ class _WindowsBackendV1:
                     and request.cancellation_probe()
                 )
             ):
-                failure_id, stage, cancelled = "PSV1-CANCELLED", "cancellation", True
+                record_cancellation()
             elif now >= request.deadline_monotonic:
                 failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
             return failure_id is not None
@@ -3783,12 +3796,14 @@ class _WindowsBackendV1:
                     else min(spool_cutoff, native_cutoff)
                 ),
             )
-            if (
-                failure_id is None and spool_cutoff is not None
-                and time.monotonic() >= spool_cutoff
-                and not lifecycle.resource_finished_by("capture-sink", spool_cutoff)
-            ):
-                failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
+            if failure_id is None and spool_cutoff is not None:
+                if lifecycle.cancelled:
+                    record_cancellation()
+                elif (
+                    time.monotonic() >= spool_cutoff
+                    and not lifecycle.resource_finished_by("capture-sink", spool_cutoff)
+                ):
+                    failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
         issues.extend(finalization.cleanup_issues)
         resources_closed = not any(handles.values()) and not issues
         if settlement == "AMBIGUOUS" and direct_reaped and ownership_confirmed:
@@ -4136,10 +4151,12 @@ class ProcessRunnerV1:
             if observation is not None and observation.resources_closed:
                 self._release_lifecycle(lifecycle)
             if lifecycle.wait_settled(deadline):
+                self._release_lifecycle(lifecycle)
                 settled.append(lifecycle.token.sha256)
                 continue
             lifecycle.finalize_once(deadline)
             if lifecycle.wait_settled(deadline):
+                self._release_lifecycle(lifecycle)
                 settled.append(lifecycle.token.sha256)
             else:
                 unsettled.append(lifecycle.token.sha256)

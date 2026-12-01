@@ -24,6 +24,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   If storage is still busy, the check returns its deadline failure without closing
   a file still in use. Its owner disposes of the file once the pending operation ends.
   A successful Windows check reuses the already-flushed output for replay.
+  Cancelling during its final flush stops the wait without replacing file ownership.
 
 ## 2026-11-24
 

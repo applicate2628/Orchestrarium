@@ -1260,3 +1260,68 @@ def test_windows_hook_spool_deadline_returns_while_io_is_pending(
         assert flushed.wait(2.0), "deferred owner did not finish after the fixture released"
         assert len(flush_calls) == 1
         assert work.result(timeout=5) is result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ownership")
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, monkeypatch, flush_fails):
+    runner = _load_runner()
+    entered, released, cancelled, flushed = (threading.Event() for _ in range(4))
+    request_cancel = runner.RunLifecycleV1.request_cancel
+
+    def observe(self):
+        request_cancel(self)
+        cancelled.set()
+
+    monkeypatch.setattr(runner.RunLifecycleV1, "request_cancel", observe)
+
+    class HeldSpool:
+        def __init__(self, raw):
+            self.raw = raw
+        def flush(self):
+            entered.set()
+            assert released.wait(7), "fixture release guard"
+            try:
+                if flush_fails:
+                    raise OSError("controlled flush failure")
+                self.raw.flush()
+            finally:
+                flushed.set()
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    script = tmp_path / "check-hook-health.py"
+    script.write_text("print('controlled', flush=True)\n", encoding="utf-8")
+    executable = Path(sys.executable).resolve()
+    env = tuple(runner.EnvironmentRowV1(key, os.environ[key])
+                for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ)
+    with (tmp_path / "output.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=env, deadline_monotonic=time.monotonic() + 5.0,
+            settle_timeout_seconds=0.5, stdout_spool=HeldSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5)
+                close = pool.submit(owner.close)
+                assert cancelled.wait(1.0)
+                result = work.result(timeout=1.0)
+                assert result.failure_id == "PSV1-CANCELLED" and result.cancelled
+                assert not result.timed_out and not result.resources_closed
+                assert result.target_exit_code == 0 and result.tree.tree_empty
+                assert not flushed.is_set() and not raw.closed
+            finally:
+                released.set()
+            assert flushed.wait(2.0)
+            closure = close.result(timeout=7)
+            token = (result.run_token_sha256,)
+            if flush_fails:
+                assert closure.outcome == "failed-unsettled"
+                assert closure.unsettled_run_token_sha256 == token
+            else:
+                assert closure.outcome == "closed"
+                assert closure.settled_run_token_sha256 == token
+                assert not owner.close().settled_run_token_sha256
+        assert work.result() is result
