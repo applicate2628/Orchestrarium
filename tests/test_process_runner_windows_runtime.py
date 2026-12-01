@@ -1263,11 +1263,35 @@ def test_windows_hook_spool_deadline_returns_while_io_is_pending(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file ownership")
-@pytest.mark.parametrize("flush_fails", [False, True])
-def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, monkeypatch, flush_fails):
+@pytest.mark.parametrize(
+    "flush_fails,after_cutoff",
+    [
+        pytest.param(False, False, id="early-cancel"),
+        pytest.param(True, False, id="early-cancel-flush-error"),
+        pytest.param(False, True, id="deadline-before-cancel"),
+    ],
+)
+def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, monkeypatch, flush_fails, after_cutoff):
     runner = _load_runner()
     entered, released, cancelled, flushed = (threading.Event() for _ in range(4))
     request_cancel = runner.RunLifecycleV1.request_cancel
+    cutoff_observed, resume_finalization = threading.Event(), threading.Event()
+    expired_lifecycles = []
+    if after_cutoff:
+        finalize = runner.RunLifecycleV1.finalize_once
+
+        def observe_cutoff(self, deadline, *, deferred_deadline=None):
+            result = finalize(self, deadline, deferred_deadline=deferred_deadline)
+            if deferred_deadline is not None:
+                assert time.monotonic() >= deferred_deadline
+                assert not self.resource_finished_by("capture-sink", deferred_deadline)
+                assert not self.cancelled
+                expired_lifecycles.append(self)
+                cutoff_observed.set()
+                assert resume_finalization.wait(5)
+            return result
+
+        monkeypatch.setattr(runner.RunLifecycleV1, "finalize_once", observe_cutoff)
 
     def observe(self):
         request_cancel(self)
@@ -1280,7 +1304,7 @@ def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, mon
             self.raw = raw
         def flush(self):
             entered.set()
-            assert released.wait(7), "fixture release guard"
+            assert released.wait(15), "fixture release guard"
             try:
                 if flush_fails:
                     raise OSError("controlled flush failure")
@@ -1305,17 +1329,32 @@ def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, mon
             work = pool.submit(owner.run, request)
             try:
                 assert entered.wait(2.5)
+                if after_cutoff:
+                    assert cutoff_observed.wait(6)
                 close = pool.submit(owner.close)
                 assert cancelled.wait(1.0)
+                resume_finalization.set()
                 result = work.result(timeout=1.0)
-                assert result.failure_id == "PSV1-CANCELLED" and result.cancelled
-                assert not result.timed_out and not result.resources_closed
+                if after_cutoff:
+                    assert result.failure_id == "PSV1-DEADLINE" and result.timed_out
+                    assert not result.cancelled
+                    pending = close.result(timeout=2)
+                    assert pending.outcome == "failed-unsettled"
+                    assert pending.unsettled_run_token_sha256 == (result.run_token_sha256,)
+                else:
+                    assert result.failure_id == "PSV1-CANCELLED" and result.cancelled
+                    assert not result.timed_out
+                assert not result.resources_closed
                 assert result.target_exit_code == 0 and result.tree.tree_empty
                 assert not flushed.is_set() and not raw.closed
             finally:
+                resume_finalization.set()
                 released.set()
             assert flushed.wait(2.0)
-            closure = close.result(timeout=7)
+            if after_cutoff:
+                assert len(expired_lifecycles) == 1
+                assert expired_lifecycles[0].wait_settled(time.monotonic() + 2)
+            closure = owner.close() if after_cutoff else close.result(timeout=7)
             token = (result.run_token_sha256,)
             if flush_fails:
                 assert closure.outcome == "failed-unsettled"

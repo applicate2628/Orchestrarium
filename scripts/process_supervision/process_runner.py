@@ -872,6 +872,7 @@ class RunLifecycleV1:
     def __init__(self, run_id: RunTokenV1, *, native_preparation: bool = False) -> None:
         self.token = run_id
         self._cancel = threading.Event()
+        self._cancel_requested_at: float | None = None
         self._settled = threading.Event()
         self._condition = threading.Condition(threading.RLock())
         self._resources: list[_LifecycleResourceV1] = []
@@ -923,8 +924,17 @@ class RunLifecycleV1:
 
     def request_cancel(self) -> None:
         with self._condition:
+            if self._cancel_requested_at is None:
+                self._cancel_requested_at = time.monotonic()
             self._cancel.set()
             self._condition.notify_all()
+
+    def cancelled_before(self, deadline: float) -> bool:
+        with self._condition:
+            return (
+                self._cancel_requested_at is not None
+                and self._cancel_requested_at < deadline
+            )
 
     @property
     def native_preparation_used(self) -> bool:
@@ -3797,13 +3807,14 @@ class _WindowsBackendV1:
                 ),
             )
             if failure_id is None and spool_cutoff is not None:
-                if lifecycle.cancelled:
-                    record_cancellation()
-                elif (
+                if (
                     time.monotonic() >= spool_cutoff
                     and not lifecycle.resource_finished_by("capture-sink", spool_cutoff)
+                    and not lifecycle.cancelled_before(spool_cutoff)
                 ):
                     failure_id, stage, timed_out = "PSV1-DEADLINE", "deadline", True
+                elif lifecycle.cancelled:
+                    record_cancellation()
         issues.extend(finalization.cleanup_issues)
         resources_closed = not any(handles.values()) and not issues
         if settlement == "AMBIGUOUS" and direct_reaped and ownership_confirmed:
