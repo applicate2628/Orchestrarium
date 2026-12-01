@@ -9,6 +9,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 - On Windows, the shared process runner waits for pending output after native exit instead of repeatedly polling an already-signaled process handle. It also preserves exit status 259 without mistaking a completed command for a running process. Existing tree and output cleanup checks still apply. Cancellation and the request deadline are still observed while
   an owned descendant remains after the direct process and its output streams have finished.
+  A failed Windows handle close no longer appears as confirmed closure for that handle
+  in the supervision result.
 
 ## 2026-11-24
 

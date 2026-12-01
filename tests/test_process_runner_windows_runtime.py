@@ -969,3 +969,46 @@ def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> 
     finally:
         request.capture_sink_binding.close()
         assert owner.close().outcome == "closed"
+
+
+
+@pytest.mark.parametrize("failed_name", ["thread", "job"])
+def test_failed_named_handle_close_keeps_other_evidence(monkeypatch, failed_name) -> None:
+    """An unconfirmed CloseHandle does not make the receipt attest that handle."""
+    runner = _load_runner()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    close_named = job_type._close_handle
+    target = []
+    observed = []
+
+    class API(runner._WindowsKernelV1):
+        def close(self, handle):
+            closed = super().close(handle)
+            if target and handle == target[-1] and not observed:
+                observed.append(closed)
+                return False
+            return closed
+
+    def select_handle(self, name):
+        handle = self._handles[name]
+        if name != failed_name or handle is None or observed:
+            return close_named(self, name)
+        target.append(handle)
+        try:
+            return close_named(self, name)
+        finally:
+            target.pop()
+
+    monkeypatch.setattr(job_type, "_close_handle", select_handle)
+    request = _request(runner, (sys.executable, str(CHILD), "identity"))
+    owner = runner.ProcessRunnerV1(windows_api=API())
+    try:
+        result = owner.run(request)
+        assert observed == [True], "fixture must physically close the injected handle"
+        assert result.outcome == "supervisor-failure"
+        assert not result.resources_closed
+        assert result.tree.primary_thread_closed is (failed_name != "thread")
+        assert result.tree.job_handle_closed is (failed_name != "job")
+    finally:
+        request.capture_sink_binding.close()
+        owner.close()

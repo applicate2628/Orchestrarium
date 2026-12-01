@@ -3189,6 +3189,7 @@ class _WindowsBackendV1:
         direct_reaped = False
         primary_thread_closed = False
         job_handle_closed = False
+        job_closure_recorded = False
         settlement = "AMBIGUOUS"
         exit_code: int | None = None
         reader_threads: list[threading.Thread] = []
@@ -3222,13 +3223,14 @@ class _WindowsBackendV1:
 
         def record_job_closure(closure: Any) -> None:
             nonlocal direct_reaped, exit_code, settlement, job_handle_closed
-            nonlocal primary_thread_closed
+            nonlocal primary_thread_closed, job_closure_recorded
+            job_closure_recorded = True
             direct_reaped = closure.direct_reaped
             if exit_code is None:
                 exit_code = closure.direct_exit_code
             settlement = "EMPTY" if closure.active_zero else "AMBIGUOUS"
-            job_handle_closed = closure.handles_closed
-            primary_thread_closed = closure.handles_closed
+            job_handle_closed = closure.job_handle_closed
+            primary_thread_closed = closure.primary_thread_closed
             if closure.issues:
                 issues.extend(closure.issues)
             if closure.stop_termination_failed:
@@ -3247,9 +3249,7 @@ class _WindowsBackendV1:
                 if current is None:
                     return
                 if job_process is not None:
-                    before_close = len(job_process._issues)
-                    job_process._close_handle(name)
-                    closed = len(job_process._issues) == before_close
+                    closed = job_process._close_handle(name)
                 else:
                     closed = self.api.close(current)
                 handles[name] = None
@@ -3267,16 +3267,18 @@ class _WindowsBackendV1:
                     time.monotonic() + RUNNER_CLOSE_TIMEOUT_SECONDS,
                 ):
                     issues.append("PSV1-DESCRIPTOR-OWNERSHIP")
-            if name == "thread" and (
-                not lifecycle.has_resource(resource_name)
-                or lifecycle.resource_state(resource_name) == "CLOSED"
-            ):
-                primary_thread_closed = True
-            elif name == "job" and (
-                not lifecycle.has_resource(resource_name)
-                or lifecycle.resource_state(resource_name) == "CLOSED"
-            ):
-                job_handle_closed = True
+            if job_closure_recorded or name not in ("thread", "job"):
+                return
+            closed = (
+                job_process.handle_closed(name) if job_process is not None else (
+                    not lifecycle.has_resource(resource_name)
+                    or lifecycle.resource_state(resource_name) == "CLOSED"
+                )
+            )
+            if name == "thread":
+                primary_thread_closed = closed
+            else:
+                job_handle_closed = closed
 
         def terminate_job() -> bool:
             if job_process is not None:

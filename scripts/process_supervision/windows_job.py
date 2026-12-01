@@ -265,6 +265,8 @@ class WindowsJobClosureV1:
     handles_closed: bool
     issues: tuple[str, ...]
     stop_termination_failed: bool = False
+    primary_thread_closed: bool = False
+    job_handle_closed: bool = False
 
     @property
     def complete(self) -> bool:
@@ -288,18 +290,25 @@ class WindowsJobProcessV1:
         self._job_terminated = False
         self._issues: list[str] = []
         self._closure: WindowsJobClosureV1 | None = None
+        self._unconfirmed_handle_closes: set[str] = set()
 
     @property
     def pid(self) -> int:
         return self._pid
 
-    def _close_handle(self, name: str) -> None:
+    def handle_closed(self, name: str) -> bool:
+        return self._handles[name] is None and name not in self._unconfirmed_handle_closes
+
+    def _close_handle(self, name: str) -> bool:
         handle = self._handles[name]
         if handle is None:
-            return
+            return self.handle_closed(name)
         if not self._api.close(handle):
             self._issues.append("WJOB-HANDLE-CLOSE")
+            # A failed close is unconfirmed, not authority to use the handle again.
+            self._unconfirmed_handle_closes.add(name)
         self._handles[name] = None
+        return self.handle_closed(name)
 
     def _take_fd(self, name: str) -> int | None:
         fd = self._fds[name]
@@ -436,8 +445,11 @@ class WindowsJobProcessV1:
         self._close_handle("job")
         self._closure = WindowsJobClosureV1(
             self._exit_code, self._exit_code is not None or self._pid == 0, active_zero,
-            self._job_terminated, not any(self._handles.values()) and not any(self._fds.values()),
+            self._job_terminated,
+            all(self.handle_closed(name) for name in self._handles) and not any(self._fds.values()),
             tuple(self._issues), stop_termination_failed=stop_termination_failed,
+            primary_thread_closed=self.handle_closed("thread"),
+            job_handle_closed=self.handle_closed("job"),
         )
         return self._closure
 
