@@ -32,11 +32,20 @@ remains advisory.
   положения, выносимые на защиту; степень достоверности и апробация результатов. (Объект/предмет,
   личный вклад, публикации, структура — by the council's/university's practice.) The автореферат does
   not replace Введение.
-- **п.5.3.4** — chapters start on a new page. **п.5.3.7** — поля (typ. 25/10/20 mm). **п.5.3.8** —
-  page numbering position. **п.5.4** — список сокращений. **п.5.6** — «Список литературы». **п.5.7.1**
-  — список иллюстраций/таблиц. **п.7.3.3** — structured выводы/заключение. **п.9** — автореферат
-  structure («Общая характеристика», «Основное содержание», «Заключение», список публикаций) and
-  title-page reqs. Verify the clause text and status with the [Rosstandart register](https://protect.gost.ru/gost/details/80cb3ff3-6f82-4267-9122-0873213d8d53) and the official standard before reporting a finding.
+- For a **manuscript dissertation**: **п.5.3.4** — chapters start on a new page;
+  **п.5.3.7** — поля (25/10/20 mm); **п.5.3.8** — page-number position; **п.5.4** — список
+  сокращений; **п.5.6** — «Список литературы»; **п.5.7.1** — список иллюстративного материала.
+- **Conclusion clauses depend on document form:** manuscript dissertation — **п.5.3.3**;
+  dissertation as a scientific report — **п.7.3.3**; autoreferat — **п.9.2.3**. These address
+  research outcomes, recommendations and prospects for further work. They do not prescribe a
+  numbered conclusion list or conclusions for every chapter. Attribute stricter formatting to an
+  identified applicable institutional requirement, or label it as a reviewer recommendation.
+- **Автореферат:** section **8** defines its structure; section **9** covers presentation of its
+  structural elements, including the cover and text. Do not substitute one section for the other.
+
+Verify the applicable version, clause and document form against the [Rosstandart record](https://protect.gost.ru/gost/details/80cb3ff3-6f82-4267-9122-0873213d8d53)
+and the standard itself. A [university-hosted full-text copy](https://msal.ru/upload/iblock/531/d1a0tkz6def313js6m9914evgcx1n0ij.pdf)
+allows the cited clauses to be read; its presence does not replace the authority/applicability check.
 
 ## Bibliographic profile — библиографическое оформление
 

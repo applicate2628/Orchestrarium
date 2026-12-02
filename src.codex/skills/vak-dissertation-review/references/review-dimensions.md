@@ -25,7 +25,9 @@ Select the applicable structure and formatting profile using `vak-norms.md`. For
 - Поля, page-number position, chapters starting on a new page, список сокращений, список
   иллюстраций/таблиц, presence of the приложения the оглавление promises, heading consistency,
   «Список литературы» vs an informal heading.
-- Заключение has structured научные выводы (ГОСТ п.7.3.3), not just prose; chapters end with выводы.
+- Check the conclusion against the clause for the actual document form in `vak-norms.md`.
+  A numbered conclusion list or conclusions at the end of every chapter need a separately
+  identified applicable requirement; otherwise label them as reviewer recommendations.
 
 ## B. Научная новизна — form  → Новизна/ВАК-аудит
 
@@ -120,7 +122,9 @@ page-pairs.
   values, verify and anchor any unresolved discrepancy.
 - Quality-of-agreement claims (a loose error reported as "good agreement") as a достоверность
   vulnerability.
-- Verify arithmetic (rule §4) and cite the provenance triad for computed values.
+- Verify arithmetic (rule §4) and cite the provenance triad for computed values. Where several
+  documented bases remain admissible for one comparison, use §4's conditional calculations,
+  declared sign/denominator convention and explicit uncertainty; do not silently select a base.
 
 ## L. Ссылки / список литературы  → Замечания к диссертации (references)
 
@@ -128,6 +132,9 @@ page-pairs.
   edition, and formatting under the selected bibliographic profile in `vak-norms.md`.
   Check false/broken tags and self-citations used in place of the real source. A supplied layout
   example is not a universal bibliography rule; a DOI is recorded when one exists.
+- Keep physical bibliography entries and their printed labels distinct under §8 of
+  `verification-discipline.md`. Repeated or missing labels require occurrence-based anchors;
+  bibliography-entry totals are not counts of the author's unique publications.
 
 ## M. Публикации по перечню ВАК  → Новизна/ВАК-аудит
 
@@ -155,7 +162,11 @@ page-pairs.
 
 ## P. Нумерация (перепись)  → Замечания к диссертации (numbering)
 
-- Full census: duplicate figure/table/formula numbers, broken cross-references, count vs declared.
+- When a full census is in scope, check duplicate figure/table/formula labels, broken references
+  and declared totals using the occurrence and evidence-status discipline in
+  `verification-discipline.md` §8. State the counting unit and inspected source coverage.
+  Captions, panels/components and reference occurrences do not by themselves count unique
+  physical figures; parser-hit totals do not establish full coverage of unnumbered or raster objects.
 
 ## Q. PDF / metadata passport → review targets
 

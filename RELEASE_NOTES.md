@@ -7,6 +7,14 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-02
 
+- Refine VAK review evidence after document audits: retain conditional calculations for several
+  admissible comparison bases and distinguish physical records from labels and parser candidates.
+  Correct conclusion and autoreferat clause mappings by document form, keeping editorial advice
+  separate from normative requirements. Reuse one traceable finding register and propagate evidence
+  changes through affected reports; repeat scoped correction checks without a fixed round count.
+  Add requested-workbook links/visibility, combined-PDF navigation and independent native-equation
+  checks, without making those formats mandatory or starting model execution or installation.
+
 - Correct VAK review guidance to distinguish missing evidence from refutation, accept qualitative
   novelty without invented numbers, and assess official product documentation and own prior papers
   within their actual evidential scope. Support one or more scientific/student documents with

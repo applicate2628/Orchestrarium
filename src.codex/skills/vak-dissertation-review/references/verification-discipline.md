@@ -108,6 +108,28 @@ Record which computations or convergence/benchmark checks were actually performe
 remain unverified for the dependent numerical claim. The card does not mandate a new simulation,
 experiment, tool service or model call, and it does not require a number for qualitative novelty.
 
+For a comparison with **several documented admissible bases**, retain each base's source/version,
+anchor and conditions in the same result card. First establish comparable quantities, units and
+configurations under dimension K; incompatible observations are not alternative denominators
+for one comparison. State the sign convention and denominator before calculating. For example,
+with result $x$ and reference base $b$ in the same units, one declared convention is
+
+$$
+\delta_b=\frac{x-b}{b},\qquad a_b=\frac{|x-b|}{|b|},\qquad b\ne0. \tag{1}
+$$
+
+Here $\delta_b$ is signed relative deviation and $a_b$ its nonnegative magnitude; both are
+dimensionless, $|\cdot|$ denotes absolute value, and subscript $b$ identifies the chosen base.
+Multiply either ratio by 100 to express it as a percentage. For $x=110$, bases $b=100$ and
+$b=120$ give signed deviations $+10\%$ and approximately $-8.33\%$; their magnitudes are $10\%$
+and approximately $8.33\%$, respectively. Label these as conditional results, not one selected
+answer. At $b=0$ the relative deviation is undefined, including when $x=0$; do not report zero
+or infinity as its numerical verdict. An absolute difference, if useful, is a different quantity
+with the original units and must be labelled accordingly.
+Name the primary measurement record, calibration, protocol or other evidence needed to choose
+the base. Carry the same unresolved choice and conditional results into every affected output
+under §11; a corrected review package does not itself settle the author's scientific question.
+
 ## 5. Prior-art / степень разработанности — separate OWN from OTHERS'
 
 When checking whether a "new" result is actually new (что было ДО → в чём приращение):
@@ -160,6 +182,20 @@ warnings.
   Record both with the document version and verify the mapping against the render/footer. Do not
   infer a constant offset across front matter, inserted pages or another edition, or accept an
   external model's page number without checking it.
+- **Occurrence identity:** in the existing census table, distinguish each physical record by
+  document version, kind, physical page/location and order; store its printed label separately,
+  including an absent label. Bind a visual status to that exact line/region and observed context,
+  not to every equal label on the page. If a crop or mask cannot distinguish a caption from a
+  textual reference, inspect wider context or the full page; keep the occurrence unresolved until
+  the evidence distinguishes them. Four entries labelled `1, 2, 2, 3` are four entries and three distinct
+  labels. A reference `[2]` remains ambiguous until the cited claim and candidate sources establish
+  its target; do not guess from position. A reference occurrence is not another referenced object.
+  Keep unchecked parser candidates, visually accepted records, rejected false positives and
+  unresolved cases distinct, with the decisive source check. Declare the counting unit and reconcile
+  totals by kind and status: captions/components/mentions are not automatically unique figures,
+  and bibliography entries are not automatically unique author publications. Unnumbered and
+  raster-only objects may be outside the extracted index; record this coverage gap rather than
+  claiming completeness or absence from a regular-expression count.
 - **Counts are coverage, not verdicts:** omitted and duplicated markers can cancel; matching counts cannot verify or close a finding. Compare expected finding identities and anchors, then replay their decisive evidence. A changed or inaccessible source claim remains unverified.
 - **Don't claim done from a notification alone:** verify the actual output artifact (file present,
   expected markers grep-confirmed, 0 unresolved placeholders) before reporting completion.
@@ -198,6 +234,8 @@ sufficient.
   result), local number and exact anchor. Counts and local numbers are not identity: seven novelty
   points and seven defense statements are different sets. Record content-based links, including
   splits/merges, instead of assuming an old point maps to the same ordinal in a revised work.
+  Reuse this matrix for finding/evidence/current-status/affected-output links; apply the single
+  register and scoped correction loop in `deliverables-and-pipeline.md`, without a parallel ledger.
 - **Rereview against the current evidence.** Link each real prior expert comment to its old source
   and any current corresponding claim(s); record resolved, persists, changed, or not checked, with
   the new decisive evidence or the reason verification is unavailable. A comment is not resolved

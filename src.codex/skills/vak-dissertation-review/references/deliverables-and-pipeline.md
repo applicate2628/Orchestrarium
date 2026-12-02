@@ -9,6 +9,7 @@ targets. An absent autoreferat does not create an autoreferat report; coursework
 does not acquire a VAK-audit requirement from this table.
 
 **Contents:** [Deliverables](#the-deliverable-set) · [Toolchain](#reference-toolchain-one-proven-way--adapt-freely) ·
+[Register and correction loop](#one-evidence-register-and-correction-loop) ·
 [Build and verify](#build--verify) · [Environment](#environment-notes) · [Terms](#terms-and-abbreviations).
 
 | Document | Dimensions (see `review-dimensions.md`) | Formulas? |
@@ -25,6 +26,23 @@ Severity labels: `[КРИТ]` / `[ВАЖНО]` / `[КОСМ]` (red / amber / gre
 If the chosen workflow generates DOCX, edit its canonical inputs and rebuild rather than
 editing derived output. Do not introduce a generator for a one-off editable document. Keep any
 extracted text as working evidence, not as the source of truth for page or formula findings.
+
+## One evidence register and correction loop
+
+Use the existing correspondence matrix (`verification-discipline.md` §11) as one finding/evidence
+register, not an additional mandatory file. Keep a stable record identifier (ID), the finding or
+question, exact source/version/location, decisive evidence, current status, what is still needed
+and affected outputs. Summary, detail, tables and other requested views refer to that same record.
+When a base, condition, source or status changes, update its affected views and links, retaining
+revision chronology and the evidence for superseded conclusions. Repairing the review package
+is distinct from resolving an open scientific question that needs the author's evidence.
+
+Before final delivery, repeat audit → correction → affected recheck within the declared current
+scope until the recheck finds no new confirmed report defect and confirmed report defects are
+resolved. Reuse accepted checks over unchanged inputs and dependencies; recheck changed evidence
+and propagated effects. Keep supported findings about the underlying work and unresolved author
+questions explicit. Do not substitute a fixed number of rounds for this evidence, expand the scope
+silently or launch perpetual/model automation; independent checking follows the existing §6 authority.
 
 ## Reference toolchain (one proven way — adapt freely)
 
@@ -69,8 +87,11 @@ are complete; deliver the requested final DOCX/PDF set, not an intermediate buil
 
 - Check built finding identities and anchors using `verification-discipline.md` §8; a count only
   helps check artifact completeness.
-- When applicable, confirm no unresolved template/formula placeholders and inspect rendered and
-  editable equations in the selected toolchain. An OLE-object count applies only to an OLE route.
+- When applicable, confirm no unresolved template/formula placeholders. Check native equation
+  content/editability and its rendered preview independently in the selected toolchain. For a
+  prose-only revision of an existing editable document, preserve unchanged native equation objects
+  and their relationships. A matching preview or object count alone proves neither native content
+  nor editability; an OLE-object count is only a completeness check for an OLE route.
 - **Bind acceptance to the exact final artifacts.** Record their identities/content hashes, the
   rendered PDF or page-image set and page count. A check of a source document, earlier export or
   metadata is not visual acceptance of the current final files.
@@ -84,6 +105,16 @@ are complete; deliver the requested final DOCX/PDF set, not an intermediate buil
   reflow onto a following page), and reconcile the complete current page set. A count match or an
   old receipt alone is insufficient. If unchanged-page equivalence cannot be established, inspect
   those pages again rather than carrying acceptance forward.
+- **If a workbook is requested:** retain stable record IDs and links to the relevant literature/source
+  rows, exact source locations and remaining evidence needs. Where status sheets separate records,
+  a status change moves the owning view without changing the ID; preserve reciprocal links between
+  the record, its current status sheet and its literature/source row. Verify actual native hyperlink
+  destinations, not only display labels, truncated addresses or diagnostic text. Check full wrapped-row
+  visibility and appropriate print ranges; reconcile totals against typed rows and declared counting
+  units. This does not require an XLSX workbook for a review that did not request one.
+- **If a combined PDF is requested:** derive bookmarks and internal links from actual semantic
+  headings and their final positions. Verify destinations in the exact final combined artifact;
+  treating the first extracted line as a heading is not evidence of correct navigation.
 - Report incomplete visual inspection as pending acceptance of the affected deliverable, with exact
   coverage. It does not invalidate unrelated scientific checks already supported by their evidence.
   Apply PDF/A or a specific equation-editing requirement only when the selected delivery profile
@@ -109,6 +140,8 @@ artifacts to the delivery folder.
 |---|---|
 | ВАК | Высшая аттестационная комиссия (Higher Attestation Commission). |
 | DOCX | Office Open XML word-processing document format. |
+| XLSX | Office Open XML workbook format; a workbook is delivered only when requested. |
+| ID | Identifier retained for the same record across status and output-view changes. |
 | PDF / PDF/A | Portable Document Format / its archival-conformance profiles. |
 | OLE | Object Linking and Embedding, the embedded-object mechanism used by the example MathType route. |
 | OMML | Office Math Markup Language, the native Office equation representation. |
