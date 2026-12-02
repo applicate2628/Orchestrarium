@@ -6432,3 +6432,43 @@ def test_binary_matcher_batches_preserve_complete_findings_and_reject_short_outp
             )
 
     asyncio.run(verify())
+
+
+@unittest.skipUnless(os.name == "nt", "Windows scanner launch custody")
+def test_windows_scanner_keeps_pending_launch_owner_for_both_callers(monkeypatch):
+    import asyncio
+    import gc
+    import weakref
+
+    module = _load_canonical_scanner("_launch_custody_scanner")
+    references = []
+    retries = []
+
+    class Pending:
+        def close(self):
+            retries.append("close")
+
+        def settle(self, *_args, **_kwargs):
+            retries.append("settle")
+
+    def launch(**_kwargs):
+        pending = Pending()
+        references.append(weakref.ref(pending))
+        error = module.WindowsJobError("WJOB-RESUME", "process-resume")
+        error.windows_job_pending_owner = pending
+        raise error
+
+    monkeypatch.setattr(module.WindowsJobOwnerV1, "launch", staticmethod(launch))
+    argv = (sys.executable, "-c", "pass")
+    case = unittest.TestCase()
+    with case.assertRaises(module.WindowsJobError) as caught:
+        module._run_windows_owned_process(list(argv), text=False, timeout=5.0, env=None)
+    assert caught.exception.failure_id == "WJOB-RESUME"
+    del caught
+    with case.assertRaises(module.WindowsJobError) as caught:
+        asyncio.run(module._create_windows_owned_async_process(argv))
+    assert caught.exception.failure_id == "WJOB-RESUME"
+    del caught
+    gc.collect()
+    assert len(references) == 2 and all(ref() is not None for ref in references)
+    assert not retries

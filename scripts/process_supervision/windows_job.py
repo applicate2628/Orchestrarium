@@ -561,6 +561,7 @@ class WindowsJobOwnerV1:
                 if coordinator.poisoned:
                     raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
                 enabled: list[str] = []
+                launch_failed = False
                 try:
                     for name in child_names:
                         if not k.SetHandleInformation(
@@ -591,6 +592,9 @@ class WindowsJobOwnerV1:
                     created = create_once() if create_gate is None else create_gate(create_once)
                     if not created_once or not created:
                         raise WindowsJobError("WJOB-PROCESS-CREATE", "process-create")
+                except BaseException:
+                    launch_failed = True
+                    raise
                 finally:
                     restored = True
                     for name in enabled:
@@ -598,7 +602,9 @@ class WindowsJobOwnerV1:
                             restored = False
                     if not restored:
                         coordinator.poison()
-                        raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
+                        process._issues.append("WJOB-INHERITANCE-POISONED")
+                        if not launch_failed:
+                            raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
             for name in child_names:
                 process._close_handle(name)
             in_job = wintypes.BOOL()
@@ -623,9 +629,18 @@ class WindowsJobOwnerV1:
                 raise WindowsJobError(process._issues[0], "handle-preparation")
             return process
         except BaseException as exc:
-            closure = process.close()
+            closure = None
             try:
-                exc.windows_job_closure = closure
+                closure = process.close()
+            except Exception:
+                # Cleanup failure does not replace the original launch failure.
+                pass
+            try:
+                if closure is not None:
+                    exc.windows_job_closure = closure
+                if closure is None or not closure.complete:
+                    # Transfer the original owner, never rediscover it from a PID.
+                    exc.windows_job_pending_owner = process
             except (AttributeError, TypeError):
                 pass
             raise

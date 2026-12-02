@@ -3451,6 +3451,17 @@ class _WindowsBackendV1:
             elif closure.job_terminated:
                 record_tree_failure(TreeSettlementCauseV1.JOB_REQUIRED_TERMINATION)
 
+        def receive_failed_job_owner(exc: BaseException) -> bool:
+            nonlocal job_process
+            pending = getattr(exc, "windows_job_pending_owner", None)
+            if pending is None:
+                return False
+            # Keep the creator in this lifecycle, but do not retry an uncertain close.
+            job_process = pending
+            lifecycle.mark_resource_uncertain(backend_resource_name)
+            issues.append("PSV1-RESOURCE-CLOSE")
+            return True
+
         def register_handle(name: str, handle: int) -> None:
             handles[name] = handle
             resource_name = f"{handle_prefix}{name}"
@@ -3764,12 +3775,14 @@ class _WindowsBackendV1:
                 and exc.terminal_stage == "deadline"
             ):
                 timed_out = True
+            pending = receive_failed_job_owner(exc)
             closure = getattr(exc, "windows_job_closure", None)
             if closure is not None:
                 record_job_closure(closure)
-            elif job_process is not None:
+            elif job_process is not None and not pending:
                 record_job_closure(job_process.settle(final_cleanup_deadline(), terminate=True))
         except BaseException as exc:
+            pending = receive_failed_job_owner(exc)
             if helper is not None and isinstance(exc, helper.WindowsJobError):
                 mapping = {
                     "WJOB-STDIO": "PSV1-HANDLE-INHERITANCE",
@@ -3788,7 +3801,7 @@ class _WindowsBackendV1:
                 if closure is not None:
                     record_job_closure(closure)
             else:
-                if job_process is not None:
+                if job_process is not None and not pending:
                     job_process.settle(final_cleanup_deadline(), terminate=True)
                 raise
         if internal_probe:

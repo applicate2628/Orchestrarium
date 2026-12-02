@@ -1382,3 +1382,47 @@ def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, mon
                 assert closure.settled_run_token_sha256 == token
                 assert not owner.close().settled_run_token_sha256
         assert work.result() is result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows launch custody")
+@pytest.mark.parametrize("with_receipt", [False, True])
+def test_failed_launch_retains_original_owner_without_retry(monkeypatch, with_receipt):
+    import gc
+    import weakref
+
+    runner = _load_runner()
+    helper = runner._WINDOWS_JOB
+    owner = runner.ProcessRunnerV1()
+    request = _request(runner, (sys.executable, "-c", "pass"))
+    owners = []
+    retries = []
+
+    class Pending:
+        def settle(self, *_args, **_kwargs):
+            retries.append(True)
+            raise AssertionError("uncertain cleanup must not be retried")
+
+    def launch(**_kwargs):
+        pending = Pending()
+        owners.append(weakref.ref(pending))
+        error = helper.WindowsJobError("WJOB-RESUME", "process-resume")
+        error.windows_job_pending_owner = pending
+        if with_receipt:
+            error.windows_job_closure = helper.WindowsJobClosureV1(
+                None, False, False, False, False, ("WJOB-HANDLE-CLOSE",),
+            )
+        raise error
+
+    monkeypatch.setattr(helper.WindowsJobOwnerV1, "launch", staticmethod(launch))
+    try:
+        result = owner.run(request)
+        assert result.failure_id == "PSV1-PROCESS-RESUME"
+        assert not result.resources_closed
+        gc.collect()
+        assert len(owners) == 1 and owners[0]() is not None
+        closed = owner.close()
+        assert closed.outcome == "failed-unsettled"
+        assert len(closed.unsettled_run_token_sha256) == 1
+        assert not retries
+    finally:
+        request.capture_sink_binding.close()
