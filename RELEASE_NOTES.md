@@ -5,6 +5,17 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-02
+
+- Correct VAK review guidance to distinguish missing evidence from refutation, accept qualitative
+  novelty without invented numbers, and assess official product documentation and own prior papers
+  within their actual evidential scope. Support one or more scientific/student documents with
+  explicit roles, versions and applicable requirements, including a dissertation without an
+  autoreferat. Clarify numerical-result evidence, comparable quantities, rereview identity,
+  source extent, selected bibliography rules and exact final-artifact visual acceptance. Update
+  the existing UI prompt and canonical-body pins; Codex and Claude retain one live source, and
+  historical migration witnesses remain unchanged. No model execution or installation is required.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.

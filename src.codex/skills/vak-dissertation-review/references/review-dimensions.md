@@ -1,15 +1,22 @@
 # Review dimensions — the checklist
 
-Inspect the dissertation and autoreferat along these dimensions. Each maps to a deliverable (see
-`deliverables-and-pipeline.md`). For each finding, capture the proof anchor as you go
-(`verification-discipline.md`).
+Apply these dimensions to the review targets and requirements selected in `../SKILL.md` (Input
+profile and applicability). The checklist does not make every dimension mandatory for every work.
+Each maps to a deliverable in `deliverables-and-pipeline.md`; capture proof anchors under
+`verification-discipline.md`. Defect examples illustrate a pattern, not a field-specific obligation.
 
-The dimensions are field-neutral — they apply to any specialty. Where a check names a concrete defect
-type, it is an illustration of the *pattern*; substitute the equivalent from the work's own field.
+**Contents:** [Structure](#a-structure--нормоконтроль---замечания-к-диссертации-structure-автореферат) ·
+[Novelty](#b-научная-новизна--form---новизнавак-аудит) ·
+[Prior art](#d-степень-разработанности--prior-art-до--приращение---новизнавак-аудит) ·
+[Formulas](#j-формулы--structure--typography---замечания-к-диссертации-formulas) ·
+[Numbers](#k-числа--достоверность---замечания-к-диссертации-numbers-сводная) ·
+[References](#l-ссылки--список-литературы---замечания-к-диссертации-references) ·
+[Visuals](#o-рисунки--таблицы---замечания-к-диссертации-figures) ·
+[PDF](#q-pdf--metadata-passport--review-targets) · [Terms](#terms-and-abbreviations).
 
 ## A. Structure / нормоконтроль  → Замечания к диссертации (structure), автореферат
 
-Check against **ГОСТ Р 7.0.11-2011** (see `vak-norms.md`):
+Select the applicable structure and formatting profile using `vak-norms.md`. For a dissertation or autoreferat, verify whether **ГОСТ Р 7.0.11-2011** and the cited clauses apply before using this map:
 
 - Введение carries all required elements (актуальность; степень разработанности; цели и задачи;
   научная новизна; теоретическая/практическая значимость; методология и методы; положения на защиту;
@@ -22,13 +29,20 @@ Check against **ГОСТ Р 7.0.11-2011** (see `vak-norms.md`):
 
 ## B. Научная новизна — form  → Новизна/ВАК-аудит
 
-- Novelty stated with a **result verb** (впервые установлено / доказано / получено / предложено и
-  обосновано + a measurable effect), not process verbs ("выполнено …", "создана методология …").
-  Process phrasing describes activity, not a result.
-- Every novelty point should carry a measurable core / a number.
-- 🔴 **Inversion of result** (critical): a claim that contradicts the chapter content (the text shows
-  the opposite of what the novelty asserts, or asserts a *result* where the text only has a *method*).
-  Guaranteed failure at the first opponent question — flag and propose an honest reformulation.
+- State novelty with a **result verb** (впервые установлено / доказано / получено / предложено и
+  обосновано) and identify the actual contribution. Process phrasing ("выполнено …") describes
+  activity, not by itself a result; a justified method can itself be the claimed result.
+- Quantify a quantitative claim with its measure and conditions. For a qualitative result (a theorem,
+  condition, method, or classification), state the content, assumptions, and scope; do not invent a
+  number or percentage to make it look measurable.
+- **Evidence status:** distinguish a demonstrated result, a claim contradicted by concrete evidence,
+  an effect not demonstrated, and a claim that cannot be verified from the available material.
+  If an effect is claimed but only a method is presented, identify that gap and assess the method
+  separately. Missing validation, measurements, or an accessible source is not proof of an opposite
+  effect, a false result, or lack of scientific value.
+- Reserve **inversion of result** for an identified contradiction or counterexample under the claim's
+  applicable conditions. Cite the evidence, identify the exact claim it contradicts, and keep any
+  verdict or proposed reformulation within what that evidence supports.
 
 ## C. Научная новизна — substance  → Новизна/ВАК-аудит
 
@@ -44,8 +58,8 @@ The contrastive novelty layer ВАК expects. For each defensible result build:
 «ДО (предшественники, ссылки) → ДЕЛЬТА автора → вердикт». Apply rule §5 of
 `verification-discipline.md` (own vs others', two-language search, read the author's own lit list).
 Conclude with the honest framing: which results are others' prior art (narrow the claim + cite), and
-which are the author's own earlier publications (cite to them; doctoral novelty = the unifying
-methodology, not each old result re-presented as fresh).
+which are the author's own earlier publications (cite to them; assess priority, personal contribution,
+and the actual novelty claim under §5 rather than prescribing a form of doctoral novelty).
 
 ## E. Паспорт специальности fit  → Новизна/ВАК-аудит
 
@@ -57,17 +71,23 @@ methodology, not each old result re-presented as fresh).
 
 ## F. ВАК compliance  → Новизна/ВАК-аудит
 
-Against **ПП РФ № 842** (see `vak-norms.md`): borrowings without citation (п.14 → consequence п.34
-абз.3); Введение structure (ГОСТ); научная проблема stated as a major problem; ведущая организация as
-a full legal name; автореферат title fields filled.
+For a VAK degree review, establish the applicable degree and council regime under `vak-norms.md`.
+Check novelty, attributable borrowings, the scientific problem and required document fields against
+that regime. Tie each alleged breach or consequence to its verified operative clause; do not carry
+degree-specific criteria or a remembered clause number into another work type.
 
 ## G. Заимствования / плагиат  → Русский язык и плагиат, Part B
 
-- Direct translation, close/loose paraphrase, with the source identified by direct comparison; flag
-  encyclopedias and vendor/product documentation used as primary sources (not allowed); self-borrowing
-  without citation; false/broken reference tags.
-- For each borrowing, supply the **real first-source** citation (DOI) so the author can re-cite or
-  rewrite. Mark self-citation handling.
+- Identify direct translation, close/loose paraphrase by direct source comparison; flag self-borrowing
+  without citation and false/broken reference tags.
+- Assess a source against the claim it supports. Official documentation for the identified product
+  version can be a primary source for its parameters, interfaces, and documented behavior. It does
+  not by itself establish scientific priority, independent superiority, or experimental validation.
+  Use scientific primary sources for the origin of a research result; encyclopedic background and
+  advertising do not substitute for that evidence.
+- For each borrowing, supply the **real first-source** citation so the author can re-cite or rewrite:
+  use its DOI if one exists, otherwise verifiable bibliographic details or the official versioned
+  source. Never invent an article or DOI. Mark self-citation handling.
 
 ## H. Русский язык  → Русский язык и плагиат, Part A
 
@@ -91,23 +111,30 @@ page-pairs.
 
 ## K. Числа / достоверность  → Замечания к диссертации (numbers), Сводная
 
-- **Identity автореферат↔диссертация**: every shared number must match; mismatches violate the
-  identity requirement.
+- **Compare corresponding quantities before alleging a contradiction**, including within a related
+  dissertation/autoreferat pair. Record the quantity's meaning, object, experimental base and
+  configuration, units, scale (linear/logarithmic), normalization, reference level or percentage denominator, frequency/time
+  and other conditions, rounding/precision, and source version. Different quantities or conditions
+  need explanation, not automatic equality; a justified rounding difference is not a contradiction.
+  If comparability cannot be established, mark that comparison unverified. For genuinely comparable
+  values, verify and anchor any unresolved discrepancy.
 - Quality-of-agreement claims (a loose error reported as "good agreement") as a достоверность
   vulnerability.
 - Verify arithmetic (rule §4) and cite the provenance triad for computed values.
 
 ## L. Ссылки / список литературы  → Замечания к диссертации (references)
 
-- Existence (no fabrications among cited sources); completeness of output data; **ГОСТ Р 7.0.5-2008**
-  formatting; false tags and broken tags (a citation whose target is absent from the list);
-  self-citations used in place of the real source.
+- Existence (no fabrications among cited sources), complete output data for the source type and
+  edition, and formatting under the selected bibliographic profile in `vak-norms.md`.
+  Check false/broken tags and self-citations used in place of the real source. A supplied layout
+  example is not a universal bibliography rule; a DOI is recorded when one exists.
 
 ## M. Публикации по перечню ВАК  → Новизна/ВАК-аудит
 
-- Count + categories (К1/К2 thresholds, see `vak-norms.md`); profile vs the specialty; отрасль match;
-  Scopus/WoS status and the indexing window; temporal validity (a journal on the ВАК list at the
-  publication date counts then).
+- Apply the degree/council profile's dated publication criteria (including К1/К2 where applicable;
+  see `vak-norms.md`): count, specialty and отрасль, journal status, and Scopus/WoS indexing window.
+  Establish the relevant dates and transitional rules; a listing at one date alone is not a verdict
+  that an article counts for the selected proceeding.
 - Registry audit: a «положение → публикация → статус издания → глава → личный вклад» matrix; reconcile
   a claimed count vs the listed count; flag a bulk claim ("N monographs") with no verifiable list.
 
@@ -120,14 +147,36 @@ page-pairs.
 ## O. Рисунки / таблицы  → Замечания к диссертации (figures)
 
 - Caption vs content mismatch, unit errors inside a figure, duplicate figure/table numbers, ordering
-  anomalies, a table contradicting its sibling tables on the same quantities.
+  anomalies, a table contradicting its sibling tables on comparable quantities (§K).
+- Inspect the actual rendered size: labels, axes, legends, units, line distinctions and table cells
+  must be readable for the claimed inference. Pixel dimensions, DPI metadata or file size alone do
+  not prove readability. Identify an unreadable or cropped region and limit the dependent conclusion;
+  report-stage visual acceptance follows `deliverables-and-pipeline.md`.
 
 ## P. Нумерация (перепись)  → Замечания к диссертации (numbering)
 
 - Full census: duplicate figure/table/formula numbers, broken cross-references, count vs declared.
 
-## Q. PDF / metadata passport  → Замечания к автореферату
+## Q. PDF / metadata passport → review targets
 
-- PDF/A conformance, embedded fonts; hidden comments / track-changes / OCG / embedded files; leftover
-  review remarks; metadata. The автореферат↔диссертация identity also lives here (ГОСТ blocks present
-  only in one, differing chapter headings, figures/statistics named only in one).
+- Inspect each PDF review target's fonts, hidden comments / track-changes / OCG / embedded files,
+  leftover review remarks and metadata. Check PDF/A only if the selected delivery requirements call
+  for it. Inspect supporting sources or layout examples for their actual use, not as extra full
+  audit targets. Related-target identity checks require the actual pair and its applicable shared
+  content; absent targets follow the input profile, and numerical comparisons follow §K.
+
+## Terms and Abbreviations
+
+| Term | Meaning |
+|---|---|
+| ВАК | Высшая аттестационная комиссия (Higher Attestation Commission). |
+| ГОСТ / ГОСТ Р | ГОСТ: «государственный стандарт»; ГОСТ Р denotes a Russian national standard. |
+| ПП РФ | Постановление Правительства Российской Федерации (Government Resolution of the Russian Federation). |
+| DOI | Digital Object Identifier, an identifier assigned to a registered publication or other object. |
+| TOC | Table of contents. |
+| ASCII | American Standard Code for Information Interchange, a character encoding. |
+| К1 / К2 | Journal-category labels; their applicability is checked under the dated rules in vak-norms.md. |
+| WoS | Web of Science; Scopus is the other bibliographic index named in §M. |
+| PDF / PDF/A | Portable Document Format / its archival-conformance profiles. |
+| OCG | Optional Content Group, a PDF mechanism for content whose visibility can be controlled. |
+| DPI | Dots per inch, image-density metadata; it does not establish readability at the rendered size. |

@@ -6,6 +6,14 @@ version and effective date, relevant application date, degree type, scientific s
 and whether the council follows that national or a separately authorized regime. If the
 authority, applicability or operative text cannot be established, say so and leave the
 claim unverified. Do not claim eligibility or non-compliance from an undated checklist.
+For coursework, diploma work or another non-degree task, select its actual institutional or task
+requirements; this VAK reference map does not make degree criteria applicable.
+
+**Contents:** [Degree rules](#пп-рф--842--о-порядке-присуждения-учёных-степеней) ·
+[Dissertation structure](#гост-р-7011-2011--структура-диссертации-и-автореферата) ·
+[Bibliographic profile](#bibliographic-profile--библиографическое-оформление) ·
+[Units](#гост-8417-единицы-величин) · [Specialty](#паспорт-научной-специальности) ·
+[Publications](#publication-list-перечень-вак-and-indexing) · [Terms](#terms-and-abbreviations).
 
 ## ПП РФ № 842 — «О порядке присуждения учёных степеней»
 
@@ -30,10 +38,24 @@ remains advisory.
   structure («Общая характеристика», «Основное содержание», «Заключение», список публикаций) and
   title-page reqs. Verify the clause text and status with the [Rosstandart register](https://protect.gost.ru/gost/details/80cb3ff3-6f82-4267-9122-0873213d8d53) and the official standard before reporting a finding.
 
-## ГОСТ Р 7.0.5-2008 — библиографическая ссылка
+## Bibliographic profile — библиографическое оформление
 
-Formatting of references / список литературы (blocks, numbering, output data completeness, DOI). Used
-for the references-formatting audit (e.g. a «Диссертации» block without numbers, an out-of-range tag).
+Select and record the applicable profile before marking formatting defects: requirement source,
+edition/date, scope and the authority or user instruction adopting it. Distinguish a bibliographic
+description, an in-text or footnote reference, the main list, and an international `References`
+list if one is actually required. **ГОСТ Р 7.0.5-2008** is a reference for bibliographic citations
+when applicable, not a universal rule for every source description or work type. Verify the
+controlling text under the authority discipline above; a supplied sample is a formatting example,
+not proof of a universal requirement.
+
+Check fields by source type: an article, book, translated edition, book chapter, standard or software
+record needs its own identifying details under the selected profile. Keep original and translated
+edition data distinguishable; do not combine one edition's publisher with another's year. Identify
+a chapter's containing work and location, and software's relevant version and access details.
+Use a DOI where one exists, without inventing one. Require transliteration, translation or a
+separate `References` list only under the selected profile; do not mechanically transliterate or
+universalize an example. Existence, complete identity and broken citation tags remain distinct
+checks from stylistic conformity.
 
 ## ГОСТ 8.417 (единицы величин)
 
@@ -58,3 +80,14 @@ the work's specialty code.
   journal indexed only 1999–2007 is not Scopus. Verify the actual coverage window.
 - If a separate indexing or equivalence route applies, cite its controlling provision and keep
   that route distinct from direct listing; lack of access remains unverified.
+
+## Terms and Abbreviations
+
+| Term | Meaning |
+|---|---|
+| ВАК | Высшая аттестационная комиссия (Higher Attestation Commission). |
+| ПП РФ | Постановление Правительства Российской Федерации (Government Resolution of the Russian Federation). |
+| ГОСТ / ГОСТ Р | State standard / Russian national-standard designation. |
+| DOI / ISSN | Digital Object Identifier / International Standard Serial Number, identifiers for works or serial publications. |
+| WoS | Web of Science, a bibliographic index. |
+| Bibliographic profile | The selected, attributable rules for source description and citation, with their scope and edition. |
