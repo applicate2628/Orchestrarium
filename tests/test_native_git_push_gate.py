@@ -285,6 +285,12 @@ def test_target_local_entry_sends_clean_and_preserves_receiver_on_finding(native
     assert clean.returncode == 0, clean.stderr
     assert git("rev-parse", dst, repo=receiver) == clean_oid
 
+    unchanged = launch(clean_oid)
+    assert unchanged.returncode != 0
+    assert "PGG-NATIVE-NO-UPDATES" in unchanged.stderr, unchanged.stderr
+    assert not unchanged.stdout.strip()
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
+
     marker = "fresh=" + chr(69) + chr(58) + "/dev/synthetic-new/"
     (root / "synthetic.txt").write_text(marker + "\n", encoding="utf-8")
     git("add", "--", "synthetic.txt")

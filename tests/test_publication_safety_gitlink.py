@@ -127,3 +127,19 @@ def test_cached_scan_continues_past_gitlink_and_blocks_other_staged_leak(tmp_pat
     assert result.returncode == 1, output
     assert "PS-FINDING-CONTENT" in output
     assert "PS-INPUT-REFUSAL" not in output
+
+
+def test_cached_retype_from_unavailable_gitlink_scans_regular_postimage(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path)
+    path = "component.txt"
+    _stage_gitlink(repo, "a" * 40, path)
+    assert _git(repo, "commit", "-m", "gitlink fixture").returncode == 0
+    assert _git(repo, "rm", "--cached", "--", path).returncode == 0
+    (repo / path).write_text("ordinary replacement\n", encoding="utf-8")
+    assert _git(repo, "add", "--", path).returncode == 0
+    assert _git(repo, "diff", "--cached", "--name-status").stdout.startswith("T\t")
+
+    result = _scan(repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not result.stderr

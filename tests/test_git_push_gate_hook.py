@@ -4130,6 +4130,91 @@ class TestPublicationReviewedExceptionGateR2(unittest.TestCase):
                     else:
                         real_close(fd)
 
+    def test_native_source_read_failure_receives_safe_role_and_cleanup(self) -> None:
+        module = self._module()
+        native = module.NativePushInput("origin", "https://example.invalid/repo", b"")
+        capture = module._capture_source_node
+
+        def fail_scanner(path, role, *, owned_fds=None):
+            if role == "scanner":
+                raise PermissionError(13, "fixture secret details", "fixture-private-path")
+            return capture(path, role, owned_fds=owned_fds)
+
+        with mock.patch.object(module, "_capture_source_node", side_effect=fail_scanner), mock.patch.object(
+            module, "_run_snapshot_child"
+        ) as child:
+            with self.assertRaises(module.PrRouteDenied) as caught:
+                module._run_authoritative_scan(native, "unused", "unused")
+
+        child.assert_not_called()
+        self.assertEqual(caught.exception.failure_id, "PGG-SCAN-PROVENANCE")
+        detail = module._format_scanner_refusal(caught.exception)
+        self.assertIn("operation=source-node", detail)
+        self.assertIn("role=scanner", detail)
+        self.assertIn("kind=os-error", detail)
+        self.assertIn("errno=13", detail)
+        self.assertIn("cleanup=closed", detail)
+        self.assertNotIn("fixture", detail)
+        self.assertNotIn("example.invalid", detail)
+
+    def test_native_source_diagnostic_ignores_untyped_exception_detail(self) -> None:
+        module = self._module()
+        native = module.NativePushInput("origin", "https://example.invalid/repo", b"")
+        failure = ValueError("private fixture text")
+        failure.publication_gate_source_detail = "untyped fixture text"
+        with mock.patch.object(module, "_capture_source_closure", side_effect=failure):
+            with self.assertRaises(module.PrRouteDenied) as caught:
+                module._run_authoritative_scan(native, "unused", "unused")
+        self.assertEqual(caught.exception.failure_id, "PGG-SCAN-PROVENANCE")
+        self.assertEqual(module._format_scanner_refusal(caught.exception), " Capture step: scanner-source.")
+
+    def test_native_source_diagnostic_attribute_read_cannot_replace_denial(self) -> None:
+        module = self._module()
+        native = module.NativePushInput("origin", "https://example.invalid/repo", b"")
+
+        class BrokenDiagnostic(ValueError):
+            @property
+            def publication_gate_source_detail(self):
+                raise RuntimeError("private fixture diagnostic accessor")
+
+        with mock.patch.object(module, "_capture_source_closure", side_effect=BrokenDiagnostic()):
+            with self.assertRaises(module.PrRouteDenied) as caught:
+                module._run_authoritative_scan(native, "unused", "unused")
+        self.assertEqual(caught.exception.failure_id, "PGG-SCAN-PROVENANCE")
+        self.assertEqual(module._format_scanner_refusal(caught.exception), " Capture step: scanner-source.")
+
+    @unittest.skipUnless(os.name == "nt", "Windows source-open code")
+    def test_native_source_windows_open_error_keeps_win32_code(self) -> None:
+        import ctypes
+
+        module = self._module()
+        native = module.NativePushInput("origin", "https://example.invalid/repo", b"")
+        capture = module._capture_source_node
+
+        def refuse_create(*args):
+            ctypes.set_last_error(5)
+            return None
+
+        def refuse_scanner(path, role, *, owned_fds=None):
+            if role == "scanner":
+                kernel = SimpleNamespace(CreateFileW=refuse_create)
+                with mock.patch.object(ctypes, "WinDLL", return_value=kernel):
+                    module._open_windows_path(path, directory=False, owned_fds=owned_fds)
+                raise AssertionError("expected native open refusal")
+            return capture(path, role, owned_fds=owned_fds)
+
+        with mock.patch.object(module, "_capture_source_node", side_effect=refuse_scanner), mock.patch.object(
+            module, "_run_snapshot_child"
+        ) as child:
+            with self.assertRaises(module.PrRouteDenied) as caught:
+                module._run_authoritative_scan(native, "unused", "unused")
+        child.assert_not_called()
+        self.assertEqual(caught.exception.failure_id, "PGG-SCAN-PROVENANCE")
+        detail = module._format_scanner_refusal(caught.exception)
+        self.assertIn("role=scanner kind=os-error winerror=5", detail)
+        self.assertNotIn("errno=5", detail)
+        self.assertNotIn("CreateFileW", detail)
+
     def test_closure_owner_closes_prior_nodes_when_interpreter_capture_cancels(self) -> None:
         module = self._module()
         real_interpreter_capture = module._capture_interpreter_handle

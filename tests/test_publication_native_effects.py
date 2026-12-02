@@ -1021,7 +1021,7 @@ asyncio.run(probe())
             if row["id"] == "PS-MSG-READ-TIMEOUT":
                 self.assertEqual(row["reason"], "deadline")
             else:
-                self.assertIn("after-PS-MSG-READ-TIMEOUT-reader-deadline", row["reason"])
+                self.assertEqual(row["reason"], "selection-child-after-ps-msg-read-timeout")
         self.assertTrue(closures and all(row.complete for row in closures))
 
 

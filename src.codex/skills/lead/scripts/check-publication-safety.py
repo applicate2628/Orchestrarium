@@ -553,6 +553,20 @@ def _refusal(failure_id: str, reason: str, *, phase: str | None = None) -> Refus
     return Refusal(failure_id, phase or _REFUSAL_PHASES.get(failure_id, "input"), reason)
 
 
+def _with_initial_refusal(finalization: Refusal, prior: Refusal | None) -> Refusal:
+    """Keep cleanup authoritative; expose only the first closed diagnostic ID."""
+    if finalization.failure_id != "PS-MSG-REAP" or prior is None:
+        return finalization
+    initial_id = prior.failure_id
+    if initial_id == "PS-MSG-REAP":
+        _, separator, first = prior.reason.rpartition("-after-")
+        if separator and first.upper() in _SCANNER_REFUSAL_IDS:
+            initial_id = first.upper()
+    if initial_id not in _SCANNER_REFUSAL_IDS or initial_id == "PS-MSG-REAP":
+        return finalization
+    return replace(finalization, reason=f"{finalization.reason}-after-{initial_id.lower()}")
+
+
 def _review_failure_reason(exc: BaseException) -> str | None:
     message = exc.args[0] if exc.args and isinstance(exc.args[0], str) else ""
     for reason in ("review-policy", "review-evaluation", "review-receiving"):
@@ -984,6 +998,8 @@ def _run_windows_owned_process(
     chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
     read_errors: list[BaseException] = []
     settled = False
+    cleanup_deadline: float | None = None
+    primary: BaseException | None = None
     try:
         for name in ("stdout", "stderr"):
             fd = getattr(job, f"take_{name}_fd")()
@@ -1028,15 +1044,35 @@ def _run_windows_owned_process(
         if expired:
             raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr)
         return subprocess.CompletedProcess(argv, exit_code, stdout, stderr)
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
+        if cleanup_deadline is None:
+            cleanup_deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
+        cleanup_failed = False
         if not settled:
-            closure = job.close()
-            if not closure.complete:
-                raise RuntimeError("owned Job did not settle")
+            try:
+                cleanup_failed = not job.settle(cleanup_deadline, terminate=True).complete
+            except Exception:
+                cleanup_failed = True
+        # An incomplete Job or one failed close cannot skip the other owners.
         for stream in streams:
-            stream.close()
+            try:
+                stream.close()
+            except Exception:
+                cleanup_failed = True
         for worker in workers:
-            worker.join(_PROCESS_TREE_CLEANUP_SECONDS)
+            try:
+                worker.join(max(0.0, cleanup_deadline - time.monotonic()))
+                if worker.is_alive():
+                    cleanup_failed = True
+            except Exception:
+                cleanup_failed = True
+        if cleanup_failed:
+            if primary is None:
+                raise RuntimeError("owned Job cleanup incomplete")
+            primary.add_note("owned Job cleanup incomplete")
 
 
 def _run_owned_process(
@@ -1160,7 +1196,10 @@ class _AsyncioDirectProcessObservation:
         self._task = asyncio.create_task(self._observe())
 
     async def _observe(self) -> int:
-        returncode = await self._process.wait()
+        # asyncio owns waitpid. Its Process.wait() can also wait for pipe
+        # disconnection, which the process-group owner may need to cause.
+        while (returncode := self._process.returncode) is None:
+            await asyncio.sleep(0.01)
         self._returncode = returncode
         self._terminal.set()
         return returncode
@@ -1339,8 +1378,9 @@ class _WindowsOwnedAsyncProcess:
     def kill(self) -> None:
         self.terminate()
 
-    async def close_io(self) -> bool:
-        deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
+    async def close_io(self, deadline: float | None = None) -> bool:
+        if deadline is None:
+            deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
         closed = True
         if self.stdin is not None:
             self.stdin.close()
@@ -1548,7 +1588,7 @@ async def _settle_owned_async_process(
                     if not await _drain_owned_async_reader(reader, cleanup_deadline):
                         drained = False
             finally:
-                io_closed = await process.close_io() if close_io else True
+                io_closed = await process.close_io(cleanup_deadline) if close_io else True
             return bool(
                 closure is not None and closure.complete
                 and closure.direct_exit_code == process.returncode
@@ -1556,13 +1596,12 @@ async def _settle_owned_async_process(
             )
 
         finish_task = asyncio.create_task(finish_io())
-        cancelled: asyncio.CancelledError | None = None
-        while True:
-            try:
-                complete = await asyncio.shield(finish_task)
-                break
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+        try:
+            complete, cancelled = await _await_owned_task(finish_task)
+        except asyncio.CancelledError:
+            if finish_task.cancelled():
+                return False
+            raise
         if cancelled is not None:
             raise cancelled
         return complete
@@ -2914,9 +2953,9 @@ def _parse_staged_entries(raw: bytes) -> tuple[StagedEntry, ...]:
                 raise RuntimeError("malformed staged rename/copy status")
             source_path = take_path()
             destination_path = take_path()
-        elif code in {"A", "M"} and len(status) == 1:
+        elif code in {"A", "M", "T"} and len(status) == 1:
             destination_path = take_path()
-        elif code in {"T", "U", "X", "B"}:
+        elif code in {"U", "X", "B"}:
             raise RuntimeError("unsupported staged status")
         else:
             raise RuntimeError("malformed staged name-status output")
@@ -3024,6 +3063,10 @@ def _staged_added_line_numbers(old_oid: str, new_oid: str) -> frozenset[int]:
     return frozenset(added)
 
 
+def _git_text_line_count(raw: bytes) -> int:
+    return raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
+
+
 def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None = None) -> tuple[
     list[str],
     dict[str, bytes],
@@ -3055,7 +3098,8 @@ def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None 
         raw = _staged_post_image(new_oid)
         blobs[path] = raw
         code = entry.status[0]
-        if code in {"A", "C"}:
+        if code in {"A", "C", "T"}:
+            # A retyped entry has no same-kind blob baseline (e.g. a gitlink).
             machine_path_lines[path] = None
             continue
         old_path = entry.source_path if code == "R" else path
@@ -3068,10 +3112,12 @@ def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None 
             machine_path_lines[path] = frozenset()
             continue
         selected = _staged_added_line_numbers(old_oid, new_oid)
-        line_count = len(raw.decode("utf-8", "replace").splitlines())
-        if any(line_number > line_count for line_number in selected):
+        git_line_count = _git_text_line_count(raw)
+        if any(line_number > git_line_count for line_number in selected):
             raise RuntimeError("staged line outside post-image")
-        machine_path_lines[path] = selected
+        text_line_count = len(raw.decode("utf-8", "replace").splitlines())
+        # Without identical coordinates, a Git hunk cannot narrow text findings.
+        machine_path_lines[path] = selected if git_line_count == text_line_count else None
     return paths, blobs, machine_path_lines
 
 
@@ -3330,11 +3376,8 @@ async def _settle_selection_input(task, deadline: float) -> bool:
     return task.done()
 
 
-def _selection_reap_refusal(prior: Refusal | None, has_input: bool) -> Refusal:
-    reason = "selection-child"
-    if has_input and prior is not None:
-        reason += f"-after-{prior.failure_id}-{prior.phase}-{prior.reason}"
-    return _refusal("PS-MSG-REAP", reason)
+def _selection_reap_refusal(prior: Refusal | None) -> Refusal:
+    return _with_initial_refusal(_refusal("PS-MSG-REAP", "selection-child"), prior)
 
 
 async def _read_git_lines_bounded(
@@ -3459,7 +3502,7 @@ async def _read_git_lines_bounded(
 
     settled, cancelled = await _await_owned_task(asyncio.create_task(finish_selection()))
     if not settled:
-        return _selection_reap_refusal(refusal, input_task is not None)
+        return _selection_reap_refusal(refusal)
     if cancelled is not None and refusal is None:
         refusal = _refusal("PS-MSG-READ", "cancelled")
     if refusal is not None:
@@ -4617,29 +4660,25 @@ class _AsyncGitObjectReader:
         self._attempts_used += 1
         self._state = ReaderState.FINALIZING
         deadline = loop.time() + self._settle_timeout
+        io_deadline = time.monotonic() + self._settle_timeout
         errors: list[str] = []
         child_identity = f"pid:{process.pid}"
-        stdin = TransportObservation(
-            "not-owned" if process.stdin is None else "owned",
-            "absent" if process.stdin is None else "unobserved",
-            process.stdin is None,
-            None,
-            loop.time(),
-        )
         writer = process.stdin
-        if writer is not None:
+
+        async def finish_stdin() -> TransportObservation:
+            if writer is None:
+                return TransportObservation("not-owned", "absent", True, None, loop.time())
             try:
                 writer.close()
                 await self._within(writer.wait_closed(), deadline)
-                stdin = TransportObservation("owned", "input-closed", True, None, loop.time())
             except Exception:
-                closing = bool(getattr(writer, "is_closing", lambda: False)())
                 errors.append("stdin-close")
-                stdin = TransportObservation(
-                    "owned", "input-closed" if closing else "unobserved", closing,
-                    "stdin-close", loop.time(),
-                )
+                return TransportObservation("owned", "unobserved", False, "stdin-close", loop.time())
+            return TransportObservation("owned", "input-closed", True, None, loop.time())
 
+        # A buffered input close can depend on the child exiting. Initiate
+        # both at once, then join all observations before claiming cleanup.
+        stdin_task = asyncio.create_task(finish_stdin())
         stdout = TransportObservation(
             "not-owned" if process.stdout is None else "owned",
             "absent" if process.stdout is None else "unobserved",
@@ -4652,13 +4691,17 @@ class _AsyncGitObjectReader:
             if process.stdout is not None
             else None
         )
-        terminal = await _settle_owned_async_process(
-            process,
-            self._process_group_owner,
-            self._direct_observation,
-            self._settle_timeout,
-            close_io=os.name != "nt",
-        )
+        try:
+            terminal = await _settle_owned_async_process(
+                process,
+                self._process_group_owner,
+                self._direct_observation,
+                max(0.0, deadline - loop.time()),
+                close_io=False,
+            )
+        except Exception:
+            terminal = False
+        stdin = await stdin_task
         if not terminal:
             errors.append("group-settle")
         child = ChildObservation(
@@ -4692,7 +4735,7 @@ class _AsyncGitObjectReader:
                     "owned", "unobserved", False, "stdout-drain", loop.time()
                 )
         if isinstance(process, _WindowsOwnedAsyncProcess):
-            if not await process.close_io():
+            if not await process.close_io(io_deadline):
                 errors.append("pipe-close")
         if child.terminal_observed and stdin.observed and stdout.observed:
             return _ReaderFinalizerResult(None, child, stdin, stdout, tuple(errors))
@@ -4894,6 +4937,8 @@ def _confirm_tip(
 ) -> Refusal | None:
     try:
         final_tip = resolver(timeout).lower()
+    except subprocess.TimeoutExpired:
+        return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
     except Exception:
         return _refusal("PS-MSG-TIP-CHANGED", "destination")
     if final_tip != initial_tip:
@@ -4947,7 +4992,7 @@ def _finalize_range_outcome(
         return ScanOutcome(
             "refusal",
             pending.mode,
-            refusal=finalization,
+            refusal=_with_initial_refusal(finalization, pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
@@ -4958,14 +5003,14 @@ def _finalize_range_outcome(
             return pending
         return ScanOutcome(
             "refusal", pending.mode,
-            refusal=_refusal("PS-MSG-REAP", "certificate"),
+            refusal=_with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
     if not certificate.complete:
         return ScanOutcome(
             "refusal", pending.mode,
-            refusal=_refusal("PS-MSG-REAP", "certificate"),
+            refusal=_with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
@@ -5652,7 +5697,7 @@ def _verified_published_blob_lines(proof_git, oid: str, object_format) -> list[s
     if digest.hexdigest() != oid:
         return None
     lines = data.decode("utf-8").splitlines()
-    if len(lines) != data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")):
+    if len(lines) != _git_text_line_count(data):
         return None
     return lines
 
@@ -5701,7 +5746,7 @@ async def _unpublished_machine_path_lines(
     if not matching:
         return frozenset()
     current = text.splitlines()
-    if len(current) != raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n")):
+    if len(current) != _git_text_line_count(raw):
         return None  # Git and the text classifier must agree on line boundaries.
     wanted = Counter(current[number - 1] for number in matching)
     # The proof owns its own Git processes. Reap the content/matcher owner
@@ -5738,6 +5783,13 @@ async def _unpublished_machine_path_lines(
     except (OSError, ValueError, subprocess.SubprocessError):
         pass  # The still-unproved lines keep their original disposition.
     return frozenset(matching)
+
+
+def _git_object_content_oid(result: ObjectReadSuccess, object_format: GitObjectFormat) -> str:
+    digest = hashlib.new(object_format.name)
+    digest.update(f"{result.object_type} {len(result.raw)}\0".encode("ascii"))
+    digest.update(result.raw)
+    return digest.hexdigest()
 
 
 async def _acquire_indexed_history(
@@ -5851,11 +5903,9 @@ async def _acquire_indexed_history(
             return result
         if result.returned_oid != oid:
             return _refusal("PS-MSG-COVERAGE", "object-identity")
+        if _git_object_content_oid(result, selection.object_format) != oid:
+            return _refusal("PS-MSG-COVERAGE", "object-content-identity")
         if native:
-            actual_oid = hashlib.new(selection.object_format.name,
-                                     f"{result.object_type} {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest()
-            if actual_oid != oid:
-                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             coverage_recorder.record(CoverageEvent.ACQUIRED, oid)
         if not index.record_acquired(oid, result.object_type, ordinal):
             return _refusal("PS-MSG-COVERAGE", "object-set")
@@ -5928,9 +5978,6 @@ async def _acquire_indexed_history(
         elif result.object_type == "tree":
             retain_tree(oid, result.raw)
         elif result.object_type == "blob":
-            if not native and hashlib.new(selection.object_format.name,
-                                          f"blob {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid:
-                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             # Only the raw receipt path retains the full list of blob IDs.
             # Compact receipts seal the exact SQLite-backed set instead.
             if not indexed_objects and index.blob_count >= _MAX_BLOBS:
@@ -5987,8 +6034,7 @@ async def _acquire_indexed_history(
             if isinstance(result, Refusal):
                 return result
             if (result.returned_oid != oid or result.object_type != "tree"
-                    or hashlib.new(selection.object_format.name,
-                                   f"tree {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid):
+                    or _git_object_content_oid(result, selection.object_format) != oid):
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             raw = result.raw
         # Parse at first traversal, not during acquisition, so errors are not
@@ -6315,6 +6361,23 @@ async def _scan_range_async(
             if isinstance(selection, Refusal):
                 return ScanOutcome("refusal", "range", refusal=selection)
             if not selection.expected_oids:
+                if (index is None and not receipt_coverage and work_budget is None
+                        and selection.destination_oid == selection.tip
+                        and _destination_ref(selection.destination).startswith("refs/heads/")
+                        and not selection.object_oids and not selection.expected_parents):
+                    resolver = tip_resolver or (
+                        lambda timeout=None: _resolve_commit(selection.source, timeout, object_format=selection.object_format)
+                    )
+                    try:
+                        timeout = _remaining_seconds(wall_deadline)
+                    except subprocess.TimeoutExpired:
+                        return ScanOutcome("refusal", "range",
+                                           refusal=_refusal("PS-MSG-READ-TIMEOUT", "deadline"),
+                                           selection=selection)
+                    drift = _confirm_tip(selection.tip, resolver, timeout)
+                    if drift is None:
+                        return ScanOutcome("up-to-date", "range", selection=selection)
+                    return ScanOutcome("refusal", "range", refusal=drift, selection=selection)
                 return ScanOutcome("refusal", "range", refusal=_refusal("PS-MSG-COVERAGE", "empty-selection"), selection=selection)
             return await _scan_selected_history_async(
                 selection, find_machine_paths, wall_deadline=wall_deadline, tip_resolver=tip_resolver,
@@ -6363,10 +6426,10 @@ async def _verify_excluded_tag_targets(
     if finalization is not None and finalization.failure_id == "PS-MSG-REAP" and reader.state is ReaderState.REAP_PENDING:
         finalization = await _finalize_reader(reader)
     if finalization is not None:
-        return finalization
+        return _with_initial_refusal(finalization, pending)
     certificate = reader.reap_certificate
     if certificate is None or not certificate.complete:
-        return _refusal("PS-MSG-REAP", "certificate")
+        return _with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending)
     if pending is None and asyncio.get_running_loop().time() >= deadline:
         return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
     return pending
@@ -6956,6 +7019,13 @@ def _scan_content_blobs(
         ))
         raw = blobs[path]
         if _is_binary(raw):
+            # Binary runs have no Git text-line baseline or text-review receipt.
+            findings.extend(replace(finding, subject_kind=subject_kind,
+                                    display_locator=display_locator, staged_index=staged_index)
+                            for finding in _binary_content_hits(
+                                raw, path, find_machine_paths,
+                                max_findings=max(0, _MAX_FINDINGS - len(findings)),
+                            ))
             continue
         content_arguments = {
             "subject_kind": subject_kind,
@@ -6989,6 +7059,9 @@ def _scan_content_blobs(
 
 
 def _format_outcome(outcome: ScanOutcome) -> tuple[str, str, int]:
+    if outcome.kind == "up-to-date" and outcome.mode == "range":
+        # A distinct nonzero status cannot be accepted as a clean scan by the gate.
+        return "publication-safety: up-to-date; nothing to scan (no receipt)", "", 3
     if outcome.kind == "refusal":
         refusal = outcome.refusal or _refusal("PS-INPUT-REFUSAL", "unexpected")
         return (
