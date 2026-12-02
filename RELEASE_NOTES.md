@@ -5,6 +5,10 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-02
+
+- Route high-impact Codex diagnosis, plan, standalone audit and delivery checkpoints to independent Astra High review and assign an Astra author for new scientific or algorithmic formulation, with Extra High available directly for evidenced high complexity or consequential dissent. The existing selector reports an unavailable or unauthorized review without silently downgrading; ordinary routes and the user's Lead model are unchanged.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.
