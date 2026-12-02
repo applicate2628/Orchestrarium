@@ -92,6 +92,20 @@ policy assertions while moving the action target; check the actual busy state.
 Use offscreen/headless by default; use an isolated native display only for a
 property that depends on it. Images alone do not qualify behavior.
 
+**User-controlled preferences.** For persistent behavior meant to be user
+configurable, the product/design owner specifies its scope, default and whether
+it can be changed, reset or disabled. UX specifies a discoverable control and
+feedback in the appropriate built-in surface: app-wide preferences such as
+language and theme are reachable from Settings; document or workspace choices
+belong to their own scope. Reuse the existing control surface, not a duplicate
+toggle for every feature. For OS- or admin-managed values, identify the actual
+owner and explain where it can be changed or why it cannot. Engineering wires
+the real state, and QA starts at the ordinary UI entry: find the current value,
+change it, observe the effect, reopen or restart when the choice should persist,
+and restore the default or disable it where supported. A hidden command, a
+config-file edit or an API-only test does not prove that the user can do this.
+A missing control for a promised user choice is incomplete delivery.
+
 **C - quality-first ranking.** Lead supplies the expected result and risk; the
 resolver keeps the real task class, then applies deterministic ranking. Keep
 recommendation, exact supported pairs, authorization and execution distinct.
