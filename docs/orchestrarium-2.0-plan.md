@@ -1,6 +1,6 @@
 # Orchestrarium 2.0 product plan
 
-Status: November 24 source and receiving checkpoints. The earlier audit used
+Status: December 2 active queue; November 24 source and receiving checkpoints retained. The earlier audit used
 main `14a4e74a` and the peeled pre-SDK tag `3d8ac64b`. SDK checkpoint `e8edb957`
 was subsequently published; selected-source qualification at `7f9ad79a` and the
 applicable main corrections retain their own evidence below and in
@@ -14,7 +14,8 @@ or merges.
 
 ## Contents
 
-- [Current delivery order and completed work](#current-delivery-order-and-completed-work)
+- [Active delivery queue](#active-delivery-queue)
+- [November delivery checkpoint](#current-delivery-order-and-completed-work)
 - [2026-11-24 audit context](#2026-11-24-audit-context)
 - [Open ticket closeout](#open-ticket-closeout)
 - [Goal and boundary](#goal-and-boundary)
@@ -25,7 +26,134 @@ or merges.
 - [Design economy and verification](#design-economy-and-verification)
 - [Terms and Abbreviations](#terms-and-abbreviations)
 
+## Active delivery queue
+
+This section replaces the older delivery order for pending work. The November
+checkpoint and outcome register below remain evidence and product scope, not a
+second queue. Track each fix at its existing code owner, PR or ticket; attach
+evidence there, not in duplicate planning documents. Main reviewed:
+`f6154aa578f28be72dd1828c2ddd23104c7b8daf`. PR candidates, installed versions and
+historical tests are independent states.
+
+| ID | Work and accountable owner | Depends on | Done when |
+| --- | --- | --- | --- |
+| A | **Urgent delivery.** Scanner and publication owner: [#70](https://github.com/applicate2628/Orchestrarium/pull/70), empty verified range, source coverage and subject diagnostics. ProcessRunner owner: [#73](https://github.com/applicate2628/Orchestrarium/pull/73), Windows failed launch, descendants/readers, cleanup and diagnostics. Installer owner: [#74](https://github.com/applicate2628/Orchestrarium/pull/74), bounded recovery, repeat and rollback. Keep these independently shippable. | No dependency between fixes; installation and publication retain their actual prerequisites. | Up-to-date verified tip is informational with no receipt or push authority; unknown or incomplete coverage is not clean. Provenance remains bound to the actual source and target. For Runner, child success and unsettled cleanup remain distinct; exact Windows bytes must pass failed-launch, ordinary and cancellation cases. Installer must preserve foreign state, recover known inert drift, explain actionable refusal, repeat safely and roll back owned state. |
+| B | **Workflow and design.** Shared routing owner: one deterministic workflow decision for current evidence before dispatch (discovery and read-only diagnosis may precede it); Codex and supported projections consume the same policy. UX owns user-visible decisions; architecture owns changed technical guarantees. Lead accepts their compatibility and QA verifies independently. | Reuse existing shared operating model, current UI continuity contract and Wave GUI v2 candidate where still applicable. | A known file, cosmetic label or named role never substitutes for an accepted affected contract and a discriminatory check. A rejected shortcut is not an automatic full chain. Compare a route that skips essential work, an unnecessarily heavy route, an unsupported/unauthorized route, and a valid bounded fix. Return only required owners, missing evidence and scoped holds. A plain audit or architecture review consumes a pinned existing baseline and scoped guarantees, not a fabricated design change or release. Reclassify the same task only on new material evidence. The selector evaluates known inputs; it does not prove prose, launch, or grant authority. |
+| C | **Roles, skills and model ranking.** Existing selection owner, [#71](https://github.com/applicate2628/Orchestrarium/pull/71) for resolver changes. Keep model policy with its existing ranking owner, separate from #71 skill handoff. Read-only archivist and independent scientific review get explicit appropriate admission; bounded writes are separate. | Consumes B's decision contract for end-to-end qualification; resolver-local tests and catalog fixes run independently. | Mandatory method and additional installed skills can coexist. From task to role to skill returned and content bound to the exact package and revision, actual delivery and verified access: record these separately. Discovery, selection, or a harness-only file open cannot prove access by the worker. Unknown access is not evidence against an unrelated verified result. Use a shared registry and installed candidates grouped by relevance; lead decides among matches and can assign a role additional skills. Ordinary skill discovery without the resolver remains discoverable; missing mandatory input holds only dependent work. |
+| D | **Review correctness.** Review state owner plus shared review policy: reject fresh contradictory PASS, settle exhausted attempts without fictitious verdicts, route REVISE to the actual fix owner. | No dependency on the workflow or model changes; B and C consume its verified result when combined. | Fresh PASS with outstanding blockers cannot converge. An exhausted required angle with no remaining applicable retry and all required execution settled ends unresolved. Active, pending or unclassified execution cannot close it. The same independent review angle rechecks the correction. Historical readback and unchanged useful coverage survive. |
+| E | **Work-items and validation.** Lifecycle/checker owner [#72](https://github.com/applicate2628/Orchestrarium/pull/72); validator root owner separate. | Independent owner tests; use D's evidence semantics at workflow acceptance. | Explicit root never falls back, repository/copy/fixture/trash scopes stay distinct, missing active status is typed, and archive checks include unsettled launches. Update the board via the existing mutator and distinguish content freshness from the Git revision of a specific verification. Lead decides closure; archivist handles multi-item/drift reconciliation. Confirm authorized non-delivery outcomes separately, never as delivered. |
+| F | **Rust and SDK/installer integration.** [#21](https://github.com/applicate2628/Orchestrarium/pull/21) scanner and native hook owners; [#19](https://github.com/applicate2628/Orchestrarium/pull/19) SDK; [#17](https://github.com/applicate2628/Orchestrarium/pull/17) distribution. HOT SHIP belongs at the installer boundary. | #17/#21/#19 are merged source history, not pending PRs (the #19 merge is the reviewed main). Qualify Rust parity before activating the new native route, not before unrelated delivery on an unchanged verified route. | Verify exact hook registration/inventory, native handoff and old/new parity on actual inputs, both Git object formats and matched scale. Keep one installer and a quick atomic trusted update with scoped rollback, not a bypass or second publisher. Git shell/wrapper choice is not scanner ownership; an unmet publication guarantee gives the exact remedy. |
+| G | **Rules, skills, project map.** Shared governance/delivery owners, VAK rules and skill [#75](https://github.com/applicate2628/Orchestrarium/pull/75). | Rules-only delivery can proceed separately where receiving can be verified. | Short invariant-based rules and on-demand guidance, no historical duplicate as authority. Generate the Lead-facing map from real decision output with source/proposed/installed labels. Keep the current HTML a prototype until checked, not a second authority. The VAK path accepts incomplete sets, requires two-sided evidence for material externally sourced or normative conclusions (document anchor and exact supporting passage, page plus clause when paginated; normative and formal claims require the operative official edition). Verify codes, official quoted names and journal status at the relevant date, formulas and cross-document consistency; test artifact and installed client separately. |
+| H | **Integration, tests, release and closeout.** Lead owns composition; QA and independent reviewers own acceptance; the installer and target owner provide receiving evidence, Lead decides closure, and the archivist handles delegated archive mechanics. | Per-slice checks below; do not batch an urgent accepted fix behind unrelated blockers. | Check exact integrated revision and risk-dependent contracts; use normal publication and verify ref/PR readback. Roll out promptly as each target is ready; Wave has priority, not veto power over other independent targets. A genuinely shared registration changes only after all its consumers have exact retained bytes; host-native trust is per machine. Ticket closure uses each ticket's promise: source, publish, install and observed use are separate; never require a wider receiving surface than promised. |
+
+**Current release evidence.** Remote draft heads checked: #70 `c785fbfc`, #71
+`b7049b41`, #72 `8eecef9f`, #73 `bbb4fe69`, #74 `972b73a9`. A matching
+published candidate is not proof of install. Do not repeat #72's isolated
+missing-status/scope checks without changed inputs; real closes remain separate.
+#70's previously tested empty-range candidate `62f999ef` is not that draft head;
+recover its exact object or recreate and verify the bounded fix. The #73 published
+failed-launch candidate is not the later runner settlement follow-up. Qualify
+#74's existing cold-install correction independently from broader recovery and
+HOT SHIP. The local critical-checkpoint candidate `998e2bd5` is a reusable input,
+not published or native acceptance.
+
+**A/F - release boundaries.** Pre-push review and release-note checks bind the
+actual agreed source, destination and outgoing range, not an empty or unrelated
+index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
+informational up-to-date/no-receipt as distinct outcomes. A blocked workflow
+reports the verified next normal step without weakening the underlying check.
+For delivery bind source, package manifest/runtime/notices and exact retained
+preimage; verify the installer-owned atomic update/rollback separately from
+post-success restore, native trust and ordinary smoke. An offline shared
+consumer defers only that shared registration change; independent local updates
+continue. SDK source, retained package, isolated install, native local and
+provider-live proofs are not interchangeable.
+
+**B - UI acceptance.** Before code on a material interface change, a UX owner
+delivers the existing UX contract and traceable UXA -> acceptance criterion ->
+observed evidence. For a material visual decision, accept a render or exact
+accepted visual reference under the relevant constraints before code. Use a
+walkthrough for changed behavior and keep native runtime proof separate. Verify interruption, recovery and
+preserved input when applicable. Reuse stock behavior; justify overrides. The
+architect settles changed boundaries before acceptance of dependent UX. Use NablaWorkbench #3/#4 as distinct native and prototype
+evidence, not a like-for-like release comparison. Test geometry, labels, focus,
+keyboard and overflow across useful states, narrow sizes, long text and scaling.
+E.g. a widened busy status slot can pass Workbench's final screenshot and focus
+policy assertions while moving the action target; check the actual busy state.
+Use offscreen/headless by default; use an isolated native display only for a
+property that depends on it. Images alone do not qualify behavior.
+
+**C - quality-first ranking.** Lead supplies the expected result and risk; the
+resolver keeps the real task class, then applies deterministic ranking. Keep
+recommendation, exact supported pairs, authorization and execution distinct.
+Astra High is a preferred independent option for consequential planning,
+architecture, broad audits, difficult behavioral bugs, and novel mathematical,
+physical or algorithmic decisions. Astra Extra High is available when coupled
+invariants, high uncertainty, irreversible decisions or unresolved material
+disagreement justify it. No forced Astra on routine work; no cheap-first or
+extra paperwork merely because the chosen profile differs from the default.
+Track explicit availability, authorization, recommendation and observed execution
+separately, including Fast if observed. Do not infer supported pairs from two
+independent inventories or silently substitute a weak model. This does not
+change Lead selection or provider authorization. If the preferred tuple needs
+exact approval (e.g. ordinary planning or engineering outside current scoped
+Astra routes), show it as pending, not resolved. Never relabel the task for quota.
+Astra need not run High before xhigh when the initial evidence warrants xhigh.
+
+**D - bug hunting and review loop.** Read the matching skill before diagnosis.
+Start with a falsifiable violated invariant and the last verified fact. Group
+only findings with a shared demonstrated cause. Fix at that owner, run reported,
+normal, neighbor and negative/regression cases. Two independent internal
+reviews by nonauthors, preferably different models, produce independent first
+verdicts before seeing each other's results and challenge them with
+counterexamples. Settle disagreements with the smallest discriminating check;
+retain dissent/unknown if evidence remains insufficient. Reuse unchanged proofs; rerun affected angles for a bounded material delta.
+Do a full round when explicitly requested or when required baseline coverage
+cannot support the gate. A bounded routine change does not inherit a formal
+multi-lane review gate merely because it appears in this queue. An advisory reviewer cannot replace an
+independent verdict. Read-only audit findings do not authorize gated actions.
+
+**H - batch protocol.** First trace the whole chain on a local pilot using the
+existing test runner; validate controls, observability and result retention
+before starting the batch. Inventory all installed roles, skills, hooks and workflow routes; map each to
+applicable deterministic, local-model or native checks, or explain N/A, blocked
+or unauthorized. Avoid a full Cartesian product. Run no-model controls first.
+Use identical prompts/inputs for baseline and changed arm, only one behavioral
+variable at a time, with negative cases and an untouched holdout selected before
+scoring. Measure skill access, role admission, hook firing and behavior
+separately. Qualify the final composition independently of ablation pairs. Put verified fixtures in the repo. Report
+unique eligible cells and exact matrix size; report attempts and retries
+separately. A valid wrong answer is a failed cell, not invalid transport. Persist manifest, revisions, model settings, output and terminal
+state; resume missing cells, do not erase failures or double count. Use local
+Qwen 14B non-thinking as baseline, thinking selectively and 0.6B thinking as
+non-priority floor within its approved run scope. Log generation progress and distinguish time/length/transport
+from valid answers. No cloud benchmark without its own approval. Retain discretionary hooks only when useful evidence supports them; favor
+precise non-blocking guidance. Preserve checks required by real operation guarantees. Measure quality, false prompts, elapsed time
+and cost per accepted result, not first-response speed.
+
+**First verification pass.** Start D with `python -m pytest -q
+tests/test_review_loop_state_v2.py`. Start B/C with `tests/test_resolve_agents_mode.py`
+and `tests/test_resolver_install_contract.py` plus the decision fixtures; E with
+`tests/test_work_items_state_checker.py` and `tests/test_python_validator_runtime.py`.
+A uses `tests/test_publication_safety_scanner.py`,
+`tests/test_publication_gate.py`, and the affected actual-host fixture;
+ProcessRunner's Windows owner suite is `tests/test_process_runner_windows_owner.py`.
+For each new case, keep its discriminating failure and exact corrected result
+with the owner. A scope-level source PASS is not a release or installed PASS.
+
+**Remaining audit classes.** Under A/F: publication relative-path resolution,
+range selection, scanner scale/settlement, parent/child exit and FD/handle
+ownership, receipt continuity, disjoint migrations and linked uninstall. Under
+B/C: live projection shortcuts and heavy fallback, stale skill fingerprint,
+invalid role/report shape, model availability/effort. Under D/E: fresh result
+admission, currentness, premature traversal and finite timestamp validation.
+Keep Copilot repeated-delta retention with its existing receiving owner. Preserve
+the old evidence; group repairs by class while preserving each ticket's own
+closure criteria.
+
 ## Current delivery order and completed work
+
+Historical November 24 checkpoint. Use the active queue above for pending work.
 
 Use three delivery steps. Keep the detailed evidence with each existing owner;
 this register does not create a second implementation tracker.
