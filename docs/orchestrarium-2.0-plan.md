@@ -50,12 +50,21 @@ historical tests are independent states.
 `b7049b41`, #72 `8eecef9f`, #73 `bbb4fe69`, #74 `972b73a9`. A matching
 published candidate is not proof of install. Do not repeat #72's isolated
 missing-status/scope checks without changed inputs; real closes remain separate.
-#70's previously tested empty-range candidate `62f999ef` is not that draft head;
-recover its exact object or recreate and verify the bounded fix. The #73 published
+#70's tested tree `3d514a8b` was recovered intact as local commit `d60735d8`
+on the unchanged draft base; this is not a published update. Existing exact-tree
+tests are reusable; normal publication and actual Wave receiving remain.
+The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
 HOT SHIP. The local critical-checkpoint candidate `998e2bd5` is a reusable input,
 not published or native acceptance.
+
+**Current workflow qualification.** `b91a4f69` passed all 163 review-state tests
+on ASUS. Exhausted retry handling remains a separate defect. Ranking candidate
+`a6886579` passed 79 tests and 12 subchecks on both Python 3.13 and 3.15
+with captured Codex model/list fixtures. A terminal response alone is not a complete catalog: require the
+recorded cursor chain from the first request, keep legacy filters as partial
+evidence, and keep actual host receiving independent. Both are local commits.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
