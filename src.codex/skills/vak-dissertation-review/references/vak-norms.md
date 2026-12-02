@@ -107,6 +107,40 @@ discipline above; a current passport does not replace the relevant historical on
 - If a separate indexing or equivalence route applies, cite its controlling provision and keep
   that route distinct from direct listing; lack of access remains unverified.
 
+### Separate journal indicators
+
+Check an indicator only when requested or required by the applicable rule. Keep separate,
+source-backed records for the systems in scope; neither a universal score nor a compulsory
+five-system checklist is implied.
+
+| Indicator or classification | Primary route to verify |
+|---|---|
+| ЕГПНИ level | A dated operator record/snapshot; [РЦНИ identifies its operator role and journal-record service](https://rcsi.science/activity/belyy-spisok/). |
+| ВАК category К1–К3 | The dated official VAK category publication applicable to the case. |
+| SJR quartile | The corresponding [SCImago](https://www.scimagojr.com/help.php) record, indicator year and subject category. |
+| CiteScore quartile | [Scopus Sources / Elsevier source details](https://www.elsevier.support/scopus/answer/what-can-i-do-on-a-source-details-page), identifying the reported CiteScore year and category; distinguish a final annual value from Tracker data. |
+| JCR quartile | [Clarivate Journal Citation Reports](https://journalcitationreports.zendesk.com/hc/en-gb/articles/28351430970001-Journal-Profile), identifying the underlying metric (for example JIF or JCI), JCR year and category. |
+
+For each record retain the system/operator, exact indicator name or basis, journal title,
+ISSN/eISSN and language/edition, indicator year or classification-effective interval, applicable
+subject category and exact source location. Distinguish the metric's data year from its release
+date and from the date governing publication eligibility. Preserve every relevant category's
+value instead of silently selecting a favourable quartile or creating one journal-wide value.
+If a requested quartile is derived rather than reported, retain the observed rank/percentile,
+label the result as derived rather than owner-reported, and cite the derivation rule. Leave it
+unestablished if that mapping cannot be verified.
+Keep the original and translated journal editions distinct; establish their relationship from
+publisher evidence and do not transfer an edition's indicator to the other merely because the
+titles correspond. Distinguish ISSN/eISSN for one edition's print/electronic formats from
+identifiers of different language editions; different ISSNs alone do not prove a translation.
+
+If the relevant operator record is absent or unavailable, mark that indicator **not established**
+and identify the missing evidence. Do not fill it from a different system, metric, year, category
+or edition, or infer publication ineligibility from that gap alone. Establish eligibility
+separately: controlling clause, governing date, exact specialty and branch of science, and the
+applicable direct-listing/indexing/equivalence route under §10 of `verification-discipline.md`.
+A level or quartile does not replace this chain.
+
 ## Terms and Abbreviations
 
 | Term | Meaning |
@@ -116,4 +150,8 @@ discipline above; a current passport does not replace the relevant historical on
 | ГОСТ / ГОСТ Р | State standard / Russian national-standard designation. |
 | DOI / ISSN | Digital Object Identifier / International Standard Serial Number, identifiers for works or serial publications. |
 | WoS | Web of Science, a bibliographic index. |
+| ЕГПНИ / РЦНИ | Единый государственный перечень научных изданий / Российский центр научной информации. |
+| К1–К3 | VAK journal-category labels, distinct from other systems' levels and quartiles. |
+| SJR / CiteScore | SCImago Journal Rank / the named Scopus journal metric. |
+| JCR / JIF / JCI | Journal Citation Reports / Journal Impact Factor / Journal Citation Indicator; identify the metric underlying a rank or quartile. |
 | Bibliographic profile | The selected, attributable rules for source description and citation, with their scope and edition. |

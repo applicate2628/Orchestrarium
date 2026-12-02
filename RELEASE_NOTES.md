@@ -7,6 +7,12 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-02
 
+- Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
+  SJR, CiteScore and JCR records distinct by operator, metric, year, category and journal edition.
+  Preserve missing-evidence status and publisher-backed translation relations, and determine
+  publication eligibility separately from levels or quartiles. No new mandatory score, model run
+  or installation is introduced; skill identity, body, UI and historical witnesses are unchanged.
+
 - Refine VAK review handling of incomplete scientific and student packages: distinguish optional
   documents, established mandatory-completeness gaps and unavailable claim evidence while continuing
   independent checks. Require each finding's current claim anchor and every supporting source
