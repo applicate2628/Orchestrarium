@@ -27,19 +27,29 @@ reach that part of the work; don't load all of them up front.
 
 ## Input profile and applicability
 
-Accept **1..N documents**. Record the work type, review purpose, current document identities and
-versions, and each document's role: review target, supporting data, primary reference, prior expert
-review, or layout example. Record which targets actually form a related package. Apply the relevant
-dimensions to review targets; inspect other materials to the extent needed for their stated use.
-An expert review supplies comments to recheck, not established truth; a layout example supplies
-formatting guidance, not another scientific audit target. Do not invent missing expert materials.
+Accept **1..N documents** under one applicability profile: work type and level, review purpose,
+institution/program where relevant, current document identities and versions, and governing
+requirements with their sources and scope. Record each document's role: review target, supporting
+data, primary reference, prior expert review, or layout example, and which targets form a related
+package. Apply the relevant dimensions to review targets; inspect other materials to the extent
+needed for their stated use. An expert review supplies comments to recheck, not established truth;
+a layout example supplies formatting guidance, not another scientific audit target. Do not invent
+missing expert materials. If applicable sources conflict or their scope/priority cannot be
+established, record the uncertainty without inventing a universal hierarchy. Use the source/version
+discipline in `references/vak-norms.md` for normative claims.
 
 | Input scenario | Review scope |
 |---|---|
-| Current or corrected dissertation without an autoreferat | Review that dissertation. Do not require a new autoreferat, count its absence as a defect, or create a review of it; pairwise identity checks are not applicable to this task. |
+| Dissertation-only review of a current or corrected text without an autoreferat | Review that dissertation. Do not require a new autoreferat, count its absence as a defect, or create a review of it; pairwise identity checks are not applicable to this task. |
 | Standalone autoreferat | Review the supplied text and its support. Identity with an unavailable dissertation remains unverified if requested; it is not required to complete checks supported by the autoreferat alone. |
 | Coursework or diploma / graduation work | Use the assignment and applicable institutional requirements; do not impose dissertation novelty, VAK publication thresholds, council or degree criteria without an applicable basis. |
 | Dissertation and autoreferat, or another related package | Review the actual targets and their stated relationships; compare only corresponding claims under comparable conditions. Supporting articles and data retain their assigned roles. |
+
+For any incomplete package, distinguish an absent optional document (not a defect), an absent
+document required for the stated purpose by an established applicable requirement (a documented
+completeness gap), and unavailable evidence for a claim (the dependent conclusion stays unverified).
+Identify the governing requirement before calling a document mandatory; uncertainty does not
+establish an omission. Continue independently supported checks in all three cases.
 
 For each requested dimension record applicability and check status (verified, unverified or not
 performed); use `NOT APPLICABLE` only with a scope reason. An applicable check lacking evidence is unverified,
@@ -70,9 +80,10 @@ Mark severity `[КРИТ]` / `[ВАЖНО]` / `[КОСМ]` (red / amber / green)
 These exist because each was learned by getting it wrong once. Full detail + the war stories are in
 `references/verification-discipline.md`; the short form:
 
-- **Proof under every note.** No finding ships without a verifiable anchor: `страница`, `формула
-  (N.M)`, a named норма (ГОСТ/ПП пункт), a `DOI`/URL, or an instrumental check. A note without a
-  proof is a hypothesis, not a finding — verify it or cut it.
+- **Proof under every note.** Identify the current claim's document/version and exact location,
+  plus the exact relevant location in every supporting source. An internal comparison needs both
+  locations. A title, DOI/URL or unbound instrumental result alone does not close a finding.
+  Apply §1 of `references/verification-discipline.md`; missing support leaves it unverified.
 - **Judge formula STRUCTURE by visual render, never by the OCR/text layer.** Cyrillic + math text
   layers are garbled; misreading them produces false "errors". Render the page (`pdftoppm`) and look.
 - **No fabricated references.** Every reference you propose (DOI, first source for a borrowing, a

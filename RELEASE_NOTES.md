@@ -7,6 +7,13 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-02
 
+- Refine VAK review handling of incomplete scientific and student packages: distinguish optional
+  documents, established mandatory-completeness gaps and unavailable claim evidence while continuing
+  independent checks. Require each finding's current claim anchor and every supporting source
+  location, and reconcile official identifiers/titles, applicable editions and governing article
+  dates instead of year-only classification. Align the dissertation-only UI wording and exact live
+  body-pin consumers while retaining historical migration witnesses; no installation or model run.
+
 - Refine VAK review evidence after document audits: retain conditional calculations for several
   admissible comparison bases and distinguish physical records from labels and parser candidates.
   Correct conclusion and autoreferat clause mappings by document form, keeping editorial advice

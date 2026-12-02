@@ -14,16 +14,27 @@ opponent's question. Read this before writing any finding.
 
 ## 1. Proof under every note
 
-A finding without a verifiable anchor is a hypothesis, not a finding. Before a note ships, attach one
-of:
+A proposed finding needs a traceable claim and all evidence on which its conclusion depends:
 
-- an in-document anchor: `с.NNN`, `формула (N.M)`, `табл. N.M`, `рис. N.M`;
-- a named норма with its clause: `ГОСТ Р 7.0.11-2011, п.5.3.1`, `ПП РФ № 842, п.14`;
-- a `DOI` / URL for a reference, borrowing source, or предшественник actually retrieved this session;
-- an instrumental result: a render image inspected, an arithmetic check, a grep count.
+- Identify the reviewed document and version, and the exact location of the claim or object:
+  printed/physical page, formula, table, figure, section or another stable local anchor (§8).
+- For **each** supporting source, identify its edition/version and the exact relevant page,
+  clause, section or other stable location, as well as its identifier/link. An unpaginated source
+  can use a clause or section; never invent a page number.
+- For a comparison within one document, retain both locations and verify the corresponding
+  quantity, claim and conditions. A matching number alone does not establish correspondence.
+- Tie an instrumental result to its method, inputs and source locations; a render, calculation
+  or search count without that binding is not a substitute for the evidence chain.
 
-If you cannot produce a proof, you have not finished the finding — verify it or cut it. This is the
-single most important rule; the document's authority rests on it.
+For formula findings, inspect the rendered expression (§2). When the alleged issue concerns a
+derivation or calculation, also retain a reproducible derivation or substitution under the stated
+assumptions (§4), as applicable to that issue. A purely visual or structural note does not require
+an unrelated numerical experiment.
+
+Before delivery, the lead separates verified findings from hypotheses and checks the required
+anchors and support. A source title or DOI alone does not prove its claimed content. If a needed
+anchor or evidence is unavailable, retain the dependent conclusion as unverified and continue
+independent checks.
 
 ## 2. Judge formula STRUCTURE by visual render, never by the OCR/text layer
 
@@ -214,7 +225,13 @@ and a concrete "рекомендуется…". The qualification verdict is the
 
 ## 10. ВАК publication counting — journal status at the article's PUBLICATION DATE
 
-A journal's Перечень status is read at each article's **publication date**, not merely the current date, when establishing its historical classification under the controlling rule. This records its ВАК-membership, specialty, **отрасль** and category at that time; whether it counts for a selected proceeding also requires the applicable eligibility and transitional provisions. Audit the candidate's list **per-article by year**, applying the perechen in force that year; never collapse it to "the journal has this category / отрасль now".
+Determine which publication date the controlling rule uses for each article. Record online and
+issue dates separately when available, cite the date-selection rule and identify the date that
+governs the claim. Verify the journal's Перечень membership, specialty, **отрасль** and category for
+the relevant period at that date, including changes within a year; a year alone or today's status
+does not establish that classification. Whether the article counts for a selected proceeding also
+depends on the applicable eligibility and transitional provisions. If the governing date or status
+cannot be established, keep the dependent conclusion unverified rather than silently choosing a date.
 
 - **Determine the governing regulation's temporal and transitional scope before applying a requirement.** Read the controlling primary source for effective dates, covered publication/application periods and any transitional provisions. Do not presume either retroactive application or exemption for earlier publications; if applicability cannot be established, leave the dependent conclusion unverified.
 - **A nomenclature or category reform reclassifies journals by date.** When specialty codes are renumbered or categories are introduced, the same journal can change отрасль / specialty / category at the reform boundary, so an article's classification depends on whether it predates or postdates the reform. Establish the reform act's effective date (and any transitional window) from the primary act, not from inference.

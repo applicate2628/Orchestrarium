@@ -1,21 +1,33 @@
 # ВАК norms reference
 
-Treat this file as a map of authorities to consult, not as the authoritative text. For each
-normative finding, record the issuing authority, official source, act and exact clause,
-version and effective date, relevant application date, degree type, scientific specialty,
-and whether the council follows that national or a separately authorized regime. If the
-authority, applicability or operative text cannot be established, say so and leave the
-claim unverified. Do not claim eligibility or non-compliance from an undated checklist.
+Treat this file as a map of authorities to consult, not as the authoritative text. Use the work's
+single applicability profile from `SKILL.md`. For each normative finding, record the issuing
+authority, official source, the act's identifier **and official title as a pair**, exact clause,
+edition, effective dates, relevant application date, work/degree type and scientific specialty,
+including any separately authorized council regime.
+
+First identify the current official edition and amendments, then establish the edition applicable
+to the case and its temporal/transitional scope. A current edition does not automatically govern
+a historical case. Check the code/title pair even when a title is unchanged but its code changed.
+Compare quoted official names character by character with the cited source; distinguish an error
+from an authorized typographic form, official abbreviation or historically valid name rather than
+silently normalizing them.
+
+Eligibility, violation, classification or sanction claims need the official primary source, exact
+clause, relevant dates and established applicability; do not infer a consequence absent from the
+norm. If authority, operative text, applicability or priority among conflicting sources cannot be
+established, identify the uncertainty and leave that dependent claim unverified. Do not invent a
+universal hierarchy or infer non-compliance from an undated checklist; independent checks continue.
 For coursework, diploma work or another non-degree task, select its actual institutional or task
 requirements; this VAK reference map does not make degree criteria applicable.
 
-**Contents:** [Degree rules](#пп-рф--842--о-порядке-присуждения-учёных-степеней) ·
+**Contents:** [Degree rules](#пп-рф--842--о-порядке-присуждения-ученых-степеней) ·
 [Dissertation structure](#гост-р-7011-2011--структура-диссертации-и-автореферата) ·
 [Bibliographic profile](#bibliographic-profile--библиографическое-оформление) ·
 [Units](#гост-8417-единицы-величин) · [Specialty](#паспорт-научной-специальности) ·
 [Publications](#publication-list-перечень-вак-and-indexing) · [Terms](#terms-and-abbreviations).
 
-## ПП РФ № 842 — «О порядке присуждения учёных степеней»
+## ПП РФ № 842 — «О порядке присуждения ученых степеней»
 
 Find the applicable national rule and amendments on the [official legal publication portal](https://www.pravo.gov.ru/).
 Confirm which rules apply to the selected council and proceeding before matching criteria.
@@ -69,22 +81,27 @@ checks from stylistic conformity.
 ## ГОСТ 8.417 (единицы величин)
 
 Units convention — the census of unit-register and notation errors (см/м vs См/м, decimal-point vs
-comma, ×/* multiplication, mВ vs мВт, etc.). Use the current edition.
+comma, ×/* multiplication, mВ vs мВт, etc.). Use the edition applicable to the case under the
+work's established profile and the version/date discipline above.
 
 ## Паспорт научной специальности
 
 The official passport lists numbered research directions and the отрасль(и) (e.g. технические and/или
 физико-математические науки) for which the degree may be awarded. Use it to: (1) map each result to a
 direction (in-profile / on-the-edge / outside); (2) determine the dominant отрасль and recommend it
-explicitly, since it governs which journals count. Verify against the current official passport for
-the work's specialty code.
+explicitly, since it governs which journals count. Verify the work's specialty code and official
+name as a pair against the official passport edition applicable to the case under the version/date
+discipline above; a current passport does not replace the relevant historical one.
 
 ## Publication list (Перечень ВАК) and indexing
 
-- Match each journal by ISSN, scientific specialty and verified category to the official list
-  applicable under the controlling rule. Record publication date and relevant listing window;
-  use a dated official or archived list when historical status matters. Do not assume either
-  present-day listing or past listing alone determines what counts.
+- Match each journal's official name and ISSN, scientific specialty and verified category to the
+  official list applicable under the controlling rule. Record online and issue dates separately
+  when available, and cite the governing date-selection rule. Use the relevant listing window at
+  that date, including changes within a year, and dated official/archived evidence for historical
+  status. If the governing date or status is uncertain, limit the dependent conclusion rather than
+  choosing a date silently. Neither present-day nor past listing alone determines what counts;
+  follow the detailed temporal checks in §10 of `verification-discipline.md`.
 - **Indexing window:** Scopus/WoS coverage can be limited to a date range — a 2010 article in a
   journal indexed only 1999–2007 is not Scopus. Verify the actual coverage window.
 - If a separate indexing or equivalence route applies, cite its controlling provision and keep
