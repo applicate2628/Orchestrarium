@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Literal, Mapping, Sequence
+from typing import Iterable, Literal, Mapping, Sequence
 
 
 STATUS_VALUES = {"planned", "running", "completed", "revise", "blocked", "cancelled"}
@@ -4119,6 +4119,29 @@ def capture_review_settlement_witnesses(item, event):
     return tuple(inputs.selection_inputs)
 
 
+def _associate_admission_preimage_rows(
+    physical: list[bytes], rows: Iterable[RuntimeLedgerRowV1],
+) -> list[RuntimeLedgerRowV1]:
+    """Bind each physical row once by its exact ordinal and body digest."""
+    failure = "WI-LEDGER-HISTORY-BINDING: original physical row association differs"
+    index: dict[tuple[int, str], RuntimeLedgerRowV1 | None] = {}
+    for row in rows:
+        ordinal, digest = row.raw_line_ordinal, row.raw_body_sha256
+        if type(ordinal) is not int or type(digest) is not str:
+            raise ValueError(failure)
+        if 1 <= ordinal <= len(physical):
+            key = (ordinal, digest)
+            index[key] = None if key in index else row
+    result = []
+    for ordinal, line in enumerate(physical, 1):
+        digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
+        row = index.get((ordinal, digest))
+        if row is None:
+            raise ValueError(failure)
+        result.append(row)
+    return result
+
+
 def _current_json_value(value):
     """Detach JSON values without converting their container or key shapes."""
     active = set()
@@ -4712,14 +4735,7 @@ class _CurrentLedgerEvaluationV1:
             or not self.selected_input.raw.startswith(original_bytes)):
             raise ValueError("WI-LEDGER-HISTORY-BINDING: admitted preimage selection differs")
         physical = original_bytes.splitlines(keepends=True)
-        original_rows = []
-        for ordinal, line in enumerate(physical, 1):
-            digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
-            matches = [row for row in self.base_rows
-                       if row.raw_line_ordinal == ordinal and row.raw_body_sha256 == digest]
-            if len(matches) != 1:
-                raise ValueError("WI-LEDGER-HISTORY-BINDING: original physical row association differs")
-            original_rows.append(matches[0])
+        original_rows = _associate_admission_preimage_rows(physical, self.base_rows)
         admissions = []
         for hold in self.result.context.history_custody:
             if hold.raw_line_ordinal > len(physical):
