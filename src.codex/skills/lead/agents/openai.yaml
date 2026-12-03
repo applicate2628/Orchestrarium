@@ -1,4 +1,4 @@
 interface:
   display_name: "Lead"
   short_description: "Coordinate subagent work with gates"
-  default_prompt: "Adopt the $lead orchestration skill. Verify what already works and prefer fitting mechanisms and libraries before assigning custom work. Use the artifacts and review gates required by the selected route."
+  default_prompt: "Adopt the $lead orchestration skill. Verify what already works and prefer fitting mechanisms and libraries before assigning custom work. Use the artifacts and review gates required by the selected route, including critical review checkpoints where applicable."

@@ -1705,12 +1705,16 @@ def _append_event_transaction(
             explicit_budget.max_events if explicit_budget is not None else None,
             explicit_budget.max_ledger_bytes if explicit_budget is not None else None,
             demand=acquisition_demand)
+        requested = ()
         if previous_bytes:
             errors: list[str] = []
-            validator.load_jsonl(ledger_path, errors, source_bytes=previous_bytes,
-                                 ledger_resource_budget=ledger_resource_budget)
+            previous_events = validator.load_jsonl(ledger_path, errors, source_bytes=previous_bytes,
+                                                   ledger_resource_budget=ledger_resource_budget)
             if errors:
                 raise ValueError("; ".join(errors))
+            if _replay_run_id is not None:
+                requested = tuple(row for row in previous_events if row.get("runId") == _replay_run_id)
+            del previous_events
         previous = previous_bytes.decode("utf-8")
         event = event_factory(previous)
         ledger_resource_budget, resource_inputs = lifecycle._admit_ledger_operation(
@@ -1730,8 +1734,6 @@ def _append_event_transaction(
                 transition_resource_budget=transition_resource_budget,
                 obligation_state_out=states, ledger_acquisition_complete_out=acquisition,
             )
-            requested = tuple(json.loads(line) for line in previous.splitlines() if line.strip()
-                              and json.loads(line).get("runId") == _replay_run_id) if _replay_run_id is not None else ()
             if _replay_run_id is not None and len(requested) != 1:
                 raise ValueError("WI-LEDGER-OPERATION-RESULT: replay effect identity is absent or repeated")
             result, _positions = _receive_append_operation(item, validator, states, acquisition, errors,
@@ -1923,7 +1925,7 @@ def _append_retained_preimage(item: Path, validator: Any, event: dict[str, Any],
         for entry, profile in profiles:
             if profile["provenance"]["sha256"] != digest:
                 raise ValueError("WI-RETAINED-PREIMAGE: accepted report digest differs")
-            captures.append(validator.capture_retained_preimage_payload(item, entry, profile))
+            captures.append(validator.capture_retained_preimage_payload(item, entry, profile, report_data=report.data))
         captures.append(report)
         line = serialize_event(event).encode("utf-8")
         candidate = _append_candidate_bytes(previous.encode("utf-8"), event)
@@ -1936,7 +1938,7 @@ def _append_retained_preimage(item: Path, validator: Any, event: dict[str, Any],
 
     def publish() -> None:
         for capture in captures:
-            owner._verify_captured_file(capture, "WI-RETAINED-PREIMAGE")
+            validator.verify_retained_payload(capture)
         for directory in (item / "review-artifact-custody", item / "review-artifact-custody" / "historical-pass"):
             if not directory.exists():
                 directory.mkdir()

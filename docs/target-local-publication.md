@@ -16,6 +16,12 @@ The universal source is `scripts/universal-hooks/scripts/`. Run the existing `sc
 
 This is not admission for Remote Desktop Commander or another remote carrier. `PGG-REMOTE-EXECUTION-UNBOUND` remains in force. A wrapper command name, device/account field or caller-supplied token is not proof that an external evaluator is bound to the target host. Do not disguise a denied remote push as this entry. A supported target-local execution boundary or separately reviewed explicit transport admission remains necessary.
 
+The refusal gives the next action without repeating remote command data. From an already admitted local terminal on the target machine, use the installed gate to preview the exact transfer:
+
+    python "PATH_TO_INSTALLED_GATE" --target-local-push --dry-run "ABSOLUTE_REPOSITORY" NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH
+
+Use the interpreter and gate for that installation and substitute the exact repository, configured remote, full source object ID, and destination. A successful preview is not authorization. Do not run the preview through the same refused carrier.
+
 ## Verification evidence
 
 Unit coverage includes exact argv dispatch, malformed arguments, native qualification refusal, Git identity/PATH drift, failure propagation, old-entry compatibility and rejection of nested/decorated DIRECT_ARGV provenance. A real isolated Linux test used a synthetic sender and local bare receiver: clean content produced fresh V3/V4 receipts and the exact requested destination object; a synthetic machine-path finding stopped the callback and left the receiver unchanged. No network, model or production repository was used. Windows receiving was independently repeated on 2026-11-11 with Git 2.56.0.windows.4, both a full Python 3.15 runtime and the candidate bundled minimal Python: clean transfer produced fresh V3/V4 results and the exact requested receiver OID; a following synthetic machine-path finding was refused and left the receiver unchanged. These isolated source-entry tests do not establish remote-carrier admission, installed hook dispatch, deployment readiness, or eliminate all filesystem replacement races.
@@ -27,7 +33,7 @@ Unit coverage includes exact argv dispatch, malformed arguments, native qualific
 - DIRECT_ARGV: parser-owned direct argument-vector provenance.
 - V3/V4: existing range and native-object scan receipt versions.
 
-## Local commit-message diagnostics
+## Local history diagnostics
 
 Use the same repository, remote, destination and source as the standalone
 range scan you are investigating:
@@ -37,13 +43,29 @@ python PATH_TO_SCANNER --range origin main --range-source WORKING_REF --history-
 ```
 
 Use a local terminal; keep the JSON within the review scope. It lists the
-full commit object ID, message field, line and detector class without
+full commit object ID for message findings and a verified blob ID plus a path
+digest for each shown historical machine-path content finding, with line and
+class. Different blobs at the same path and line remain distinguishable.
+The report separately counts shown historical machine-path content findings
+without verified blob locators. It does this without
 printing the message, the matching text, local filesystem paths or the
 configured remote URL. The scope binds the checked repository, source commit,
 destination endpoint digest and ref, and observed destination commit (null
 for a new ref). The report is local, but the existing read-only range
 discovery contacts the configured receiver. It describes the range checked
-at selection time, not a later remote state. A native pre-push callback
+at selection time, not a later remote state. `externalApiVisibility` is
+`not-checked`: a public destination does not make IDs from the outgoing
+range public, and asking a service about an ID discloses it to that service.
+
+Use independently obtained evidence, or a separately authorized inspection
+limited to one exact object ID and one verified public repository. Bind an
+observation to the repository, object type and ID, and observation time;
+verify the object length and hash from the Git object bytes. An anonymous
+response establishes only that the verified endpoint served those bytes at that
+time. Absence, refusal, and a response from the wrong repository leave visibility
+unverified. Do not use such evidence as Git ref reachability, author attribution,
+safety, review credit or grounds to remove anything from scan coverage.
+A native pre-push callback
 checks the actual ref updates and receiver evidence it was given. A standalone
 report does not reproduce that callback or authorize a retry.
 `reportComplete: false` means the report reached its display limit, not that

@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -241,7 +242,19 @@ def test_public_exact_replay_preserves_canonical_raw_line_identity(ledger_item, 
     def forbidden(self):
         raise AssertionError('native publication query during exact replay')
     monkeypatch.setattr(owner.LifecycleWriteTarget, '_select_qualified_backend', forbidden)
+    decoded_rows = []
+    row_texts = {body.decode("utf-8") for body in bodies}
+
+    def count_writer_loads(value, *args, **kwargs):
+        if value in row_texts:
+            decoded_rows.append(value)
+        return json.loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(writer, "json", SimpleNamespace(**{**vars(json), "loads": count_writer_loads}))
     assert invoke(writer, item, settle_args()) == 0
+    # The settlement factory reads each source row once; receiving must reuse
+    # the validator-owned parsed rows rather than parse the same text again.
+    assert decoded_rows == [body.decode("utf-8") for body in bodies]
     assert path.read_bytes() == committed
     assert not (item / 'agent-runs.jsonl.tmp').exists()
     assert not (item / 'agent-runs.jsonl.lock').exists()

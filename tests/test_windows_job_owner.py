@@ -239,3 +239,88 @@ def test_direct_exit_still_reaps_job_descendant(tmp_path: Path) -> None:
             if fd is not None:
                 os.close(fd)
         process.close()
+
+
+@pytest.mark.parametrize("mode", ["pre", "complete", "incomplete", "raises", "restore_pre", "restore_post"])
+def test_launch_failure_keeps_original_cause_and_pending_owner(mode):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    j = importlib.import_module("scripts.process_supervision.windows_job")
+    primary = j.WindowsJobError("WJOB-TEST-PRIMARY", "process-resume")
+    cleanup = RuntimeError("synthetic cleanup")
+    coordinator = j.WindowsInheritanceCoordinatorV1()
+    fails_restore = mode.startswith("restore_")
+    seen = SimpleNamespace(created=False, close_called=False, owner=None, resume_called=False)
+    class Fake:
+        def CreateFileW(self, *_):
+            return 11
+        def CreateJobObjectW(self, *_):
+            return 18
+        def InitializeProcThreadAttributeList(self, a, _, __, size):
+            size._obj.value = 32
+            return bool(a)
+        def UpdateProcThreadAttribute(self, *_):
+            return True
+        def SetHandleInformation(self, _handle, _mask, value):
+            return bool(value) or not fails_restore
+        def CreateProcessW(self, *args):
+            assert mode not in {"pre", "restore_pre"}
+            seen.created = True
+            info = args[-1]._obj
+            info.hProcess, info.hThread, info.dwProcessId = 21, 22, 777
+            return True
+        def IsProcessInJob(self, a, b, c):
+            c._obj.value = 1
+            return True
+        def ResumeThread(self, *_):
+            seen.resume_called = True
+            raise AssertionError("must not resume")
+    api = SimpleNamespace(k32=Fake(), close=lambda _: True)
+    for name in ("GENERIC_READ GENERIC_WRITE FILE_SHARE_READ FILE_SHARE_WRITE OPEN_EXISTING "
+                 "FILE_ATTRIBUTE_NORMAL INVALID_HANDLE_VALUE PROC_THREAD_ATTRIBUTE_JOB_LIST "
+                 "PROC_THREAD_ATTRIBUTE_HANDLE_LIST STARTF_USESTDHANDLES HANDLE_FLAG_INHERIT "
+                 "CREATE_SUSPENDED CREATE_UNICODE_ENVIRONMENT EXTENDED_STARTUPINFO_PRESENT").split():
+        setattr(api, name, getattr(j.WindowsKernelV1, name))
+    def stop(*_):
+        raise primary
+    def close(owner):
+        seen.close_called, seen.owner = True, owner
+        if mode == "raises":
+            raise cleanup
+        ok = mode != "incomplete"
+        return j.WindowsJobClosureV1(None, ok, ok, False, ok, tuple(owner._issues))
+    with patch.object(j, "_set_job_limits", lambda *_: None), patch.object(j.WindowsJobProcessV1, "close", close):
+        try:
+            j.WindowsJobOwnerV1.launch(executable=sys.executable, argv=(sys.executable,),
+                cwd=None, environment=None, stdin="null", stdout="null", stderr="null",
+                api=api, coordinator=coordinator,
+                create_gate=stop if mode in {"pre", "restore_pre"} else None,
+                before_resume=stop)
+        except (j.WindowsJobError, RuntimeError) as error:
+            closure = getattr(error, "windows_job_closure", None)
+            if mode == "restore_post":
+                assert error.failure_id == "WJOB-INHERITANCE-POISONED"
+            else:
+                assert error is primary
+            assert seen.close_called and not seen.resume_called
+            assert seen.created == (mode not in {"pre", "restore_pre"})
+            pending = getattr(error, "windows_job_pending_owner", None)
+            if fails_restore:
+                assert coordinator.poisoned
+                assert closure is not None and "WJOB-INHERITANCE-POISONED" in closure.issues
+                assert pending is seen.owner
+                with pytest.raises(j.WindowsJobError, match="WJOB-INHERITANCE-POISONED"):
+                    j.WindowsJobOwnerV1.launch(executable=sys.executable, argv=(sys.executable,),
+                        cwd=None, environment=None, coordinator=coordinator, api=api)
+            elif mode == "raises":
+                assert closure is None
+                assert pending is seen.owner
+            elif mode == "incomplete":
+                assert closure is not None and not closure.complete
+                assert pending is seen.owner
+            else:
+                assert closure is not None and closure.complete
+                assert pending is None
+            return
+    pytest.fail("launch unexpectedly returned")

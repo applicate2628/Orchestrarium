@@ -16,6 +16,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
+import tempfile
+import tarfile
+import unicodedata
+import subprocess
 
 TARGETS = {
     'linux-x64': 'bin/python3', 'linux-arm64': 'bin/python3',
@@ -93,7 +98,7 @@ def _copy_leaf(source, destination):
     return shutil.copy2(source, destination, follow_symlinks=False)
 
 
-def _payload_inventory(root: Path, ignore=None) -> dict:
+def _payload_inventory(root: Path, ignore=None, *, validate_file=None) -> dict:
     """Exact selected bytes/link spellings; not provenance or authentication."""
     result = {}
     def walk(directory):
@@ -110,6 +115,8 @@ def _payload_inventory(root: Path, ignore=None) -> dict:
                 result[name] = ['directory']
                 walk(path)
             elif stat.S_ISREG(metadata.st_mode):
+                if validate_file is not None and not validate_file(metadata):
+                    raise ValueError('Payload member must be an ordinary single-link file')
                 with path.open('rb') as stream:
                     digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 result[name] = ['file', digest, bool(metadata.st_mode & 0o111)]
@@ -289,9 +296,191 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     return output
 
 
+def payload_seal(root: Path) -> bytes:
+    """Describe the exact complete payload in a settled, owner-controlled directory."""
+    root = root.absolute()
+    _ordinary_directory_path(root)
+    _validate_tree(root, root.resolve(strict=True))
+    if not stat.S_ISREG((root / 'bundle.json').lstat().st_mode):
+        raise ValueError('Bundle manifest must be an ordinary file')
+    return (json.dumps({'schema': 'orche-bundle-payload-seal.v1',
+                        'members': _payload_inventory(
+                            root, validate_file=_launcher_module()._direct_regular_file)},
+                       sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+
+
+def _require_payload_pin(expected_sha256: str) -> None:
+    if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
+        raise ValueError('Expected an independently pinned lowercase SHA-256')
+
+
+def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
+    """Verify exact bytes without executing or changing the selected payload."""
+    _require_payload_pin(expected_sha256)
+    if hashlib.sha256(seal).hexdigest() != expected_sha256:
+        raise ValueError('Payload seal differs from its expected SHA-256')
+    if payload_seal(root) != seal:
+        raise ValueError('Bundle payload differs from its verified seal')
+
+
+def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> None:
+    """Verify an independently pinned detached file using bounded reads."""
+    _require_payload_pin(expected_sha256)
+    expected = payload_seal(root)
+    if hashlib.sha256(expected).hexdigest() != expected_sha256:
+        raise ValueError('Bundle payload differs from the independently pinned seal')
+    path = path.absolute()
+    _ordinary_directory_path(path.parent)
+    is_direct = _launcher_module()._direct_regular_file
+    observed = path.lstat()
+    if not is_direct(observed):
+        raise ValueError('Detached payload seal must be an ordinary single-link file')
+    if observed.st_size != len(expected):
+        raise ValueError('Detached payload seal has the wrong exact size')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    flags |= getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if (not is_direct(opened) or not os.path.samestat(observed, opened)
+                or opened.st_size != len(expected)):
+            raise ValueError('Detached payload seal changed before reading')
+        for offset in range(0, len(expected), 65536):
+            chunk = expected[offset:offset + 65536]
+            if stream.read(len(chunk)) != chunk:
+                raise ValueError('Detached payload seal differs from the verified payload')
+        if stream.read(1):
+            raise ValueError('Detached payload seal grew during verification')
+
+
+def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
+    """Publish a Git source archive without checkout or host attribute state."""
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+        raise ValueError('Source must be an exact lowercase Git commit ID')
+    repo, output = repo.absolute(), output.absolute()
+    _ordinary_directory_path(repo)
+    _ordinary_directory_path(output.parent)
+    if os.path.lexists(output):
+        raise FileExistsError(output)
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith('GIT_')}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+               GIT_ATTR_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1',
+               GIT_NO_LAZY_FETCH='1')
+    def info(*args: str) -> str:
+        return os.fsdecode(subprocess.check_output(
+            ['git', '-C', str(repo), 'rev-parse', *args], env=env)).rstrip('\r\n')
+    object_format = info('--show-object-format')
+    if len(commit) != {'sha1': 40, 'sha256': 64}.get(object_format):
+        raise ValueError('Source commit ID width does not match Git storage format')
+    objects = Path(info('--path-format=absolute', '--git-path', 'objects'))
+    _ordinary_directory_path(objects)
+    with tempfile.TemporaryDirectory(prefix='.orche-source-', dir=output.parent) as temp:
+        staging = Path(temp)
+        git_dir = staging / 'repository'
+        subprocess.run(['git', 'init', '--quiet', '--bare', '--template=',
+                        '--object-format=' + object_format, str(git_dir)],
+                       env=env, check=True)
+        isolated = dict(env, GIT_OBJECT_DIRECTORY=str(objects))
+        command = ['git', '--git-dir=' + str(git_dir), '-c', 'core.autocrlf=false',
+                   '-c', 'core.eol=lf', '-c', 'tar.umask=0002']
+        admit = subprocess.check_output(command + ['cat-file', '-t', commit], env=isolated)
+        resolved = subprocess.check_output(
+            command + ['rev-parse', '--verify', commit], env=isolated).strip()
+        if admit.strip() != b'commit' or resolved != commit.encode('ascii'):
+            raise ValueError('Source object is not a commit')
+        archive = staging / 'source.tar'
+        with archive.open('xb') as stream:
+            subprocess.run(command + ['archive', '--format=tar', commit], env=isolated,
+                           stdout=stream, check=True)
+        # Only exported regular files participate; an export-ignored path
+        # cannot affect the admitted source bytes.
+        with tarfile.open(archive, 'r:') as exported:
+            paths = b''.join(os.fsencode(member.name) + b'\0' for member in exported
+                             if member.isfile())
+        attributes = subprocess.check_output(
+            command + ['check-attr', '--source=' + commit, '-z', '--stdin', 'export-subst'],
+            env=isolated, input=paths).split(b'\0')[:-1]
+        if len(attributes) % 3 or any(
+            value not in (b'unset', b'unspecified') for value in attributes[2::3]
+        ):
+            raise ValueError('Applicable export-subst cannot produce a reproducible source archive')
+        # Link only the completed fresh file. The destination is never overwritten;
+        # the temporary name is removed with the isolated repository.
+        _ordinary_directory_path(output.parent)
+        os.link(archive, output)
+
+
+def _check_portable_archive_paths(
+    archive: tarfile.TarFile, *, windows: bool = True, macos: bool = False,
+) -> set[str]:
+    """Refuse archive spellings that alias on the producer or target."""
+    exact = set()
+    windows_seen = {}
+    macos_seen = {}
+    reserved = {'con', 'prn', 'aux', 'nul', 'conin$', 'conout$',
+                *(f'com{i}' for i in '123456789¹²³'),
+                *(f'lpt{i}' for i in '123456789¹²³')}
+
+    def macos_key(name: str) -> str:
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', name).casefold())
+
+    def bind(seen, key, spelling, platform) -> None:
+        if seen.setdefault(key, spelling) != spelling:
+            raise ValueError(f'Source archive paths collide on {platform}')
+
+    for member in archive.getmembers():
+        names = member.name.split('/')
+        for index, name in enumerate(names):
+            spelling = tuple(names[:index + 1])
+            exact.add('/'.join(spelling))
+            if windows:
+                stem = name.partition('.')[0].rstrip(' ').casefold()
+                if (not name or name in ('.', '..') or name.endswith((' ', '.'))
+                        or stem in reserved
+                        or any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name)):
+                    raise ValueError('Source archive contains a nonportable Windows path')
+                bind(windows_seen, tuple(part.casefold() for part in spelling),
+                     spelling, 'Windows')
+            if macos:
+                bind(macos_seen, tuple(macos_key(part) for part in spelling),
+                     spelling, 'macOS')
+    return exact
+
+
+def _seal_cli(argv: list[str]) -> bool:
+    match argv[:1]:
+        case ['archive-source']:
+            parser = argparse.ArgumentParser(prog='build.py archive-source')
+            parser.add_argument('repo', type=Path)
+            parser.add_argument('commit')
+            parser.add_argument('output', type=Path)
+            args = parser.parse_args(argv[1:])
+            archive_committed_source(args.repo, args.commit, args.output)
+        case ['seal-payload']:
+            parser = argparse.ArgumentParser(prog='build.py seal-payload')
+            parser.add_argument('root', type=Path)
+            args = parser.parse_args(argv[1:])
+            sys.stdout.buffer.write(payload_seal(args.root))
+        case ['verify-payload']:
+            parser = argparse.ArgumentParser(prog='build.py verify-payload')
+            parser.add_argument('root', type=Path)
+            parser.add_argument('seal', type=Path)
+            parser.add_argument('sha256')
+            args = parser.parse_args(argv[1:])
+            verify_payload_seal_file(args.root, args.seal, args.sha256)
+            print('Orche: full payload seal verified; no installation started.')
+        case _:
+            return False
+    return True
+
+
 def main() -> None:
+    if _seal_cli(sys.argv[1:]):
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument('--source-commit', help='Build from this exact Git commit, not the checkout')
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--runtime-evidence', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -302,11 +491,33 @@ def main() -> None:
     parser.add_argument('--publication-matcher-notices', type=Path)
     parser.add_argument('--publication-matcher-notices-sha256')
     args = parser.parse_args()
-    build(args.source, args.runtime, args.output, target=args.target, release=args.release,
+    options = dict(target=args.target, release=args.release,
           runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
           publication_matcher_sha256=args.publication_matcher_sha256,
           publication_matcher_notices=args.publication_matcher_notices,
           publication_matcher_notices_sha256=args.publication_matcher_notices_sha256)
+    if args.source_commit is None:
+        build(args.source, args.runtime, args.output, **options)
+        return
+    output_parent = args.output.absolute().parent
+    _ordinary_directory_path(output_parent)
+    with tempfile.TemporaryDirectory(prefix=".orche-build-", dir=output_parent) as stage:
+        stage = Path(stage)
+        archive = stage / "source.tar"
+        source = stage / "source"
+        archive_committed_source(args.source, args.source_commit, archive)
+        with tarfile.open(archive, "r:") as admitted:
+            expected_paths = None
+            windows = args.target.startswith("windows-") or os.name == "nt"
+            macos = args.target.startswith("macos-") or sys.platform == "darwin"
+            if windows or macos:
+                expected_paths = _check_portable_archive_paths(admitted, windows=windows, macos=macos)
+            admitted.extractall(source, filter="data")
+        if expected_paths is not None:
+            observed_paths = {path.relative_to(source).as_posix() for path in source.rglob("*")}
+            if observed_paths != expected_paths:
+                raise ValueError("Extracted source paths differ from the admitted archive")
+        build(source, args.runtime, args.output, **options)
 
 
 if __name__ == '__main__':

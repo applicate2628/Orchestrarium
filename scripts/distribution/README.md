@@ -97,6 +97,58 @@ dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
 
+### Exact Supplier source
+
+For release production, pass `--source REPOSITORY --source-commit FULL_COMMIT_ID`
+to the existing build command. Use the same independently admitted commit, runtime
+evidence and optional native component pins on every host. The existing
+unqualified directory input remains available for development builds.
+
+The Supplier exports that exact commit with Git from the local object database,
+not from the checkout. It retains committed export attributes while excluding
+machine-local checkout, Git configuration, replacement refs and attributes.
+Untracked and dirty files are not release inputs. A missing commit or invalid
+archive stops the operation before bundle creation. A standalone exact source
+archive can be created with `build.py archive-source REPOSITORY FULL_COMMIT_ID
+NEW_TAR_PATH` on ordinary local storage with hard-link support. The output
+path must not exist. Git resolves the supplied path to its containing repository.
+Use a trusted, settled local object database, including any configured object
+alternates; this operation does not audit hostile or concurrently writable
+object storage. Export substitutions on included files are refused because
+their expansion can vary without changing the commit. Builds targeting or running
+on Windows or macOS reject pathname aliases before extraction; macOS comparison
+also accounts for canonical Unicode spellings. Linux-only builds do not apply
+these case-insensitive checks. Record the exact
+commit and detached payload seal digest
+together in the release record. Source admission does not admit a runtime or
+native client trust.
+
+## Detached full-payload seal
+
+After building the completed release and before running its interpreter, emit
+the exact payload inventory with `python -B scripts/distribution/build.py
+seal-payload BUNDLE_DIRECTORY`. Capture stdout as bytes into a detached file,
+outside the bundle directory. Bind its SHA-256 to the published release record;
+reading a checksum from the same untrusted transport does not establish this
+identity.
+
+On the receiving host, use an independently admitted verifier checkout and run
+`python -B scripts/distribution/build.py verify-payload LOCAL_DIRECTORY
+DETACHED_SEAL EXPECTED_SHA256`. Verify both the received bundle and, separately,
+any settled retained copy before activation. Verification does not load code
+from the selected directory or change it. Use exclusive owner-controlled
+storage: this is a readback of settled contents, not a lock or a live writer
+guard, ACL or alternate-data-stream validation. Regular members and the detached
+seal must be direct single-link files; supported internal POSIX symlinks are
+bound by their link text rather than followed by the inventory. Start any
+interpreter used during retention with `-B`; generated caches
+would otherwise change the tree. A seal containing caches from prior runs is not
+a seal of the freshly produced artifact. Do not hide these differences.
+
+A passing seal is evidence of exact whole-tree equality to the independently
+pinned inventory, not provider trust, approval to activate, interrupted-install
+recovery, or proof that an installed client consumed the release.
+
 ## Shared Codex hook file
 
 Use this only when multiple global Codex profiles already link to a synchronized

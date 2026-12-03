@@ -1,0 +1,136 @@
+"""Offline coverage of the production native review selector."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+RESOLVER = ROOT / "scripts" / "resolve-agents-mode.py"
+DIGEST = "a" * 64
+
+
+class CriticalReviewTriggerTests(unittest.TestCase):
+    def select(self, checkpoint="plan", risks=("cross-owner",), dissent=False,
+               approved=False, available=True, digest=DIGEST, extra=(), host="explicit", complexity=None, formulation=None):
+        facts = dict(checkpoint=checkpoint, artifactSha256=digest, risks=list(risks),
+                     materialDissent=dissent)
+        if formulation is not None:
+            facts["formulationKind"] = formulation
+        if complexity is not None:
+            facts["complexityFactors"] = complexity
+        command = [sys.executable, "-B", str(RESOLVER), "--provider", "codex",
+                   "--ordinary-native-action", "resolve", "--critical-checkpoint-json",
+                   json.dumps(facts), "--json", "--host-controls", host,
+                   "--reported-model", "gpt-6.2-sol", "--reported-effort", "high",
+                   "--reported-effort", "xhigh", "--caller-rationale", "offline fixture",
+                   "--approved-scope-json", '{"readOnly":true}']
+        if available:
+            command.extend(["--reported-model", "gpt-6.2-astra"])
+        if approved:  # Synthetic consent flag; this test never invokes a model.
+            command.append("--user-approved-launch")
+        return subprocess.run(command + list(extra), cwd=ROOT, capture_output=True,
+                              text=True, timeout=20)
+
+    def result(self, **kw):
+        p = self.select(**kw)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_ordinary_has_no_additional_review(self):
+        decision = self.result(risks=())
+        self.assertEqual(decision["status"], "no-critical-checkpoint")
+        self.assertNotIn("invocation", decision)
+
+    def test_checkpoints_and_exact_profile(self):
+        for checkpoint, task in (("diagnosis", "review"), ("plan", "critical-design"), ("delivery", "review")):
+            with self.subTest(checkpoint=checkpoint):
+                decision = self.result(checkpoint=checkpoint, approved=True)
+                self.assertEqual(decision["status"], "resolved", decision)
+                self.assertEqual((decision["taskClass"], decision["role"]),
+                                 (task, "architecture-reviewer"))
+                self.assertEqual(decision["resolvedProfile"], "astra-high")
+                self.assertTrue(decision["invocation"]["omitAgentType"])
+                self.assertEqual(decision["criticalCheckpoint"]["artifactSha256"], DIGEST)
+
+    def test_multiple_risks_coalesce_and_snapshot_identity_changes(self):
+        a = self.result(approved=True)
+        b = self.result(approved=True, risks=("costly-failure", "shared-contract", "cross-owner"))
+        c = self.result(approved=True, digest="b" * 64)
+        self.assertEqual(a["criticalCheckpoint"]["key"], b["criticalCheckpoint"]["key"])
+        self.assertNotEqual(a["criticalCheckpoint"]["key"], c["criticalCheckpoint"]["key"])
+
+    def test_science_formulation_selects_a_distinct_author_role(self):
+        for kind, role in (("mathematical-physical-model", "computational-scientist"),
+                           ("algorithm", "algorithm-scientist")):
+            with self.subTest(kind=kind):
+                decision = self.result(checkpoint="formulation", formulation=kind,
+                                       risks=(), approved=True)
+                self.assertEqual(decision["status"], "resolved", decision)
+                self.assertEqual((decision["taskClass"], decision["role"]),
+                                 ("critical-design", role))
+                self.assertEqual(decision["resolvedProfile"], "astra-high")
+                self.assertEqual(decision["criticalCheckpoint"]["assignment"], "producer")
+                denied = self.result(checkpoint="formulation", formulation=kind, risks=())
+                self.assertEqual(denied["status"], "denied")
+                self.assertNotIn("invocation", denied)
+
+    def test_complex_science_formulation_selects_extra_without_first_attempt(self):
+        a = self.result(checkpoint="formulation", formulation="algorithm",
+                        complexity=["method-uncertainty"], risks=(), approved=True)
+        self.assertEqual(a["resolvedProfile"], "astra-xhigh")
+
+    def test_formulation_evidence_does_not_replace_independent_review(self):
+        for kw in ({"checkpoint": "formulation"}, {"formulation": "algorithm"},
+                   {"checkpoint": "formulation", "formulation": "other"}):
+            with self.subTest(kw=kw):
+                p = self.select(**kw)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("invalid critical checkpoint evidence", p.stderr)
+        b = self.result(checkpoint="delivery", approved=True)
+        self.assertEqual(b["criticalCheckpoint"]["assignment"], "independent-review")
+
+    def test_audit_does_not_require_delivery_or_multiple_owners(self):
+        decision = self.result(checkpoint="audit", risks=("broad-surface",), approved=True)
+        self.assertEqual(decision["taskClass"], "review")
+        self.assertEqual(decision["role"], "architecture-reviewer")
+        self.assertEqual(decision["resolvedProfile"], "astra-high")
+        self.assertEqual(decision["criticalCheckpoint"]["assignment"], "independent-review")
+        self.assertEqual(self.result(checkpoint="audit", risks=())["status"], "no-critical-checkpoint")
+        self.assertEqual(self.select(checkpoint="plan", risks=("broad-surface",)).returncode, 2)
+
+    def test_dissent_selects_extra_high(self):
+        self.assertEqual(self.result(dissent=True, approved=True)["resolvedProfile"], "astra-xhigh")
+
+    def test_high_complexity_selects_extra_high_directly_at_each_checkpoint(self):
+        for checkpoint in ("diagnosis", "plan", "delivery"):
+            with self.subTest(checkpoint=checkpoint):
+                direct = self.result(checkpoint=checkpoint, complexity=["coupled-contracts"], approved=True)
+                self.assertEqual(direct["resolvedProfile"], "astra-xhigh")
+                self.assertEqual(direct["criticalCheckpoint"]["complexityFactors"], ["coupled-contracts"])
+                self.assertNotIn("invocation", self.result(checkpoint=checkpoint, complexity=["coupled-contracts"]))
+
+    def test_complexity_does_not_create_risk_or_accept_untyped_evidence(self):
+        for kw in ({"risks": (), "complexity": ["coupled-contracts"]}, {"complexity": "yes"}, {"complexity": ["arbitrary"]}):
+            with self.subTest(kw=kw):
+                failed = self.select(**kw)
+                self.assertEqual(failed.returncode, 2)
+                self.assertIn("invalid critical checkpoint evidence", failed.stderr)
+
+    def test_unavailable_or_unapproved_never_downgrades(self):
+        for kw in ({}, {"approved": True, "available": False},
+                   {"approved": True, "host": "unavailable"}):
+            with self.subTest(kw=kw):
+                decision = self.result(**kw)
+                self.assertNotEqual(decision["status"], "resolved", decision)
+                self.assertNotIn("invocation", decision)
+
+    def test_invalid_facts_and_override_are_errors(self):
+        for kw in ({"digest": "wrong"}, {"risks": ("random",)}, {"dissent": True, "risks": ()},
+                   {"extra": ("--requested-model", "gpt-6.2-sol", "--requested-effort", "high")}):
+            with self.subTest(kw=kw):
+                self.assertEqual(self.select(**kw).returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -116,6 +116,11 @@ controls still apply. Do not substitute old examples or historical profiles for
 the live policy. Completed routing changes do not prove a full comparative
 quality/cost audit: outcome 4 below remains separate evidence work.
 
+The critical checkpoint slice adds scientific author selection and risk-based independent review to the
+existing Codex ordinary selector, without changing the Lead, default role pins,
+or approval policy. See [Critical review checkpoints](../src.codex/skills/lead/operating-model.md#critical-review-checkpoints).
+Installed selection and native role receiving are separate acceptance evidence.
+
 The role-lifecycle remainder (outcome 2), conditional comparison mechanism
 (outcome 3), stopped cross-host continuation (outcome 6) and optional named
 preferences (outcome 7) remain independently scoped future outcomes. They do not
@@ -649,6 +654,17 @@ This documentation change is accepted only after scope review, local-link checks
 diff-surface inspection and preservation of existing release-note bytes/line endings.
 These checks do not prove runtime behavior, installed compatibility or benchmarks.
 Later implementation needs the probes under its own outcome and current gates.
+
+## Workflow qualification matrix
+
+The versioned fixture in `tests/fixtures/workflow-qualification-matrix-20261127.json`
+defines 256 runs: 96 offline and 160 on local Qwen 14B without thinking.
+The portable probe can submit 14 workflow requests in paired cases. Start
+with the 8-request pilot (two diagnosis and two work-item inventory pairs);
+score only complete matched pairs, then qualify the remaining cases. A
+fixture, synthetic reply or source hook replay is not installed behavior.
+Do not publish benchmark results or change defaults before real acceptance.
+This workflow evaluation does not block the scanner, Rust hooks or SDK release.
 
 ## Terms and Abbreviations
 

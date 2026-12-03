@@ -1,4 +1,5 @@
 """Closed scanner diagnostics; real gate imports, no Git push or fixture tree."""
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -14,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT / "scripts/universal-hooks/scripts/check-git-push-gate.py"
 
 
-def load_owner():
-    sys.path.insert(0, str(OWNER.parent))
+def load_owner(path=OWNER):
+    sys.path.insert(0, str(path.parent))
     try:
-        spec = importlib.util.spec_from_file_location("refusal_diagnostic_gate", OWNER)
+        spec = importlib.util.spec_from_file_location(f"refusal_diagnostic_{path.stem}", path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
@@ -30,6 +31,73 @@ class TestRefusalDiagnostics(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.gate = load_owner()
+
+    def test_selection_cleanup_reports_prior_closed_id_without_raw_details(self):
+        scanner = load_owner(OWNER.with_name("check-publication-safety.py"))
+        g = self.gate
+        for prior_id in ("PS-MSG-FRAME", "PS-MSG-READ-TIMEOUT"):
+            with self.subTest(prior_id=prior_id):
+                refusal = scanner._selection_reap_refusal(
+                    scanner._refusal(prior_id, "private fixture details"))
+                self.assertEqual((refusal.failure_id, refusal.phase), ("PS-MSG-REAP", "cleanup"))
+                output = f"publication-safety: refusing id={refusal.failure_id} reason={refusal.reason} phase={refusal.phase}"
+                exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL", output)
+                self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                self.assertEqual(g._format_scanner_refusal(exc),
+                    f" Scanner diagnostic: id=PS-MSG-REAP. Initial scanner failure: id={prior_id}.")
+                self.assertNotIn("private", output)
+        self.assertEqual(scanner._selection_reap_refusal(None).reason, "selection-child")
+        for phase, reason in (("cleanup", "selection-child-after-ps-msg-unknown"),
+                              ("cleanup", "selection-child-after-ps-msg-frame-private"),
+                              ("reader", "selection-child-after-ps-msg-frame")):
+            with self.subTest(phase=phase, reason=reason):
+                exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                    f"publication-safety: refusing id=PS-MSG-REAP reason={reason} phase={phase}")
+                self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-REAP.")
+
+    def test_failed_selection_and_failed_settlement_are_reported_together(self):
+        scanner = load_owner(OWNER.with_name("check-publication-safety.py"))
+
+        async def select(with_input, settled):
+            child = SimpleNamespace(stdout=SimpleNamespace(read=mock.AsyncMock(return_value=b"line too long")),
+                                    stdin=object(), returncode=0)
+            settle = mock.AsyncMock(return_value=settled)
+            with mock.patch.object(scanner, "_create_owned_async_process",
+                                   mock.AsyncMock(return_value=(child, None, None))), \
+                 mock.patch.object(scanner, "_feed_selection_input", mock.AsyncMock()), \
+                 mock.patch.object(scanner, "_settle_owned_async_process", settle):
+                result = await scanner._read_git_lines_bounded(
+                    ("fixture",), byte_cap=None, line_cap=4,
+                    deadline=asyncio.get_running_loop().time() + 5,
+                    accepted_codes=frozenset({0}), input_bytes=b"fixture" if with_input else None)
+            settle.assert_awaited_once()
+            return result
+
+        for with_input in (False, True):
+            with self.subTest(with_input=with_input):
+                both = asyncio.run(select(with_input, False))
+                self.assertEqual((both.failure_id, both.phase, both.reason),
+                    ("PS-MSG-REAP", "cleanup", "selection-child-after-ps-msg-frame"))
+                first_only = asyncio.run(select(with_input, True))
+                self.assertEqual(first_only.failure_id, "PS-MSG-FRAME")
+
+    def test_unbound_remote_names_the_supported_next_action(self):
+        gate = self.gate
+        envelope = gate.PreflightResult(
+            "DEFER", "PFP-DENY-KNOWN", "RENDER_DENY",
+            failure_id="PGG-REMOTE-EXECUTION-UNBOUND",
+        )
+        with mock.patch.object(gate, "evaluate_heavy") as heavy, contextlib.redirect_stdout(io.StringIO()) as out:
+            gate.compose_gate_result(envelope)
+        heavy.assert_not_called()
+        hook = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(hook["permissionDecision"], "deny")
+        reason = hook["permissionDecisionReason"]
+        self.assertIn("already admitted local terminal on the target machine", reason)
+        self.assertIn("--target-local-push --dry-run", reason)
+        self.assertIn("NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH", reason)
+        self.assertIn("Do not retry through the same remote carrier", reason)
+        self.assertIn("A successful dry-run is not permission to push", reason)
 
     def test_field_orders_and_line_endings(self):
         g = self.gate
@@ -46,6 +114,44 @@ class TestRefusalDiagnostics(unittest.TestCase):
                         )
                         self.assertEqual(g._format_scanner_refusal(exc),
                             f" Scanner diagnostic: id={identifier}.{guidance}")
+
+    def test_range_refusal_explains_verified_failure_without_exposing_raw_input(self):
+        g = self.gate
+        for reason, remedy in (
+            ("remote-binding", "configured push destination"),
+            ("remote-ref-type", "receiver ref types and peeled tags"),
+            ("object-format", "repository object format"),
+            ("graft-overlay", "ordinary complete Git history"),
+            ("source", "exact local source commit"),
+            ("selection-child", "local Git history read"),
+            ("tag-destination-exists", "tag destination and receiver state"),
+        ):
+            for ordering in (f"phase=selection reason={reason}", f"reason={reason} phase=selection"):
+                with self.subTest(reason=reason, ordering=ordering):
+                    exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                        f"publication-safety: refusing id=PS-MSG-RANGE {ordering}")
+                    self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                    self.assertIn(f"Range reason: {reason}.", g._format_scanner_refusal(exc))
+                    self.assertIn(remedy, g._format_scanner_refusal(exc))
+        for fields in ("phase=selection reason=uncatalogued-private-token",
+                       "phase=reader reason=remote-binding"):
+            exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                f"publication-safety: refusing id=PS-MSG-RANGE {fields}")
+            self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-RANGE.")
+
+    def test_long_line_refusal_explains_incomplete_scan_without_widening_details(self):
+        g = self.gate
+        for phase, expected in (
+            ("limit", " A historical line exceeds the scanner's current size limit."
+                      " The content check is incomplete; this is not a leak finding."),
+            ("reader", ""),
+        ):
+            with self.subTest(phase=phase):
+                exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                    f"publication-safety: refusing id=PS-MSG-LIMIT phase={phase} reason=line-bytes")
+                self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                self.assertEqual(g._format_scanner_refusal(exc),
+                                 " Scanner diagnostic: id=PS-MSG-LIMIT." + expected)
 
     def test_redaction_and_unknown_ids(self):
         g = self.gate

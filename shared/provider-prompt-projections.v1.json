@@ -9,12 +9,12 @@
     },
     "provider_prompt.py": {
       "source": "scripts/provider_prompt.py",
-      "sha256": "3725ff447395c1c5050d8a1ac7976a09bce7770368344c90800e892a6710820b",
+      "sha256": "6e5383e3368be0bc05ffe41869b442cda25409cef4ae922319dd392d8cd7bbeb",
       "destination": "scripts/provider_prompt.py"
     },
     "process_supervision/process_runner.py": {
       "source": "scripts/process_supervision/process_runner.py",
-      "sha256": "e6d3fc06ebc493a24402a43a044052d1453e45d56acdc3a49f7501f04ecd4b90",
+      "sha256": "f47a9f8e6a457135b4c2b9102e785aa5a3a66c244968c639cac30b536459752c",
       "destination": "scripts/process_supervision/process_runner.py"
     },
     "invoke-codex-prompt.py": {
@@ -44,7 +44,7 @@
     },
     "external-prompt-governance.md": {
       "source": "shared/external-prompt-governance.md",
-      "sha256": "eac074f31532dd68e167075f43cdf1eafdb7b25b82cdaf4649d43b51f5039260",
+      "sha256": "74b69f698b570aedf4cad226f2c7647ba136ec51540ffe42b567b076fd561d16",
       "destination": "scripts/external-prompt-governance.md"
     },
     "external-role-taxonomy.v1.json": {
@@ -110,7 +110,7 @@
     "sdk_execution/coordination.py": {
       "source": "scripts/sdk_execution/coordination.py",
       "destination": "scripts/sdk_execution/coordination.py",
-      "sha256": "80e629f0b3564d557cc216d67b52387cb885c721e29c3b5a4f7a55846011626c"
+      "sha256": "e2556741da33511edbb5c41d4e10d531d2eade3a315144812d7775f5510fb088"
     },
     "sdk_execution/coordination_codex.py": {
       "source": "scripts/sdk_execution/coordination_codex.py",
@@ -155,7 +155,7 @@
     "sdk_execution/runtime.py": {
       "source": "scripts/sdk_execution/runtime.py",
       "destination": "scripts/sdk_execution/runtime.py",
-      "sha256": "3c036e06a005c27f0463f2fa4b7b816c2ec74b4ac8d906dd43ccb1d41b120c3c"
+      "sha256": "d7bbb760b717dabe501605f6b2e72b831bd97c11e419cc802fa38496d0f1bde7"
     },
     "sdk_execution/worker.py": {
       "source": "scripts/sdk_execution/worker.py",

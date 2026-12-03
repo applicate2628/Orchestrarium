@@ -2,6 +2,7 @@
 """Shared Python lifecycle owner for qualified Orche client integrations."""
 from __future__ import annotations
 
+import codecs
 import argparse
 import ast
 from collections import Counter
@@ -1245,11 +1246,9 @@ class _WindowsBoundNode:
         return self
 
     @classmethod
-    @contextmanager
-    def create(cls, path: Path, *, directory: bool, mode: int = 0o777,
-               parent_reference: "_WindowsBoundNode | None" = None,
-               security_image: _WindowsSecurityImage | None = None):
-        ctypes, wintypes, kernel, *_rest = cls._api()
+    def _creation_api(cls):
+        """Bind creation types without acquiring or creating a filesystem object."""
+        ctypes, wintypes, *_rest = cls._api()
         if cls._creation_bindings is None:
             class UnicodeString(ctypes.Structure):
                 _fields_ = [("length", wintypes.WORD), ("maximum_length", wintypes.WORD),
@@ -1271,7 +1270,15 @@ class _WindowsBoundNode:
                                  wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG)
             function.restype = ctypes.c_long
             cls._creation_bindings = (nt, function, UnicodeString, ObjectAttributes, IoStatus)
-        _nt, function, UnicodeString, ObjectAttributes, IoStatus = cls._creation_bindings
+        return cls._creation_bindings
+
+    @classmethod
+    @contextmanager
+    def create(cls, path: Path, *, directory: bool, mode: int = 0o777,
+               parent_reference: "_WindowsBoundNode | None" = None,
+               security_image: _WindowsSecurityImage | None = None):
+        ctypes, wintypes, kernel, *_rest = cls._api()
+        _nt, function, UnicodeString, ObjectAttributes, IoStatus = cls._creation_api()
         name = path.name
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("E_MUTABLE_PATH_ESCAPE: invalid native creation leaf")
@@ -1592,9 +1599,7 @@ class _WindowsBoundNode:
         """Let the OS name the target; encode the documented reparse metadata layout."""
         import struct
         ctypes, wintypes, kernel, *_rest = cls._api()
-        if cls._creation_bindings is None:
-            raise ValueError("E_MUTABLE_PATH_POSTCONDITION: native creator ABI not acquired")
-        nt, _function, UnicodeString, *_rest = cls._creation_bindings
+        nt, _function, UnicodeString, *_rest = cls._creation_api()
         if cls._target_bindings is None:
             canonical = kernel.GetFinalPathNameByHandleW
             canonical.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
@@ -2003,6 +2008,12 @@ def _retain_copy_setter_operation_errors(error, errors: tuple[BaseException, ...
         raise RuntimeError("copy setter operation error retention failed")
 
 
+@dataclass(frozen=True)
+class _PosixHookHealthCleanup:
+    group_unsettled: bool
+    stderr_close_failed: bool
+
+
 def _installer_failure_text(error: BaseException) -> str:
     """The CLI alone adds safe details; original exception strings stay intact."""
     original = "failure-id=unavailable | context=unavailable | cause=operation-failed"
@@ -2010,8 +2021,8 @@ def _installer_failure_text(error: BaseException) -> str:
         attributes = _passive_owner_storage(BaseException, error)
         def stable(value):
             return value if type(value) is str and value in SLICE_A_FAILURE_IDS else "unavailable"
-        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "inventory", "verify",
-                    "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
+        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "health-client-resolution", "inventory", "verify",
+                    "route-selection", "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
                     "copy-close", "scalar-parent-close", "descriptor-read-reset", "scalar-close", "scalar-acquisition",
                     "file-copy", "file-acquisition", "file-close", "construction", "disposal-close", "snapshot-acquisition",
                     "residual-creator", "retention-acquisition", "migration-stage", "capability", "prepared", "projection-set", "security-creation"}
@@ -2099,9 +2110,14 @@ def _installer_failure_text(error: BaseException) -> str:
             context = safe_context(dict.get(attributes, "context"))
             cause = "identity-check-failed" if identity in {"E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY",
                 "E_ROLLBACK_CREATED_IDENTITY_CHANGED", "E_RUNTIME_SUBROOT_ROLLBACK_UNSAFE"} else "operation-failed"
+            if identity == "E_SHARED_HOOK_RUNTIME" and context == "route-selection":
+                cause = "retained-shared-profile"
             original = f"{identity} | context={context} | cause={cause}"
         elif type(error) is _AtomicTransportProjectionStateError:
-            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=atomic-projection-state"
+            phase = dict.get(attributes, "_projection_phase") if type(attributes) is dict else None
+            cause = ("projection-" + phase if type(phase) is str and phase in {"preflight", "committed"}
+                     else "atomic-projection-state")
+            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=" + cause
         else:
             cause = "filesystem-operation-failed" if isinstance(error, OSError) else (
                 "validation-failed" if isinstance(error, ValueError) else "operation-failed")
@@ -2119,8 +2135,29 @@ def _installer_failure_text(error: BaseException) -> str:
                      or (identity == "E_CANONICAL_SKILL_ADOPTION_REQUIRED" and adoption[0] != "lead"))):
                 prefix = "" if adoption[0] == "lead" else adoption[0] + "="
                 additions.append("adoption=" + prefix + "tree-v2:" + adoption[1])
+        if typed and attributes is not None and identity == "E_HOOK_HEALTH_FAILED" and context == "health":
+            cleanup = dict.get(attributes, "_posix_hook_health_cleanup")
+            if cleanup is None:
+                cause_storage = _passive_owner_storage(BaseException, dict.get(attributes, "cause"))
+                if cause_storage is not None:
+                    cleanup = dict.get(cause_storage, "_posix_hook_health_cleanup")
+            if type(cleanup) is _PosixHookHealthCleanup:
+                details = []
+                if cleanup.group_unsettled is True:
+                    details.append("process-group-unsettled")
+                if cleanup.stderr_close_failed is True:
+                    details.append("stderr-close-failed")
+                if details:
+                    additions.append("hook-health-cleanup=" + ",".join(details))
         if typed and attributes is not None and identity == "E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED":
             additions.append("filesystem cannot safely publish a directory without replacing an existing target")
+        if typed and identity == "E_HOOK_HEALTH_FAILED" and context == "health-client-resolution":
+            additions.append("Make Codex available on PATH or set CODEX_BIN to its executable")
+        if typed and identity == "E_SHARED_HOOK_RUNTIME" and context == "route-selection":
+            additions.append(
+                "From a verified retained bundle, run launch.py with its bundled Python to preview only: "
+                "--permanent-runtime --global --shared-hook-runtime --dry-run"
+            )
         def render(context):
             try:
                 return _CopySetterDiagnostic.render(context) if type(context) is _CopySetterDiagnostic else "unavailable"
@@ -2206,10 +2243,17 @@ def _installer_failure_text(error: BaseException) -> str:
 
 
 class _AtomicTransportProjectionStateError(ValueError):
-    """An existing Claude transport is not an admitted atomic projection."""
+    """This atomic transport operation did not establish projection parity."""
 
-    def __init__(self) -> None:
-        super().__init__("E_TRANSPORT_PROJECTION_PARITY: atomic projection state")
+    _MESSAGES = {
+        "state": "atomic projection state",
+        "preflight": "source or staged projection failed verification",
+        "committed": "committed projection failed verification",
+    }
+
+    def __init__(self, phase: str = "state") -> None:
+        super().__init__("E_TRANSPORT_PROJECTION_PARITY: " + self._MESSAGES[phase])
+        self._projection_phase = phase
 
 
 @dataclass(frozen=True)
@@ -7584,14 +7628,19 @@ class _CreateOnlyMutablePath:
         return target
 
     @_InstallTransaction.direct_writer
-    def materialize_exact_projection(self, relative: Path, source: Path, expected_digest: str) -> Path:
+    def materialize_exact_projection(
+        self, relative: Path, source: Path, expected_digest: str, *,
+        readonly_owner: "_CreateOnlyMutablePath | None" = None,
+    ) -> Path:
         """Replace a bound old directory link with an identical ordinary tree.
 
         The original link is retained/moved, never recreated. The existing
         transaction owns both publication and rollback; the referent is read-only.
+        A distinct source owner may bind that dependency in this same transaction.
         """
         target = self.destination(relative, allow_leaf_reparse=True)
-        dependency = self.transaction.bind_readonly_path(self, source)
+        dependency = self.transaction.bind_readonly_path(
+            self if readonly_owner is None else readonly_owner, source)
         original_image = _admitted_mutation_image(self.transaction, target)
         if (len(original_image) != 1 or target not in original_image
             or original_image[target].kind not in {"link", "reparse"}
@@ -8095,10 +8144,7 @@ def _stage_claude_transport_projection(
         )
         manifest_payload = manifest_path.read_bytes()
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("preflight") from exc
 
     manifest_target = projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST
     witness_paths = tuple(projection_root / name for name in TRANSPORT_PROJECTION_FILES) + (
@@ -8258,17 +8304,17 @@ def _validate_committed_transport_projection(
 
     for name, payload in stage.files:
         if _projection_file_state(canonical_transport_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: canonical commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
         if _projection_file_state(projection_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
     manifest_path = Path(root) / "shared" / TRANSPORT_PROJECTION_MANIFEST
     if _projection_file_state(manifest_path, stage.manifest_payload) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     if _projection_file_state(
         projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST,
         stage.manifest_payload,
     ) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     try:
         _projection_validator(Path(root)).validate_projection_manifest(
             manifest_path,
@@ -8276,10 +8322,7 @@ def _validate_committed_transport_projection(
             (("canonical", canonical_transport_root), ("claude-host", projection_root)),
         )
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("committed") from exc
 
 
 def _stage_tree_manifest(
@@ -8964,7 +9007,8 @@ def _copy_tree(
         if source_dependency is None:
             witness = transaction._observe(source)
         else:
-            if source_dependency.owner is not owner or source_dependency.path != source:
+            if (source_dependency.path != source
+                or not any(item is source_dependency for item in effect.readonly_dependencies)):
                 raise ValueError("E_READ_ONLY_DEPENDENCY_UNBOUND: copy source")
             transaction.assert_readonly_path(source_dependency, check_content=True)
             witness = dict(source_dependency.image)
@@ -12270,14 +12314,24 @@ def _parse_hook_health_failure_envelope(payload: bytes) -> _InstallFailure:
     return _InstallFailure(stable_id, context, cause)
 
 
-def _write_parent_stdout(payload: bytes) -> None:
+def _write_parent_stdout(
+    payload: bytes, text_decoder: codecs.IncrementalDecoder | None = None, *, final: bool = False
+) -> None:
     binary = getattr(sys.stdout, "buffer", None)
-    if binary is None:
-        sys.stdout.write(payload.decode("utf-8", errors="strict"))
-        sys.stdout.flush()
-        return
-    binary.write(payload)
-    binary.flush()
+    stream = sys.stdout if binary is None else binary
+    if binary is not None:
+        pending = payload
+    elif text_decoder is not None:
+        pending = text_decoder.decode(payload, final=final)
+    else:
+        pending = payload.decode("utf-8", errors="strict")
+    offset = 0
+    while offset < len(pending):
+        written = stream.write(pending[offset:])
+        if type(written) is not int or not 0 < written <= len(pending) - offset:
+            raise OSError("incomplete hook-health stdout replay")
+        offset += written
+    stream.flush()
 
 
 def _run_posix_hook_health_child(
@@ -12314,6 +12368,7 @@ def _run_posix_hook_health_child(
     process_group_owner: PosixProcessGroupOwnerV1 | None = None
     stderr_probe = bytearray()
     execution_deadline = deadline - _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS
+    primary_failure: BaseException | None = None
     try:
         process_group_owner = PosixProcessGroupOwnerV1.acquire()
         process = subprocess.Popen(
@@ -12397,26 +12452,50 @@ def _run_posix_hook_health_child(
             bytes(stderr_probe),
             os.fstat(spool.fileno()).st_size,
         )
+    except BaseException as exc:
+        primary_failure = exc
+        raise
     finally:
-        if process_group_owner is not None:
-            try:
-                if process is None:
-                    process_group_owner.close()
-                else:
-                    closure = process_group_owner.settle(
-                        _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS,
-                        direct_process=process,
-                    )
-                    if not closure.complete:
-                        raise _hook_health_failure(
-                            "POSIX hook-health process group did not settle"
+        cleanup_failure = None
+        group_unsettled = stderr_close_failed = False
+        try:
+            if process_group_owner is not None:
+                try:
+                    if process is None:
+                        process_group_owner.close()
+                    else:
+                        closure = process_group_owner.settle(
+                            _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS,
+                            direct_process=process,
                         )
-            except PosixProcessGroupError as exc:
-                raise _hook_health_failure(
-                    "POSIX hook-health process group did not settle"
-                ) from exc
-        if process is not None and process.stderr is not None:
-            process.stderr.close()
+                        if not closure.complete:
+                            raise _hook_health_failure(
+                                "POSIX hook-health process group did not settle"
+                            )
+                except PosixProcessGroupError as exc:
+                    raise _hook_health_failure(
+                        "POSIX hook-health process group did not settle"
+                    ) from exc
+        except _InstallFailure as exc:
+            group_unsettled = True
+            cleanup_failure = exc
+        finally:
+            if process is not None and process.stderr is not None:
+                try:
+                    process.stderr.close()
+                except OSError as exc:
+                    stderr_close_failed = True
+                    if cleanup_failure is None:
+                        cleanup_failure = _hook_health_failure("POSIX hook-health stderr close failed")
+                        cleanup_failure.__cause__ = exc
+        if cleanup_failure is not None:
+            target = cleanup_failure if primary_failure is None else primary_failure
+            attributes = _passive_owner_storage(BaseException, target)
+            if attributes is not None:
+                dict.__setitem__(attributes, "_posix_hook_health_cleanup",
+                                 _PosixHookHealthCleanup(group_unsettled, stderr_close_failed))
+            if primary_failure is None:
+                raise cleanup_failure
 
 
 def _run_hook_health_bounded(
@@ -12427,6 +12506,15 @@ def _run_hook_health_bounded(
     env = _installer_child_environment()
     spool = None
     spool_path: Path | None = None
+    capture = None
+
+    def dispose_spool() -> None:
+        try:
+            if spool is not None:
+                spool.close()
+        finally:
+            if spool_path is not None:
+                spool_path.unlink(missing_ok=True)
 
     try:
         spool = tempfile.NamedTemporaryFile(
@@ -12517,15 +12605,22 @@ def _run_hook_health_bounded(
         if successful:
             if stderr_probe:
                 raise _hook_health_failure("successful health child wrote stderr")
-            spool.flush()
+            if capture is None:
+                spool.flush()
             spool.seek(0)
+            text_decoder = (
+                codecs.getincrementaldecoder("utf-8")(errors="strict")
+                if getattr(sys.stdout, "buffer", None) is None else None
+            )
             while True:
                 chunk = spool.read(_HOOK_HEALTH_CHUNK_BYTES)
                 if not chunk:
                     break
                 if len(chunk) > _HOOK_HEALTH_CHUNK_BYTES:
                     raise OSError("spool replay exceeded chunk contract")
-                _write_parent_stdout(chunk)
+                _write_parent_stdout(chunk, text_decoder)
+            if text_decoder is not None:
+                _write_parent_stdout(b"", text_decoder, final=True)
             return subprocess.CompletedProcess(
                 list(completed_argv), 0, None, None
             )
@@ -12547,12 +12642,8 @@ def _run_hook_health_bounded(
     finally:
         if spool is not None:
             try:
-                spool.close()
-            except BaseException:
-                pass
-        if spool_path is not None:
-            try:
-                spool_path.unlink(missing_ok=True)
+                if capture is None or not capture.defer_hook_health_disposal(dispose_spool):
+                    dispose_spool()
             except BaseException:
                 pass
 
@@ -13509,6 +13600,12 @@ def _install_hooks(
             ["--script-path", str(installed_checker_root / directory / f"{marker}.py"), "--tool-matcher", matcher],
         ))
     health_module = _hook_health_module(root) if provider == "codex" else None
+    # A first install owns an absent registration until its first write.
+    # An existing target (ordinary or linked) already has enough evidence to
+    # refuse an invalid sidecar now; hooks-only has checked the whole pair.
+    if owned and health_module is not None and not hooks_only and namespace[2] is not None:
+        require_namespace()
+        health_module._inventory_authority(registration, inventory_path, for_write=True)
     managed_targets = {marker: {str(script)} for marker, script, _event, _matcher in selected_specs}
     legacy_witnesses = {}
     legacy_root = registration.parent if provider == "codex" else None
@@ -13568,6 +13665,13 @@ def _install_hooks(
         except (OSError, ValueError, SystemExit) as exc:
             raise RuntimeError(f"hook registration failed for {marker}") from exc
 
+    # Resolve this read-only prerequisite before retiring or replacing any hook.
+    codex_command = None
+    if health_module is not None and not preview:
+        try:
+            codex_command = health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
+        except (OSError, ValueError) as exc:
+            raise _InstallFailure("E_HOOK_HEALTH_FAILED", "health-client-resolution", exc) from exc
     selected_by_marker = {spec[0]: spec for spec in selected_specs}
     relocated = set()
     for marker, event, expected_entry in scoped_transitions:
@@ -13614,11 +13718,6 @@ def _install_hooks(
         )
         if proc.returncode:
             raise RuntimeError(f"obsolete hook removal failed for {marker}")
-    codex_command = (
-        health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
-        if health_module is not None and not preview
-        else None
-    )
     if inventory_path is None:
         inventory_path = (
             health_module._codex_inventory_sidecar(registration)
@@ -15179,9 +15278,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 except ValueError as exc:
                     raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "inventory", exc) from exc
             if shared_inventory is not None and not args.shared_hook_runtime:
-                raise ValueError(
-                    "E_SHARED_HOOK_RUNTIME: reuse the retained shared-hook installation"
-                )
+                raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "route-selection")
             if args.shared_hook_runtime:
                 installed_hook_root = _retained_codex_hook_root(root, registration)
                 if shared_inventory is not None:
