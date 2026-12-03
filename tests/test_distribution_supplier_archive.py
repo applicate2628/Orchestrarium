@@ -108,3 +108,30 @@ class SupplierArchiveTest(unittest.TestCase):
             with tarfile.open(fileobj=stream) as produced:
                 with self.assertRaisesRegex(ValueError, "collide on Windows"):
                     _check_portable_archive_paths(produced)
+
+    def test_macos_normalizes_aliases_but_admits_distinct_paths(self):
+        def check(paths):
+            with io.BytesIO() as stream:
+                with tarfile.open(fileobj=stream, mode="w:") as produced:
+                    for path in paths:
+                        produced.addfile(tarfile.TarInfo(path))
+                stream.seek(0)
+                with tarfile.open(fileobj=stream) as produced:
+                    return _check_portable_archive_paths(produced, windows=False, macos=True)
+
+        with self.assertRaisesRegex(ValueError, "collide on macOS"):
+            check(("Caf\u00e9/first.txt", "Cafe\u0301/second.txt"))
+        with self.assertRaisesRegex(ValueError, "collide on macOS"):
+            check(("Content/first.txt", "content/second.txt"))
+        self.assertEqual(check(("Caf\u00e9/first.txt", "Other/second.txt")),
+                         {"Caf\u00e9", "Caf\u00e9/first.txt", "Other", "Other/second.txt"})
+
+    def test_windows_console_aliases_are_refused(self):
+        for path in ("CONIN$", "data/ConOut$.txt"):
+            with self.subTest(path=path), io.BytesIO() as stream:
+                with tarfile.open(fileobj=stream, mode="w:") as produced:
+                    produced.addfile(tarfile.TarInfo(path))
+                stream.seek(0)
+                with tarfile.open(fileobj=stream) as produced:
+                    with self.assertRaisesRegex(ValueError, "nonportable Windows"):
+                        _check_portable_archive_paths(produced)

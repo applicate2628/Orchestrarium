@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import tarfile
+import unicodedata
 import subprocess
 
 TARGETS = {
@@ -410,26 +411,41 @@ def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
         os.link(archive, output)
 
 
-def _check_portable_archive_paths(archive: tarfile.TarFile) -> set[str]:
-    """Refuse ambiguous Windows views before writing any extracted member."""
-    seen = {}
-    reserved = {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in '123456789¹²³'),
+def _check_portable_archive_paths(
+    archive: tarfile.TarFile, *, windows: bool = True, macos: bool = False,
+) -> set[str]:
+    """Refuse archive spellings that alias on the producer or target."""
+    exact = set()
+    windows_seen = {}
+    macos_seen = {}
+    reserved = {'con', 'prn', 'aux', 'nul', 'conin$', 'conout$',
+                *(f'com{i}' for i in '123456789¹²³'),
                 *(f'lpt{i}' for i in '123456789¹²³')}
+
+    def macos_key(name: str) -> str:
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', name).casefold())
+
+    def bind(seen, key, spelling, platform) -> None:
+        if seen.setdefault(key, spelling) != spelling:
+            raise ValueError(f'Source archive paths collide on {platform}')
+
     for member in archive.getmembers():
         names = member.name.split('/')
-        key = []
         for index, name in enumerate(names):
-            stem = name.partition('.')[0].rstrip(' ').casefold()
-            if (not name or name in ('.', '..') or name.endswith((' ', '.'))
-                    or stem in reserved
-                    or any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name)):
-                raise ValueError('Source archive contains a nonportable Windows path')
-            key.append(name.casefold())
             spelling = tuple(names[:index + 1])
-            prior = seen.setdefault(tuple(key), spelling)
-            if prior != spelling:
-                raise ValueError('Source archive paths collide on Windows')
-    return {'/'.join(spelling) for spelling in seen.values()}
+            exact.add('/'.join(spelling))
+            if windows:
+                stem = name.partition('.')[0].rstrip(' ').casefold()
+                if (not name or name in ('.', '..') or name.endswith((' ', '.'))
+                        or stem in reserved
+                        or any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name)):
+                    raise ValueError('Source archive contains a nonportable Windows path')
+                bind(windows_seen, tuple(part.casefold() for part in spelling),
+                     spelling, 'Windows')
+            if macos:
+                bind(macos_seen, tuple(macos_key(part) for part in spelling),
+                     spelling, 'macOS')
+    return exact
 
 
 def _seal_cli(argv: list[str]) -> bool:
@@ -492,8 +508,10 @@ def main() -> None:
         archive_committed_source(args.source, args.source_commit, archive)
         with tarfile.open(archive, "r:") as admitted:
             expected_paths = None
-            if args.target.startswith("windows-") or os.name == "nt":
-                expected_paths = _check_portable_archive_paths(admitted)
+            windows = args.target.startswith("windows-") or os.name == "nt"
+            macos = args.target.startswith("macos-") or sys.platform == "darwin"
+            if windows or macos:
+                expected_paths = _check_portable_archive_paths(admitted, windows=windows, macos=macos)
             admitted.extractall(source, filter="data")
         if expected_paths is not None:
             observed_paths = {path.relative_to(source).as_posix() for path in source.rglob("*")}

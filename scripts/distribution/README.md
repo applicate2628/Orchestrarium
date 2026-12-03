@@ -116,7 +116,9 @@ Use a trusted, settled local object database, including any configured object
 alternates; this operation does not audit hostile or concurrently writable
 object storage. Export substitutions on included files are refused because
 their expansion can vary without changing the commit. Builds targeting or running
-on Windows reject ambiguous archive names before extraction. Record the exact
+on Windows or macOS reject pathname aliases before extraction; macOS comparison
+also accounts for canonical Unicode spellings. Linux-only builds do not apply
+these case-insensitive checks. Record the exact
 commit and detached payload seal digest
 together in the release record. Source admission does not admit a runtime or
 native client trust.
