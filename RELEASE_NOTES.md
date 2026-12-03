@@ -5,6 +5,52 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Route every agreed VAK file output to its own final-file checks, without requiring DOCX assembly
+  for PDF, workbook or HTML alone. Preserve offline sources in a full submission package when in
+  scope, and require the published page and exact clause or section for paginated official norms.
+  Report unresolved evidence and partial delivery without overstating acceptance.
+
+- Complete the VAK review's requested-package acceptance rules: reconcile every agreed requirement
+  with exact evidence and coverage, count publication eligibility by procedure, corpus and quota,
+  and inspect all requested language/bibliographic records. Present current reader-facing results
+  with portable offline sources and tested navigation when requested. Preserve open scientific
+  questions and independent work without treating a partial check as full acceptance; source updates
+  alone do not establish installation, emitted-file functional acceptance or scientific qualification.
+
+## 2026-12-02
+
+- Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
+  SJR, CiteScore and JCR records distinct by operator, metric, year, category and journal edition.
+  Preserve missing-evidence status and publisher-backed translation relations, and determine
+  publication eligibility separately from levels or quartiles. No new mandatory score, model run
+  or installation is introduced; skill identity, body, UI and historical witnesses are unchanged.
+
+- Refine VAK review handling of incomplete scientific and student packages: distinguish optional
+  documents, established mandatory-completeness gaps and unavailable claim evidence while continuing
+  independent checks. Require each finding's current claim anchor and every supporting source
+  location, and reconcile official identifiers/titles, applicable editions and governing article
+  dates instead of year-only classification. Align the dissertation-only UI wording and exact live
+  body-pin consumers while retaining historical migration witnesses; no installation or model run.
+
+- Refine VAK review evidence after document audits: retain conditional calculations for several
+  admissible comparison bases and distinguish physical records from labels and parser candidates.
+  Correct conclusion and autoreferat clause mappings by document form, keeping editorial advice
+  separate from normative requirements. Reuse one traceable finding register and propagate evidence
+  changes through affected reports; repeat scoped correction checks without a fixed round count.
+  Add requested-workbook links/visibility, combined-PDF navigation and independent native-equation
+  checks, without making those formats mandatory or starting model execution or installation.
+
+- Correct VAK review guidance to distinguish missing evidence from refutation, accept qualitative
+  novelty without invented numbers, and assess official product documentation and own prior papers
+  within their actual evidential scope. Support one or more scientific/student documents with
+  explicit roles, versions and applicable requirements, including a dissertation without an
+  autoreferat. Clarify numerical-result evidence, comparable quantities, rereview identity,
+  source extent, selected bibliography rules and exact final-artifact visual acceptance. Update
+  the existing UI prompt and canonical-body pins; Codex and Claude retain one live source, and
+  historical migration witnesses remain unchanged. No model execution or installation is required.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.
