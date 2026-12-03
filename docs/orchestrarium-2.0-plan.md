@@ -546,6 +546,21 @@ from valid answers. No cloud benchmark without its own approval. Retain discreti
 precise non-blocking guidance. Preserve checks required by real operation guarantees. Measure quality, false prompts, elapsed time
 and cost per accepted result, not first-response speed.
 
+**Current workflow matrix.** [PR #71](https://github.com/applicate2628/Orchestrarium/pull/71)
+owns the [case inventory](https://github.com/applicate2628/Orchestrarium/blob/23f331c18cda8728b4a1d114971fec5e6aa7c6a9/tests/fixtures/workflow-qualification-matrix-20261127.json):
+272 planned cells (96 offline and 176 local Qwen 14B non-thinking). The
+eight added pairs cover invariant acceptance, distinct guarantees, discoverable
+settings, busy-state layout, critical versus ordinary model ranking, actual
+skill-read evidence, review disagreement, and work-item closeout. Their
+only intervention is the exact policy paragraph from the relevant source;
+they are not proof of live hook, resolver, GUI, or publication behavior.
+Use the separate native and deterministic checks above for those mechanisms.
+Keep the confirmed invariant wording in [PR #80](https://github.com/applicate2628/Orchestrarium/pull/80);
+store paired outcomes and provenance in #71 rather than duplicating the
+matrix or results here. Finish the core fixes and open tickets before expanding
+the batch beyond this scoped Wave delta. Do not promote a fixture to a
+discriminating regression until its observed contrast is verified.
+
 **First verification pass.** Start D with `python -m pytest -q
 tests/test_review_loop_state_v2.py`. Start B/C with `tests/test_resolve_agents_mode.py`
 and `tests/test_resolver_install_contract.py` plus the decision fixtures; E with
