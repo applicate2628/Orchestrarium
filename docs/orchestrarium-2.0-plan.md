@@ -53,6 +53,14 @@ missing-status/scope checks without changed inputs; real closes remain separate.
 #70's tested tree `3d514a8b` was recovered intact as local commit `d60735d8`
 on the unchanged draft base; this is not a published update. Existing exact-tree
 tests are reusable; normal publication and actual Wave receiving remain.
+The independently shippable scanner composition is local at `6eba8062` (tree
+`c0239039`, retained matcher `2543fa2e`). On ASUS the native Windows slice
+passed 113 tests and 162 subchecks, with eight skips. Two cases failed before
+execution because the embedded Python did not have the repository root on its
+import path; both passed on the same tree with the corrected test invocation.
+Next: qualify the exact Windows x64 development bundle and isolated receiving.
+Neither a new publication nor adoption on Wave has been verified.
+
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
