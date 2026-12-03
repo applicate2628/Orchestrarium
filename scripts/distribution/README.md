@@ -111,7 +111,13 @@ Untracked and dirty files are not release inputs. A missing commit or invalid
 archive stops the operation before bundle creation. A standalone exact source
 archive can be created with `build.py archive-source REPOSITORY FULL_COMMIT_ID
 NEW_TAR_PATH` on ordinary local storage with hard-link support. The output
-path must not exist. Record the exact commit and detached payload seal digest
+path must not exist. Git resolves the supplied path to its containing repository.
+Use a trusted, settled local object database, including any configured object
+alternates; this operation does not audit hostile or concurrently writable
+object storage. Export substitutions on included files are refused because
+their expansion can vary without changing the commit. Builds targeting or running
+on Windows reject ambiguous archive names before extraction. Record the exact
+commit and detached payload seal digest
 together in the release record. Source admission does not admit a runtime or
 native client trust.
 

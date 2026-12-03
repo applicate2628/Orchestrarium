@@ -10,7 +10,7 @@ import unittest
 
 DIST = Path(__file__).resolve().parents[1] / "scripts" / "distribution"
 sys.path.insert(0, str(DIST))
-from build import archive_committed_source
+from build import archive_committed_source, _check_portable_archive_paths
 
 
 class SupplierArchiveTest(unittest.TestCase):
@@ -58,3 +58,53 @@ class SupplierArchiveTest(unittest.TestCase):
             with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                 archive_committed_source(repo, "0" * len(commit), root / "missing.tar")
             self.assertFalse((root / "missing.tar").exists())
+
+    def test_sha256_source_requires_full_storage_id(self):
+        with tempfile.TemporaryDirectory(dir=DIST.parents[1]) as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            git = lambda *args: subprocess.check_output(["git", "-C", str(repo), *args])
+            git("init", "-q", "--template=", "--object-format=sha256")
+            (repo / "source.txt").write_bytes(b"source\n")
+            git("add", "--", "source.txt")
+            git("-c", "user.name=Archive Test", "-c", "user.email=archive@example.invalid",
+                "commit", "--allow-empty", "-qm", "Create SHA-256 source")
+            oid = git("rev-parse", "HEAD").decode().strip()
+            self.assertEqual(len(oid), 64)
+            archive_committed_source(repo, oid, root / "full.tar")
+            with self.assertRaisesRegex(ValueError, "storage format"):
+                archive_committed_source(repo, oid[:40], root / "abbrev.tar")
+            self.assertFalse((root / "abbrev.tar").exists())
+
+    def test_only_exported_format_substitutions_are_refused(self):
+        with tempfile.TemporaryDirectory(dir=DIST.parents[1]) as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            git = lambda *args: subprocess.check_output(["git", "-C", str(repo), *args])
+            git("init", "-q", "--template=")
+            (repo / "subst.txt").write_bytes(b"$Format:%ar %h$\n")
+            def save(attributes):
+                (repo / ".gitattributes").write_bytes(attributes)
+                git("add", "--", ".gitattributes", "subst.txt")
+                git("-c", "user.name=Archive Test", "-c", "user.email=archive@example.invalid",
+                    "commit", "-qm", "Update archive attributes")
+                return git("rev-parse", "HEAD").decode().strip()
+            ignored = save(b"subst.txt export-subst export-ignore\n")
+            archive_committed_source(repo, ignored, root / "ignored.tar")
+            active = save(b"subst.txt export-subst\n")
+            with self.assertRaisesRegex(ValueError, "export-subst"):
+                archive_committed_source(repo, active, root / "active.tar")
+            self.assertFalse((root / "active.tar").exists())
+
+    def test_windows_case_collision_is_refused_before_extraction(self):
+        with io.BytesIO() as stream:
+            with tarfile.open(fileobj=stream, mode="w:") as produced:
+                for path in ("Content/first.txt", "content/second.txt"):
+                    member = tarfile.TarInfo(path)
+                    produced.addfile(member)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream) as produced:
+                with self.assertRaisesRegex(ValueError, "collide on Windows"):
+                    _check_portable_archive_paths(produced)

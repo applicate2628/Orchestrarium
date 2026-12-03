@@ -370,6 +370,8 @@ def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
         return os.fsdecode(subprocess.check_output(
             ['git', '-C', str(repo), 'rev-parse', *args], env=env)).rstrip('\r\n')
     object_format = info('--show-object-format')
+    if len(commit) != {'sha1': 40, 'sha256': 64}.get(object_format):
+        raise ValueError('Source commit ID width does not match Git storage format')
     objects = Path(info('--path-format=absolute', '--git-path', 'objects'))
     _ordinary_directory_path(objects)
     with tempfile.TemporaryDirectory(prefix='.orche-source-', dir=output.parent) as temp:
@@ -382,16 +384,52 @@ def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
         command = ['git', '--git-dir=' + str(git_dir), '-c', 'core.autocrlf=false',
                    '-c', 'core.eol=lf', '-c', 'tar.umask=0002']
         admit = subprocess.check_output(command + ['cat-file', '-t', commit], env=isolated)
-        if admit.strip() != b'commit':
+        resolved = subprocess.check_output(
+            command + ['rev-parse', '--verify', commit], env=isolated).strip()
+        if admit.strip() != b'commit' or resolved != commit.encode('ascii'):
             raise ValueError('Source object is not a commit')
         archive = staging / 'source.tar'
         with archive.open('xb') as stream:
             subprocess.run(command + ['archive', '--format=tar', commit], env=isolated,
                            stdout=stream, check=True)
+        # Only exported regular files participate; an export-ignored path
+        # cannot affect the admitted source bytes.
+        with tarfile.open(archive, 'r:') as exported:
+            paths = b''.join(os.fsencode(member.name) + b'\0' for member in exported
+                             if member.isfile())
+        attributes = subprocess.check_output(
+            command + ['check-attr', '--source=' + commit, '-z', '--stdin', 'export-subst'],
+            env=isolated, input=paths).split(b'\0')[:-1]
+        if len(attributes) % 3 or any(
+            value not in (b'unset', b'unspecified') for value in attributes[2::3]
+        ):
+            raise ValueError('Applicable export-subst cannot produce a reproducible source archive')
         # Link only the completed fresh file. The destination is never overwritten;
         # the temporary name is removed with the isolated repository.
         _ordinary_directory_path(output.parent)
         os.link(archive, output)
+
+
+def _check_portable_archive_paths(archive: tarfile.TarFile) -> set[str]:
+    """Refuse ambiguous Windows views before writing any extracted member."""
+    seen = {}
+    reserved = {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in '123456789¹²³'),
+                *(f'lpt{i}' for i in '123456789¹²³')}
+    for member in archive.getmembers():
+        names = member.name.split('/')
+        key = []
+        for index, name in enumerate(names):
+            stem = name.partition('.')[0].rstrip(' ').casefold()
+            if (not name or name in ('.', '..') or name.endswith((' ', '.'))
+                    or stem in reserved
+                    or any(ch in '<>:"\\|?*' or ord(ch) < 32 for ch in name)):
+                raise ValueError('Source archive contains a nonportable Windows path')
+            key.append(name.casefold())
+            spelling = tuple(names[:index + 1])
+            prior = seen.setdefault(tuple(key), spelling)
+            if prior != spelling:
+                raise ValueError('Source archive paths collide on Windows')
+    return {'/'.join(spelling) for spelling in seen.values()}
 
 
 def _seal_cli(argv: list[str]) -> bool:
@@ -453,7 +491,14 @@ def main() -> None:
         source = stage / "source"
         archive_committed_source(args.source, args.source_commit, archive)
         with tarfile.open(archive, "r:") as admitted:
+            expected_paths = None
+            if args.target.startswith("windows-") or os.name == "nt":
+                expected_paths = _check_portable_archive_paths(admitted)
             admitted.extractall(source, filter="data")
+        if expected_paths is not None:
+            observed_paths = {path.relative_to(source).as_posix() for path in source.rglob("*")}
+            if observed_paths != expected_paths:
+                raise ValueError("Extracted source paths differ from the admitted archive")
         build(source, args.runtime, args.output, **options)
 
 
