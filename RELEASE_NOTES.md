@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- When a normal global update encounters an existing retained shared-hook profile, the installer now names that reason and gives the supported preview command. The preview does not activate hooks or change their trust.
+
 - Admit narrowly bound legacy skill links below an existing Windows provider junction when the canonical and consumer backing roots are ordinary verified directories. Preserve the outer links, neighboring clients, and unrelated entries. The ordinary Windows checks do not qualify Cloud-reparse backing directories, generate missing provider receipts, or perform a live pack update.
 
 - Clarify the existing general-case rule: identify the invariant before picking a design or fix, find its owner, and verify both the reported and sibling scenarios. The same guarantee uses one mechanism even when inputs or settings differ. Use the existing acceptance record to distinguish a passing example from proof that the wider behavior is covered. Verify the guarantee at the affected consumer boundary during interruption and replacement when applicable; successful recovery does not prove continuity. Apply the same evidence rule through existing diagnosis, planning, test and QA handoffs, including admitted quick fixes, with no additional artifact or stage.
