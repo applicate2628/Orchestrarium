@@ -85,6 +85,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   the existing UI prompt and canonical-body pins; Codex and Claude retain one live source, and
   historical migration witnesses remain unchanged. No model execution or installation is required.
 
+- Route high-impact Codex diagnosis, plan, standalone audit and delivery checkpoints to independent Astra High review and assign an Astra author for new scientific or algorithmic formulation, with Extra High available directly for evidenced high complexity or consequential dissent. The existing selector reports an unavailable or unauthorized review without silently downgrading; ordinary routes and the user's Lead model are unchanged.
+
 ## 2026-12-01
 
 - Installer hook-health output now completes partial stdout writes and reports stalled replay as a failure instead of silently dropping verified bytes.

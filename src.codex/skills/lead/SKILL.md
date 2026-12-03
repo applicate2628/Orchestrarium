@@ -176,6 +176,8 @@ Lessons learned during delivery (a recurring miss, a wrong assumption, a process
 
 The numbered stages below are a menu selected by the active template, not a mandatory sequence. Each route enters only at its selected stages.
 
+For a complex cross-cutting diagnosis, a new scientific formulation, a critical plan, standalone audit, or delivery decision, follow [critical review routing](operating-model.md#critical-review-checkpoints) for broad or consequential work before choosing a reviewer. Keep the review and its evidence in the existing workflow.
+
 0. `Roadmap / Intake`
    - Roles: `$product-manager`, `$product-analyst` as needed
    - Output: one roadmap decision package and, when needed, one factual product brief.

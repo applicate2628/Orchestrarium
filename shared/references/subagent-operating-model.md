@@ -132,6 +132,8 @@ lead -> product-manager -> lead
 
 ### 3.3 Independent reviewers that can block merge or release
 
+For broad or consequential changes, evaluate independent review before selecting a fix for a complex cross-cutting defect, at plan handoff, during standalone audit, and at delivery readiness using evidence of shared ownership, contract impact or costly failure. Reuse an accepted review for the same checkpoint and unchanged material inputs; use the existing review loop for material disagreements. The provider projection owns any specific model selection, without changing launch or release authority.
+
 - `performance-reviewer`
 - `security-reviewer`
 - `architecture-reviewer`

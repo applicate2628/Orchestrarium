@@ -2635,6 +2635,50 @@ def _read_skill_catalog_stdin() -> Any:
         return None
 
 
+def _critical_checkpoint_selection(facts: Any) -> dict[str, Any]:
+    """Select an author or an independent check, without authorizing a launch."""
+    stages = {"diagnosis": "review", "plan": "critical-design", "delivery": "review",
+              "formulation": "critical-design", "audit": "review"}
+    authors = {"mathematical-physical-model": "computational-scientist",
+               "algorithm": "algorithm-scientist"}
+    known_risks = {"cross-owner", "shared-contract", "costly-failure"}
+    known_complexity = {"coupled-contracts", "method-uncertainty", "hard-to-reverse"}
+    required = {"checkpoint", "artifactSha256", "risks", "materialDissent"}
+    optional = {"complexityFactors", "formulationKind"}
+    if not isinstance(facts, dict) or not required <= facts.keys() <= required | optional:
+        raise ValueError("invalid critical checkpoint evidence fields")
+    checkpoint, digest = facts["checkpoint"], facts["artifactSha256"]
+    risks, dissent = facts["risks"], facts["materialDissent"]
+    complexity, kind = facts.get("complexityFactors", []), facts.get("formulationKind")
+    formulation = checkpoint == "formulation"
+    if checkpoint == "audit":
+        known_risks.add("broad-surface")
+    if not (
+        isinstance(checkpoint, str) and checkpoint in stages
+        and isinstance(digest, str) and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+        and isinstance(risks, list) and all(isinstance(r, str) and r in known_risks for r in risks)
+        and len(set(risks)) == len(risks)
+        and isinstance(complexity, list)
+        and all(isinstance(factor, str) and factor in known_complexity for factor in complexity)
+        and len(set(complexity)) == len(complexity)
+        and type(dissent) is bool and (not dissent or (not formulation and risks))
+        and (not complexity or formulation or risks)
+        and (isinstance(kind, str) and kind in authors if formulation else "formulationKind" not in facts)
+    ):
+        raise ValueError("invalid critical checkpoint evidence")
+    profile = ("astra-xhigh" if dissent or complexity else "astra-high") if (risks or formulation) else None
+    return {
+        "checkpoint": checkpoint, "artifactSha256": digest, "risks": sorted(risks),
+        "key": f"{checkpoint}:{digest}", "materialDissent": dissent,
+        "complexityFactors": sorted(complexity),
+        "requestedProfile": profile, "taskClass": stages[checkpoint],
+        "role": authors[kind] if formulation else "architecture-reviewer",
+        "assignment": "producer" if formulation else "independent-review",
+        **({"formulationKind": kind} if formulation else {}),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", required=True)
@@ -2644,6 +2688,8 @@ def main() -> int:
     parser.add_argument("--resolve-role-dispatch", action="store_true")
     parser.add_argument("--resolve-external-dispatch", action="store_true")
     parser.add_argument("--ordinary-native-action", choices=("describe", "resolve"))
+    parser.add_argument("--critical-checkpoint-json", type=json.loads, default=argparse.SUPPRESS,
+                        help="Select the assignment from typed critical checkpoint evidence")
     parser.add_argument("--task-class")
     parser.add_argument("--task-action", help="Selected contextual action for ordinary native resolve")
     parser.add_argument("--skill-query", help="Search active host skill metadata supplied as JSON on stdin")
@@ -2707,6 +2753,24 @@ def main() -> int:
     )
     if dispatch_modes > 1:
         parser.error("choose exactly one dispatch resolver")
+    critical_checkpoint = None
+    if hasattr(args, "critical_checkpoint_json"):
+        if (args.provider != "codex" or not args.ordinary_native_action
+            or not args.json or args.feature_state is not None
+            or args.host_controls is None
+            or any(value is not None for value in (
+                args.task_class, args.role, args.requested_model, args.requested_effort,
+                args.preference_deviation_reason,
+            ))):
+            parser.error("critical checkpoint requires the ordinary Codex selector and no manual route override")
+        try:
+            critical_checkpoint = _critical_checkpoint_selection(args.critical_checkpoint_json)
+        except ValueError as error:
+            parser.error(str(error))
+        if critical_checkpoint["requestedProfile"] is None:
+            print(json.dumps({"status": "no-critical-checkpoint", "criticalCheckpoint": critical_checkpoint}))
+            return 0
+        args.task_class, args.role = critical_checkpoint["taskClass"], critical_checkpoint["role"]
     if args.ordinary_native_action:
         if (
             args.provider != "codex"
@@ -2761,7 +2825,18 @@ def main() -> int:
                     launch_package=package,
                 )
         decision = description
-        if args.ordinary_native_action == "resolve":
+        if critical_checkpoint and description.get("status") == "available":
+            profile = next((option for option in description["options"]
+                            if option["profile"] == critical_checkpoint["requestedProfile"]), None)
+            if profile is None:
+                description = decision = _ordinary_native_denied(
+                    args.task_class, args.role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+                    diagnostic={"stage": "critical-checkpoint", "reason": "required-profile-unavailable"},
+                )
+            else:
+                args.requested_model, args.requested_effort = profile["model"], profile["effort"]
+                args.preference_deviation_reason = "Critical checkpoint policy."
+        if args.ordinary_native_action == "resolve" and (not critical_checkpoint or description.get("status") == "available"):
             if args.caller_rationale is None or args.approved_scope_json is None:
                 parser.error(
                     "ordinary native resolve requires caller rationale and approved scope JSON"
@@ -2789,6 +2864,8 @@ def main() -> int:
             "available", "analyst", "exploration"
         ):
             decision["taskActions"] = [dict(_DIAGNOSE_DEFECT)]
+        if critical_checkpoint:
+            decision = {**decision, "criticalCheckpoint": critical_checkpoint}
         json.dump(decision, sys.stdout, sort_keys=True, separators=(",", ":"))
         sys.stdout.write("\n")
         return 0
