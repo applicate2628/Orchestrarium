@@ -7,6 +7,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Distinguish a Git timeout from an absent work-item location in the periodic
+  checker. Report incomplete coverage without blocking, retain positive findings
+  from the available evidence, and do not infer an archived epic has missing
+  child observations from the timed-out scope.
+
 - Report unresolved effective launches during the strict work-item archive scan, consistent with Goal receiving. Previously unadmitted historical rows, settled launches, triage scope and archived bytes remain unchanged.
 
 - Index the exact original ledger rows used in custody recovery, so repeated
