@@ -131,11 +131,63 @@ def test_retained_package_does_not_downgrade_a_declared_matcher(tmp_path):
     data["publicationMatcher"] = {"path": "native/orche-publication-match.exe",
                                   "sha256": hashlib.sha256(b"fixture").hexdigest()}
     manifest.write_text(json.dumps(data), encoding="ascii")
-    assert bind(python) == worker
+    assert bind(python) == (str(worker),)
 
     worker.write_bytes(b"mismatch")
     with pytest.raises(ValueError, match="digest mismatch"):
         bind(python)
     worker.unlink()
     with pytest.raises(OSError):
+        bind(python)
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows x64 retained component")
+def test_combined_package_resolves_only_fixed_matcher_operation(tmp_path):
+    import hashlib
+
+    python = tmp_path / "python/python.exe"
+    worker = tmp_path / "native/orche-native.exe"
+    notices = worker.with_name("THIRD-PARTY-NOTICES.txt")
+    for member in (python, worker):
+        member.parent.mkdir()
+        member.write_bytes(b"fixture")
+    digest = hashlib.sha256(worker.read_bytes()).hexdigest()
+    notice = f"Combined operations fixture\nArtifact SHA-256: {digest}\n".encode()
+    notices.write_bytes(notice)
+    record = {"path": "native/orche-native.exe", "sha256": digest,
+              "noticesSha256": hashlib.sha256(notice).hexdigest()}
+    data = {"schemaVersion": 6, "target": "windows-x64", "product": "Orche",
+            "python": "python/python.exe", "entry": "app/install.py", "nativeOperations": record}
+    manifest = tmp_path / "bundle.json"
+    bind = WIRE["retained_matcher"]
+
+    def save():
+        manifest.write_text(json.dumps(data), encoding="ascii")
+
+    save()
+    assert bind(python) == (str(worker), "publication-match")
+    record["selector"] = "mcp-usage-reminder"
+    save()
+    with pytest.raises(ValueError, match="declaration"):
+        bind(python)
+    del record["selector"]
+    data["publicationMatcher"] = {"path": "native/orche-publication-match.exe", "sha256": digest}
+    save()
+    with pytest.raises(ValueError, match="declaration"):
+        bind(python)
+    del data["publicationMatcher"]
+    save()
+    notices.write_bytes(notice + b"drift")
+    with pytest.raises(ValueError, match="notices"):
+        bind(python)
+    wrong = notice.replace(digest.encode(), b"0" * 64)
+    notices.write_bytes(wrong)
+    record["noticesSha256"] = hashlib.sha256(wrong).hexdigest()
+    save()
+    with pytest.raises(ValueError, match="notices"):
+        bind(python)
+    notices.write_bytes(notice)
+    record["noticesSha256"] = hashlib.sha256(notice).hexdigest()
+    save()
+    worker.write_bytes(b"wrong image")
+    with pytest.raises(ValueError, match="digest mismatch"):
         bind(python)

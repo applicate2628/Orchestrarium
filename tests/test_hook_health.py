@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from _filesystem_fixture_support import _make_directory_junction, _make_file_symlink
+from _module_loading_support import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER_PATH = ROOT / "scripts" / "check-hook-health.py"
@@ -31,6 +32,8 @@ def _load_checker():
 
 
 CHECKER = _load_checker()
+NativeInvocation = load_module(ROOT / "scripts/installation/native_reminder.py",
+                               "hook_health_native_reminder_test").NativeInvocation
 
 
 @pytest.mark.parametrize(
@@ -1828,3 +1831,251 @@ def test_implicit_linked_managed_root_uses_retained_owner(tmp_path: Path, monkey
     monkeypatch.setitem(sys.modules, "production_installer", SimpleNamespace(_retained_codex_hook_root=refuse))
     with pytest.raises(ValueError, match="retained bundle invalid"):
         CHECKER._implicit_installed_root(target, "codex", source, linked)
+
+
+def test_typed_native_identity_preserves_legacy_stock_windows_fingerprints():
+    def identity(argv, **kw):
+        return CHECKER.canonical_identity(
+            "SessionStart", argv, "windows", matcher=None,
+            source_path=CHECKER_PATH, **kw,
+        )
+    stock = [r"C:\Bundle\Python\python.exe", "-I", "-B", r"C:\Bundle\Hook.py"]
+    recased = ["c:/bundle/PYTHON/python.exe", "-I", "-B", "c:/bundle/HOOK.py"]
+    assert identity(stock) == identity(recased)
+    assert identity(stock, path_operands=(0, 3)) == identity(recased, path_operands=(0, 3))
+    native = [r"C:\Bundle\Orche.exe", "mcp-usage-reminder"]
+    assert identity(native, path_operands=(0,)) == identity(
+        ["c:/bundle/ORCHE.exe", native[1]], path_operands=(0,),
+    )
+    for distinct in ([native[0], native[1].upper()], [*native, "--extra"]):
+        assert identity(native, path_operands=(0,)) != identity(distinct, path_operands=(0,))
+
+
+def test_observed_native_identity_uses_explicit_command_path_operands():
+    def observed(command, **kw):
+        return CHECKER._host_identity({
+            "eventName": "SessionStart", "matcher": None,
+            "handlerType": "command", "command": command,
+            "sourcePath": str(CHECKER_PATH),
+        }, "windows", **kw)
+
+    def expected(argv):
+        return CHECKER.canonical_identity(
+            "SessionStart", argv, "windows", matcher=None,
+            source_path=CHECKER_PATH, path_operands=(0,),
+        )
+
+    bound = expected([r"C:\Bundle With Space\Orche.exe", "mcp-usage-reminder"])
+    take = {"path_operands": (0,)}
+    assert observed('"c:/bundle with space/ORCHE.exe" mcp-usage-reminder', **take) == bound
+    assert observed('"c:/bundle with space/ORCHE.exe" MCP-USAGE-REMINDER', **take) != bound
+    assert observed('"c:/foreign/ORCHE.exe" mcp-usage-reminder', **take) != bound
+    assert observed('"c:/bundle with space/ORCHE.exe" mcp-usage-reminder ""', **take) != bound
+    assert observed(r'C:\Root\Python.exe -I -B C:\Root\Hook.py') == observed(
+        'c:/ROOT/python.exe -I -B c:/root/HOOK.py'
+    )
+
+
+def test_retained_native_descriptor_renders_exact_staged_inventory(tmp_path: Path):
+    import hashlib
+    from types import SimpleNamespace
+
+    executable = tmp_path / 'Orche Native.exe'
+    executable.write_bytes(b'isolated native identity fixture')
+    target = tmp_path / 'hooks.json'
+    expected = NativeInvocation.bind(
+        executable=executable, marker='mcp-usage-reminder',
+        selector='mcp-usage-reminder', event='SessionStart', matcher=None,
+        expected_digest=hashlib.sha256(executable.read_bytes()).hexdigest(),
+    )
+    authority = SimpleNamespace(target=target, resolved_target=target, link_chain=())
+    specs = [(expected.marker, executable, expected.event, expected.matcher)]
+
+    def render(*commands):
+        config = {"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": cmd} for cmd in commands
+        ]}]}}
+        return CHECKER._render_codex_inventory(
+            config, authority=authority, specs=specs, host_os="windows",
+            portable=False, native_invocation=expected,
+        )
+
+    good = subprocess.list2cmdline([str(executable), expected.selector])
+    content = json.loads(render(good))
+    assert [row["stem"] for row in content["hooks"]] == [expected.marker]
+    fingerprint = json.loads(content["hooks"][0]["identity"])
+    assert fingerprint["command"].split("\0")[1:] == [expected.selector]
+    wrong = [
+        subprocess.list2cmdline([str(executable), expected.selector.upper()]),
+        subprocess.list2cmdline([str(tmp_path/'foreign'/executable.name), expected.selector]),
+    ]
+    for commands in [(wrong[0],), (wrong[1],), (good, good)]:
+        try:
+            render(*commands)
+        except ValueError as exc:
+            assert "one registration per marker" in str(exc)
+        else:
+            raise AssertionError("invalid registration matched the retained descriptor")
+    executable.write_bytes(b'changed after binding')
+    try:
+        render(good)
+    except ValueError as exc:
+        assert "changed after binding" in str(exc)
+    else:
+        raise AssertionError("stale executable was accepted")
+
+
+def test_retained_native_inventory_plan_and_reader_use_same_binding(tmp_path: Path):
+    import hashlib
+
+    executable = tmp_path / 'Orche Native.exe'
+    executable.write_bytes(b'separate isolated native witness')
+    target = tmp_path / 'hooks.json'
+    inventory = tmp_path / CHECKER.INVENTORY_NAME
+    expected = NativeInvocation.bind(
+        executable=executable, marker='mcp-usage-reminder',
+        selector='mcp-usage-reminder', event='SessionStart', matcher=None,
+        expected_digest=hashlib.sha256(executable.read_bytes()).hexdigest(),
+    )
+    valid = subprocess.list2cmdline([str(executable), expected.selector])
+    target.write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": valid}]}
+    ]}}), encoding="utf-8")
+    args = dict(target=target, inventory_path=inventory, host_os="windows")
+    original = target.read_bytes()
+    preview = CHECKER.plan_codex_inventory(
+        **args, specs=[(expected.marker, executable, expected.event, expected.matcher)],
+        native_invocation=expected,
+    )
+    assert target.read_bytes() == original and not inventory.exists()
+    inventory.write_bytes(preview.content)
+    stems, identities = CHECKER._load_codex_inventory(**args, native_invocation=expected)
+    assert stems == {expected.marker} and len(identities) == 1
+    payload = json.loads(preview.content)
+    row = payload["hooks"][0]
+    identity = json.loads(row["identity"])
+    identity["command"] = identity["command"].replace(expected.selector, expected.selector.upper())
+    row["identity"] = json.dumps(identity, separators=(",", ":"), sort_keys=True)
+    inventory.write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        CHECKER._load_codex_inventory(**args, native_invocation=expected)
+    except CHECKER._HookHealthFailure as exc:
+        assert "native invocation mismatch" in str(exc)
+    else:
+        raise AssertionError("readback adopted another selector")
+    inventory.write_bytes(preview.content)
+    try:
+        CHECKER._load_codex_inventory(**args)
+    except CHECKER._HookHealthFailure as exc:
+        assert "inventory target is malformed" in str(exc)
+    else:
+        raise AssertionError("unbound reader accepted a native registration")
+    assert target.read_bytes() == original
+
+
+def test_bound_native_configuration_and_provider_trust_preserve_identity(tmp_path: Path):
+    import hashlib
+
+    executable = tmp_path / 'Orche Native.exe'
+    executable.write_bytes(b'identity only; never executed')
+    target = tmp_path / 'hooks.json'
+    inventory = tmp_path / CHECKER.INVENTORY_NAME
+    descriptor = NativeInvocation.bind(
+        executable=executable, marker='mcp-usage-reminder',
+        selector='mcp-usage-reminder', event='SessionStart', matcher=None,
+        expected_digest=hashlib.sha256(executable.read_bytes()).hexdigest(),
+    )
+    def configure(selector):
+        cmd = subprocess.list2cmdline([str(executable), selector])
+        target.write_text(json.dumps({"hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": cmd}]}
+        ]}}), encoding="utf-8")
+
+    configure(descriptor.selector)
+    preview = CHECKER.plan_codex_inventory(
+        target=target, inventory_path=inventory, host_os="windows",
+        specs=[(descriptor.marker, executable, descriptor.event, descriptor.matcher)],
+        native_invocation=descriptor,
+    )
+    inventory.write_bytes(preview.content)
+    owner_root = CHECKER_PATH.parents[1]
+    options = dict(target=target, platform="codex", host_os="windows",
+                   repo_root=owner_root, installed_root=owner_root / "src.codex/skills/lead",
+                   verify_fires=False, inventory_path=inventory, native_invocation=descriptor)
+    assert any("PASS codex SessionStart mcp-usage-reminder" in row
+               for row in CHECKER.verify_config(**options))
+    from unittest.mock import patch
+
+    observed = {
+        "eventName": "sessionStart", "handlerType": "command",
+        "command": subprocess.list2cmdline([str(executable), descriptor.selector]),
+        "sourcePath": str(target), "enabled": True,
+        "trustStatus": "untrusted", "currentHash": "fixture-hash",
+    }
+    touched = set(CHECKER.owned_definition_snapshots(
+        target=target, platform="codex", host_os="windows", repo_root=owner_root,
+        stems={descriptor.marker}, native_invocation=descriptor,
+    ))
+    def reconcile(record, mode="report"):
+        with patch.object(CHECKER, "_codex_hooks_list", return_value=[record]):
+            return CHECKER.verify_config(**options, codex_trust_mode=mode,
+                touched_identities=touched, codex_command=["never-executed-fixture"])
+    assert any("PENDING" in row for row in reconcile(observed))
+    assert any("TRUSTED" in row for row in reconcile({**observed, "trustStatus": "trusted"}, "require"))
+    cases = (
+        ({**observed, "command": subprocess.list2cmdline([str(executable), descriptor.selector.upper()])},
+         "CODEX_HOOK_LIST_MISSING", "report"),
+        ({**observed, "eventName": "preToolUse"}, "CODEX_HOOK_LIST_MISSING", "report"),
+        ({**observed, "sourcePath": str(target.with_name("elsewhere.json"))},
+         "CODEX_HOOK_LIST_SOURCE_MISMATCH", "report"),
+        (observed, "CODEX_HOOK_TRUST_", "require"),
+    )
+    for record, message, mode in cases:
+        try:
+            reconcile(record, mode)
+        except ValueError as exc:
+            assert message in str(exc), str(exc)
+        else:
+            raise AssertionError("wrong or untrusted native record passed")
+    configure(descriptor.selector.upper())
+    try:
+        CHECKER.verify_config(**options)
+    except CHECKER._HookHealthFailure as exc:
+        assert "drifted" in str(exc)
+    else:
+        raise AssertionError("changed configuration was accepted")
+
+
+
+def test_native_touched_snapshot_distinguishes_selector_and_slot(tmp_path: Path):
+    import hashlib
+
+    executable = tmp_path / "Orche Native.exe"
+    executable.write_bytes(b"identity only")
+    target = tmp_path / "hooks.json"
+    selector = "mcp-usage-reminder"
+    native = NativeInvocation.bind(
+        executable=executable, marker=selector, selector=selector,
+        event="SessionStart", matcher=None,
+        expected_digest=hashlib.sha256(executable.read_bytes()).hexdigest(),
+    )
+    def handler(*args):
+        return {"type": "command", "command": subprocess.list2cmdline([str(executable), *args])}
+
+    def snapshot(handlers):
+        target.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": handlers}]}}),
+                          encoding="utf-8")
+        return CHECKER.owned_definition_snapshots(
+            target=target, platform="codex", host_os="windows", repo_root=ROOT,
+            stems={selector}, native_invocation=native,
+        )
+
+    foreign = handler(selector.upper())
+    expected = handler(selector)
+    assert not snapshot([foreign, handler(selector, "extra")])
+    before = snapshot([expected, foreign])
+    assert len(before) == 1
+    identity = next(iter(before))
+    assert json.loads(identity)["command"].split(chr(0))[1:] == [selector]
+    assert CHECKER.touched_definition_identities(before, snapshot([expected, handler("other")])) == set()
+    assert CHECKER.touched_definition_identities(before, snapshot([foreign, expected])) == {identity}

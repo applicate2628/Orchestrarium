@@ -145,7 +145,7 @@ class MatcherExchange:
         return await self._reader.eof(deadline)
 
 def retained_matcher(interpreter):
-    """Resolve only the matcher declared beside the selected bundled Python."""
+    """Return the fixed argv for the matcher beside the selected bundled Python."""
     import hashlib
     import os
     from pathlib import Path
@@ -191,12 +191,23 @@ def retained_matcher(interpreter):
     schema = data.get("schemaVersion")
     if type(schema) is int and schema == 3 and "publicationMatcher" not in data:
         return None
-    record = data.get("publicationMatcher")
-    relative = "native/orche-publication-match.exe"
-    if (type(schema) is not int or schema != 4 or data.get("target") != "windows-x64"
-            or not isinstance(record, dict) or set(record) != {"path", "sha256"}
-            or record["path"] != relative or type(record["sha256"]) is not str
-            or re.fullmatch(r"[0-9a-f]{64}", record["sha256"]) is None):
+    if type(schema) is not int or schema not in (4, 6) or data.get("target") != "windows-x64":
+        raise ValueError("invalid retained matcher declaration")
+    if schema == 6:
+        relative = "native/orche-native.exe"
+        record = data.get("nativeOperations")
+        digest_fields = ("sha256", "noticesSha256")
+        selector = ("publication-match",)
+        if "publicationMatcher" in data or "publicationMatcherNoticesSha256" in data or "nativeReminder" in data:
+            raise ValueError("mixed retained matcher declaration")
+    else:
+        relative = "native/orche-publication-match.exe"
+        record = data.get("publicationMatcher")
+        digest_fields = ("sha256",)
+        selector = ()
+    if (not isinstance(record, dict) or set(record) != {"path", *digest_fields}
+            or record["path"] != relative or any(type(record[key]) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", record[key]) is None for key in digest_fields)):
         raise ValueError("invalid retained matcher declaration")
     worker = root / relative
     ordinary(worker.parent, False)
@@ -204,4 +215,16 @@ def retained_matcher(interpreter):
     with worker.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
             raise ValueError("retained matcher digest mismatch")
-    return worker
+    if schema == 6:
+        notices = worker.with_name("THIRD-PARTY-NOTICES.txt")
+        ordinary(notices, True)
+        with notices.open("rb") as stream:
+            title = stream.readline(4097)
+            declared = stream.readline(4097).rstrip(b"\r\n")
+            expected = b"Artifact SHA-256: " + record["sha256"].encode("ascii")
+            if not title.endswith(b"\n") or declared != expected:
+                raise ValueError("retained matcher notices name a different executable")
+            stream.seek(0)
+            if hashlib.file_digest(stream, "sha256").hexdigest() != record["noticesSha256"]:
+                raise ValueError("retained matcher notices digest mismatch")
+    return (os.fspath(worker), *selector)

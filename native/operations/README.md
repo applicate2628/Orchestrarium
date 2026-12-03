@@ -1,10 +1,24 @@
 # Native operations receiving components
 
 The Rust plan owns these source-only receiving components in the
-`orche-native-operations` Cargo package. There is no operation dispatcher,
-installation, or activation in this slice. The pre-SDK publication matcher
+`orche-native-operations` Cargo package. The optional reminder dispatcher
+below is not installed or activated by this source tree. The pre-SDK publication matcher
 keeps its separate runtime owner and wire protocol; its lexical engine is
 extracted into the library in `native/publication-match/src/lib.rs`.
+
+## MCP usage reminder
+
+Build the `orche-native` release binary with `--features reminder-cli --bin
+orche-native --locked`. Set `ORCHE_REMINDER_PAYLOAD` to the absolute path
+of a local build artifact containing the raw stdout of the canonical Python
+`scripts/universal-hooks/scripts/mcp-usage-reminder.py` from the same
+source and target output convention. Capture bytes without shell text
+re-encoding. In particular, Linux uses LF and Windows uses CRLF.
+The executable reads no stdin and performs no filesystem or provider action.
+
+Use the existing retained-package installer and registration owner. The
+feature does not select or trust the hook and does not change the Python
+production default. Linux standalone parity is not Linux installation proof.
 
 ## Publication tree walk
 

@@ -20,6 +20,8 @@ import sys
 PUBLICATION_MATCHER_TARGET = 'windows-x64'
 PUBLICATION_MATCHER_PATH = 'native/orche-publication-match.exe'
 PUBLICATION_MATCHER_NOTICES = 'native/THIRD-PARTY-NOTICES.txt'
+NATIVE_OPERATIONS_PATH = 'native/orche-native.exe'
+REMINDER_PATH = NATIVE_OPERATIONS_PATH
 _MANIFEST_V3_FIELDS = {'schemaVersion', 'product', 'release', 'target', 'python', 'entry',
                        'runtimeProfile', 'runtimeEvidence', 'runtimeEvidenceSha256'}
 
@@ -31,38 +33,39 @@ def _publication_matcher_record(target: str, digest: object) -> dict:
     return {'path': PUBLICATION_MATCHER_PATH, 'sha256': digest}
 
 
-def _ordinary_native_member(path: Path):
+def _ordinary_native_member(path: Path, *, label: str):
     # The release directory owner excludes competing writers. Observe ordinary
     # paths directly rather than following a static link/reparse substitution.
     for directory in path.parents:
         info = directory.lstat()
         if (not stat.S_ISDIR(info.st_mode)
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError('Publication matcher parent is not an ordinary directory')
+            raise ValueError(f'{label} parent is not an ordinary directory')
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise ValueError('Publication matcher is not a direct ordinary file')
+        raise ValueError(f'{label} is not a direct ordinary file')
     return info
 
 
 def verify_publication_matcher_notices(path: Path, digest: str) -> Path:
-    info = _ordinary_native_member(path)
+    info = _ordinary_native_member(path, label='Publication matcher notices')
     with path.open('rb') as stream:
         if not info.st_size or hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
             raise ValueError('Publication matcher notices differ from the qualified SHA-256')
     return path
 
 
-def verify_publication_matcher(path: Path, digest: str) -> Path:
-    info = _ordinary_native_member(path)
+def verify_windows_x64_native_executable(path: Path, digest: str, *, label: str) -> Path:
+    """Verify a qualified ordinary Windows executable without launching it."""
+    info = _ordinary_native_member(path, label=label)
     with path.open('rb') as stream:
         dos = stream.read(64)
         if len(dos) != 64 or dos[:2] != b'MZ':
-            raise ValueError('Publication matcher is not a Windows x64 executable image')
+            raise ValueError(f'{label} is not a Windows x64 executable image')
         pe = int.from_bytes(dos[60:64], 'little')
         if pe < len(dos) or pe + 26 > info.st_size:
-            raise ValueError('Publication matcher has an invalid executable header')
+            raise ValueError(f'{label} has an invalid executable header')
         stream.seek(pe)
         image = stream.read(26)
         characteristics = int.from_bytes(image[22:24], 'little')
@@ -71,11 +74,15 @@ def verify_publication_matcher(path: Path, digest: str) -> Path:
                 or int.from_bytes(image[20:22], 'little') < 2
                 or characteristics & 0x2002 != 0x0002
                 or int.from_bytes(image[24:26], 'little') != 0x20B):
-            raise ValueError('Publication matcher is not a Windows x64 executable image')
+            raise ValueError(f'{label} is not a Windows x64 executable image')
         stream.seek(0)
         if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-            raise ValueError('Publication matcher differs from the qualified SHA-256')
+            raise ValueError(f'{label} differs from the qualified SHA-256')
     return path
+
+def verify_publication_matcher(path: Path, digest: str) -> Path:
+    return verify_windows_x64_native_executable(path, digest, label='Publication matcher')
+
 
 
 def publication_matcher(root: Path, data: dict) -> Path | None:
@@ -124,8 +131,13 @@ def _manifest(root: Path) -> dict:
         return result
     data = json.loads(raw, object_pairs_hook=unique)
     version = data.get('schemaVersion') if type(data) is dict else None
-    if (type(version) is not int or version not in (3, 4)
-        or set(data) != (_MANIFEST_V3_FIELDS | {'publicationMatcher', 'publicationMatcherNoticesSha256'} if version == 4 else _MANIFEST_V3_FIELDS)
+    fields = (
+        {'publicationMatcher', 'publicationMatcherNoticesSha256'} if version == 4
+        else {'nativeReminder'} if version == 5
+        else {'nativeOperations'} if version == 6 else set()
+    )
+    if (type(version) is not int or version not in (3, 4, 5, 6)
+        or set(data) != _MANIFEST_V3_FIELDS | fields
         or data['runtimeProfile'] != 'cpython-stdlib-only'
         or data['product'] != 'Orche' or type(data['release']) is not str or not data['release'].strip()
         or data['runtimeEvidence'] != 'runtime-evidence.json'
@@ -140,16 +152,77 @@ def _manifest(root: Path) -> dict:
         notice_digest = data['publicationMatcherNoticesSha256']
         if type(notice_digest) is not str or re.fullmatch(r'[0-9a-f]{64}', notice_digest) is None:
             raise ValueError('Invalid publication matcher notices record')
+    if version == 5:
+        record = data['nativeReminder']
+        if type(record) is not dict or record != native_reminder_record(data['target'], record.get('sha256')):
+            raise ValueError('Invalid native reminder record')
+    if version == 6:
+        record = data['nativeOperations']
+        if (type(record) is not dict or record != native_operations_record(
+                data['target'], record.get('sha256'), record.get('noticesSha256'))):
+            raise ValueError('Invalid native operations record')
     evidence = _member(root, data['runtimeEvidence']).read_bytes()
     if hashlib.sha256(evidence).hexdigest() != data['runtimeEvidenceSha256']:
         raise ValueError('Runtime evidence bytes differ from the bundle manifest')
     return data
 
 
+def native_operations_record(target: str, digest: object, notice_digest: object) -> dict:
+    if (target != 'windows-x64' or any(type(value) is not str
+            or re.fullmatch(r'[0-9a-f]{64}', value) is None for value in (digest, notice_digest))):
+        raise ValueError('Native operations require Windows x64 and qualified executable and notice SHA-256 values')
+    return {'path': NATIVE_OPERATIONS_PATH, 'sha256': digest, 'noticesSha256': notice_digest}
+
+
+def verify_native_operations(executable: Path, notices: Path, record: dict) -> None:
+    verify_windows_x64_native_executable(executable, record['sha256'], label='Native operations')
+    info = _ordinary_native_member(notices, label='Native operations notices')
+    with notices.open('rb') as stream:
+        first = stream.readline(4097)
+        declared = stream.readline(4097).rstrip(b'\r\n')
+        expected = b'Artifact SHA-256: ' + record['sha256'].encode('ascii')
+        if not first.endswith(b'\n') or declared != expected:
+            raise ValueError('Native operations notices name a different executable')
+        stream.seek(0)
+        if not info.st_size or hashlib.file_digest(stream, 'sha256').hexdigest() != record['noticesSha256']:
+            raise ValueError('Native operations notices differ from the qualified SHA-256')
+
+
+def native_reminder_record(target: str, digest: object) -> dict:
+    if target != 'windows-x64' or type(digest) is not str or re.fullmatch(r'[0-9a-f]{64}', digest) is None:
+        raise ValueError('Native reminder requires a qualified Windows x64 image and SHA-256')
+    return {'path': REMINDER_PATH, 'sha256': digest}
+
+
+def resolve_retained_reminder(root: Path, *, release: str, digest: str) -> Path:
+    """Read-only: check the explicit release selection, never activate an operation."""
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError('Native reminder requires a direct retained directory')
+    for member in ('bundle.json', 'runtime-evidence.json'):
+        _ordinary_native_member(root / member, label='Retained bundle metadata')
+    data = _manifest(root)
+    if data['schemaVersion'] == 6:
+        record = data['nativeOperations']
+        if data['release'] != release or record['sha256'] != digest:
+            raise ValueError('Retained reminder does not match the explicit release and digest')
+        executable = root / NATIVE_OPERATIONS_PATH
+        verify_native_operations(executable, root / PUBLICATION_MATCHER_NOTICES, record)
+        return executable
+    if (data['release'] != release
+            or data.get('nativeReminder') != native_reminder_record(data['target'], digest)):
+        raise ValueError('Retained reminder does not match the explicit release and digest')
+    return verify_windows_x64_native_executable(root / REMINDER_PATH, digest, label='Native reminder')
+
+
 def resolve_launch(root: Path, executable: Path) -> tuple[Path, Path]:
     root = root.resolve(strict=True)
     data = _manifest(root)
     publication_matcher(root, data)
+    if 'nativeReminder' in data:
+        resolve_retained_reminder(root, release=data['release'], digest=data['nativeReminder']['sha256'])
+    if 'nativeOperations' in data:
+        verify_native_operations(root / NATIVE_OPERATIONS_PATH,
+                                 root / PUBLICATION_MATCHER_NOTICES, data['nativeOperations'])
     python = _member(root, data['python'])
     entry = _member(root, data['entry'])
     if not os.path.samefile(python, executable):
@@ -173,6 +246,15 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
                        'publication_matcher_notices': root / PUBLICATION_MATCHER_NOTICES,
                        'publication_matcher_notices_sha256': data['publicationMatcherNoticesSha256']}
                       if helper is not None else {})
+    if 'nativeReminder' in data:
+        digest = data['nativeReminder']['sha256']
+        reminder = resolve_retained_reminder(root, release=data['release'], digest=digest)
+        helper_options.update(native_reminder=reminder, native_reminder_sha256=digest)
+    if 'nativeOperations' in data:
+        record = data['nativeOperations']
+        executable, notices = root / NATIVE_OPERATIONS_PATH, root / PUBLICATION_MATCHER_NOTICES
+        verify_native_operations(executable, notices, record)
+        helper_options['native_operations'] = (executable, record['sha256'], notices, record['noticesSha256'])
     builder_path = _member(root, 'app/scripts/distribution/build.py')
     spec = importlib.util.spec_from_file_location('orche_bundle_build', builder_path)
     builder = importlib.util.module_from_spec(spec)
@@ -188,6 +270,15 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
            for field in ('publicationMatcher', 'publicationMatcherNoticesSha256')):
         raise ValueError('Retained publication matcher or notices differ from the original')
     publication_matcher(destination, retained)
+    if retained.get('nativeReminder') != data.get('nativeReminder'):
+        raise ValueError('Retained native reminder differs from the original')
+    if 'nativeReminder' in retained:
+        resolve_retained_reminder(destination, release=data['release'], digest=data['nativeReminder']['sha256'])
+    if retained.get('nativeOperations') != data.get('nativeOperations'):
+        raise ValueError('Retained native operations or notices differ from the original')
+    if 'nativeOperations' in retained:
+        verify_native_operations(destination / NATIVE_OPERATIONS_PATH,
+                                 destination / PUBLICATION_MATCHER_NOTICES, retained['nativeOperations'])
     return _member(destination, data['python']), _member(destination, 'launch.py')
 
 

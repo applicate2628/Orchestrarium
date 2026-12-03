@@ -198,12 +198,23 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
           runtime_evidence: Path | None = None, publication_matcher: Path | None = None,
           publication_matcher_sha256: str | None = None,
           publication_matcher_notices: Path | None = None,
-          publication_matcher_notices_sha256: str | None = None) -> Path:
+          publication_matcher_notices_sha256: str | None = None,
+          native_reminder: Path | None = None, native_reminder_sha256: str | None = None,
+          native_operations: tuple[Path, str, Path, str] | None = None) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
     matcher_record = None
     native_options = (publication_matcher, publication_matcher_sha256,
                       publication_matcher_notices, publication_matcher_notices_sha256)
+    operations_record = None
+    if native_operations is not None:
+        if any(value is not None for value in (*native_options, native_reminder, native_reminder_sha256)):
+            raise ValueError('Combined native operations cannot include standalone native members')
+        executable, digest, operation_notices, notice_digest = native_operations
+        executable, operation_notices = executable.absolute(), operation_notices.absolute()
+        launcher = _launcher_module()
+        operations_record = launcher.native_operations_record(target, digest, notice_digest)
+        launcher.verify_native_operations(executable, operation_notices, operations_record)
     if any(value is not None for value in native_options):
         if (any(value is None for value in native_options)
                 or type(publication_matcher_notices_sha256) is not str
@@ -215,6 +226,15 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
             publication_matcher.absolute(), publication_matcher_sha256)
         publication_matcher_notices = launcher.verify_publication_matcher_notices(
             publication_matcher_notices.absolute(), publication_matcher_notices_sha256)
+    reminder_record = None
+    if native_reminder is not None or native_reminder_sha256 is not None:
+        if matcher_record is not None or native_reminder is None or native_reminder_sha256 is None:
+            raise ValueError('Development reminder requires its own explicit, qualified payload')
+        launcher = _launcher_module()
+        reminder_record = launcher.native_reminder_record(target, native_reminder_sha256)
+        native_reminder = launcher.verify_windows_x64_native_executable(
+            native_reminder.absolute(), native_reminder_sha256, label='Native reminder'
+        )
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -267,6 +287,20 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         notice_output = output / launcher.PUBLICATION_MATCHER_NOTICES
         _copy_leaf(publication_matcher_notices, notice_output)
         launcher.verify_publication_matcher_notices(notice_output, publication_matcher_notices_sha256)
+    if reminder_record is not None:
+        selected = output / reminder_record['path']
+        selected.parent.mkdir()
+        _copy_leaf(native_reminder, selected)
+        launcher.verify_windows_x64_native_executable(
+            selected, reminder_record['sha256'], label='Native reminder'
+        )
+    if operations_record is not None:
+        selected = output / operations_record['path']
+        selected.parent.mkdir()
+        notice_output = output / launcher.PUBLICATION_MATCHER_NOTICES
+        _copy_leaf(executable, selected)
+        _copy_leaf(operation_notices, notice_output)
+        launcher.verify_native_operations(selected, notice_output, operations_record)
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -284,6 +318,12 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         manifest['schemaVersion'] = 4
         manifest['publicationMatcher'] = matcher_record
         manifest['publicationMatcherNoticesSha256'] = publication_matcher_notices_sha256
+    if reminder_record is not None:
+        manifest['schemaVersion'] = 5
+        manifest['nativeReminder'] = reminder_record
+    if operations_record is not None:
+        manifest['schemaVersion'] = 6
+        manifest['nativeOperations'] = operations_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output

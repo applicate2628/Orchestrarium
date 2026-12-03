@@ -245,6 +245,186 @@ class SdkDistributionTests(unittest.TestCase):
             self.assertEqual(self.launcher.main(["--permanent-runtime", "--dry-run"]), 0)
             self.assertEqual(child.call_args.args[1], ["python", "-I", "-B", "install.py", "--dry-run"])
 
+    def _windows_distribution_inputs(self, root):
+        import hashlib
+
+        source, runtime, output, notices, _ = self._bundle_inputs(root)
+        (runtime / "bin" / "python3").rename(runtime / "python.exe")
+        evidence = root / "evidence.json"
+        evidence.write_text(json.dumps({
+            "schemaVersion": 2, "target": "windows-x64",
+            "runtimeProfile": "cpython-stdlib-only",
+            "runtime": self.builder._payload_inventory(runtime),
+            "notices": self.builder._payload_inventory(
+                notices, self.builder._notice_selection(notices, "windows-x64")
+            ),
+        }), encoding="utf-8")
+        binary = root / "compiled.exe"
+        image = windows_x64_test_image()
+        binary.write_bytes(image)
+        digest = hashlib.sha256(image).hexdigest()
+        notice = root / "notice.txt"
+        notice.write_bytes(f"Combined operations fixture\nArtifact SHA-256: {digest}\n".encode())
+        return source, runtime, output, evidence, binary, digest, notice
+
+    def test_combined_package_retains_one_executable_with_bound_notices(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
+            notice_digest = hashlib.sha256(notice.read_bytes()).hexdigest()
+            self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                               runtime_evidence=evidence, native_operations=(binary, digest, notice, notice_digest))
+            with patch.object(self.launcher, "current_target", return_value="windows-x64"):
+                manifest = self.launcher._manifest(output)
+                self.assertEqual(manifest["schemaVersion"], 6)
+                self.assertEqual(manifest["nativeOperations"], {
+                    "path": self.launcher.REMINDER_PATH, "sha256": digest, "noticesSha256": notice_digest,
+                })
+                self.assertTrue({"publicationMatcher", "nativeReminder"}.isdisjoint(manifest))
+                self.launcher.resolve_launch(output, output / "python/python.exe")
+                retained = root / "retained"
+                self.launcher.retain_bundle(output, retained)
+                self.assertEqual(self.launcher._manifest(retained), manifest)
+                self.assertEqual({p.name for p in (retained / "native").iterdir()},
+                                 {"orche-native.exe", "THIRD-PARTY-NOTICES.txt"})
+                self.assertEqual((retained / "native/THIRD-PARTY-NOTICES.txt").read_bytes(), notice.read_bytes())
+                select = self.launcher.resolve_retained_reminder
+                self.assertEqual(select(retained, release="development", digest=digest),
+                                 retained / "native/orche-native.exe")
+                with self.assertRaisesRegex(ValueError, "explicit release and digest"):
+                    select(retained, release="development", digest="0" * 64)
+                (retained / "native/THIRD-PARTY-NOTICES.txt").write_bytes(b"changed notice")
+                with self.assertRaisesRegex(ValueError, "notices"):
+                    select(retained, release="development", digest=digest)
+                with self.assertRaisesRegex(ValueError, "notices"):
+                    self.launcher.resolve_launch(retained, retained / "python/python.exe")
+
+    def test_combined_package_refuses_wrong_notice_binding_and_mixed_modes_before_output(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
+            good = hashlib.sha256(notice.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "standalone"):
+                self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, good),
+                                   native_reminder=binary, native_reminder_sha256=digest)
+            self.assertFalse(output.exists())
+            notice.write_bytes(f"Other build\nArtifact SHA-256: {'0'*64}\n".encode())
+            different = hashlib.sha256(notice.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "different executable"):
+                self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, different))
+            self.assertFalse(output.exists())
+
+
+def windows_x64_test_image():
+    image = bytearray(90)
+    image[:2] = b"MZ"
+    image[60:64] = (64).to_bytes(4, "little")
+    image[64:68] = b"PE\x00\x00"
+    image[68:70] = (0x8664).to_bytes(2, "little")
+    image[84:86] = (2).to_bytes(2, "little")
+    image[86:88] = (2).to_bytes(2, "little")
+    image[88:90] = (0x20B).to_bytes(2, "little")
+    return image
+
+
+class NativeReminderPreviewTests(unittest.TestCase):
+    def test_aliased_native_member_reports_its_actual_role(self):
+        import os
+
+        launcher = load("launch")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            member = root / "artifact"
+            member.write_bytes(b"fixture")
+            os.link(member, root / "alias")
+            for role in ("Native reminder", "Publication matcher", "Future operation"):
+                with self.subTest(role=role):
+                    with self.assertRaisesRegex(ValueError, role + " is not a direct ordinary file"):
+                        launcher.verify_windows_x64_native_executable(member, "0" * 64, label=role)
+            with self.assertRaisesRegex(ValueError, "Publication matcher notices is not a direct ordinary file"):
+                launcher.verify_publication_matcher_notices(member, "0" * 64)
+
+    def test_retained_bundle_binds_release_digest_and_fixed_member(self):
+        import hashlib
+
+        launcher = load("launch")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            executable = root / launcher.REMINDER_PATH
+            executable.parent.mkdir()
+            image = windows_x64_test_image()
+            executable.write_bytes(image)
+            digest = hashlib.sha256(image).hexdigest()
+            evidence = b"fixture evidence"
+            (root / "runtime-evidence.json").write_bytes(evidence)
+            manifest = {
+                "schemaVersion": 5, "product": "Orche", "release": "fixture",
+                "target": "windows-x64", "python": "python/python.exe",
+                "entry": "app/install.py", "runtimeProfile": "cpython-stdlib-only",
+                "runtimeEvidence": "runtime-evidence.json",
+                "runtimeEvidenceSha256": hashlib.sha256(evidence).hexdigest(),
+                "nativeReminder": {"path": launcher.REMINDER_PATH, "sha256": digest},
+            }
+            path = root / "bundle.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            select = launcher.resolve_retained_reminder
+            with patch.object(launcher, "current_target", return_value="windows-x64"):
+                self.assertEqual(select(root, release="fixture", digest=digest), executable)
+                for release, actual in (("other", digest), ("fixture", "0" * 64)):
+                    with self.subTest(release=release, actual=actual):
+                        with self.assertRaisesRegex(ValueError, "explicit release and digest"):
+                            select(root, release=release, digest=actual)
+                executable.write_bytes(image + b"drift")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    select(root, release="fixture", digest=digest)
+                executable.write_bytes(image)
+                manifest["nativeReminder"]["path"] = "native/other.exe"
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Invalid native reminder record"):
+                    select(root, release="fixture", digest=digest)
+
+    def test_native_apply_refuses_before_loading_any_hook_owner(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            installer = __import__("production_installer")
+        with patch.object(installer, "_hook_health_module") as health:
+            with self.assertRaisesRegex(ValueError, "explicit predecessor"):
+                installer._apply_shared_hooks_only(
+                    ROOT, ROOT, dry_run=False, native_selection=("fixture", "a" * 64),
+                )
+        health.assert_not_called()
+
+
+    def test_native_apply_refuses_unsupported_host_with_explicit_predecessor(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            installer = __import__("production_installer")
+        with (
+            patch.object(installer, "os", SimpleNamespace(name="posix")),
+            patch.object(installer, "_hook_health_module") as health,
+        ):
+            with self.assertRaisesRegex(ValueError, "requires Windows"):
+                installer._apply_shared_hooks_only(
+                    ROOT, ROOT, dry_run=False, previous_release=ROOT,
+                    native_selection=("fixture", "a" * 64),
+                )
+        health.assert_not_called()
+
+    def test_native_predecessor_does_not_enable_implicit_replacement(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            installer = __import__("production_installer")
+        with patch.object(installer, "_hook_health_module") as health:
+            with self.assertRaisesRegex(ValueError, "requires a native successor"):
+                installer._apply_shared_hooks_only(
+                    ROOT, ROOT, dry_run=False, previous_release=ROOT,
+                    previous_native_selection=("fixture", "a" * 64),
+                )
+        health.assert_not_called()
+
 class RootInstallerDispatchTests(unittest.TestCase):
     def test_production_dispatch_inherits_caller_directory_and_preserves_arguments(self):
         tree = ast.parse((ROOT / "install.py").read_bytes())

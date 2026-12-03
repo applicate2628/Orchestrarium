@@ -201,17 +201,23 @@ class TestPriorDisclosure(native.TestNativePublicationEffects):
             encoding="utf-8",
         )
         wire = runpy.run_path(str(native.SOURCE.parent / "publication_match_wire.py"))
-        wire["retained_matcher"] = lambda _python: peer
+        selection = (str(peer), "publication-match")
+        wire["retained_matcher"] = lambda _python: selection
         create = self.module._create_owned_async_process
+        matcher_launches = []
 
         async def create_peer(argv, **kwargs):
-            if tuple(argv) == (str(peer),):
+            if argv[0] == selection[0]:
+                assert tuple(argv) == selection
+                matcher_launches.append(tuple(argv))
                 argv = (sys.executable, "-B", str(peer))
             return await create(argv, **kwargs)
 
         with mock.patch.object(self.module, "__injected_matcher_wire__", wire, create=True), \
                 mock.patch.object(self.module, "_create_owned_async_process", create_peer):
             self.test_edited_blob_distinguishes_inherited_and_new_machine_paths()
+        # Six edit scenarios each run the native callback and manual range scan.
+        self.assertEqual(matcher_launches, [selection] * 12)
 
     def _edited_prior_path_with_later_blobs(self):
         old = "retained=" + chr(68) + chr(58) + "/dev/synthetic-published/\n"

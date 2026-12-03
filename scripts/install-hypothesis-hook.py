@@ -459,6 +459,14 @@ def _check_retained_slot(platform: str, original: int, planned: int) -> None:
         )
 
 
+def _matches_native(owner, native, event, group, handler, platform, host_os):
+    try:
+        argv = owner._command_argv(handler, platform, host_os)
+    except ValueError:
+        return False
+    return native.matches(event, group.get("matcher"), argv, host_os)
+
+
 def install(
     data: dict[str, Any],
     new_entry: dict[str, Any],
@@ -466,6 +474,8 @@ def install(
     script_marker: str,
     *, platform: str = "claude", host_os: str = "posix",
     managed_targets: dict[str, set[str]] | None = None,
+    native_invocation=None,
+    previous_native_invocation=None,
 ) -> bool:
     """Update only owned handlers, preserving foreign content and Codex slots."""
     owner = _hook_health_owner()
@@ -478,10 +488,37 @@ def install(
         sys.stderr.write(f"FAIL: 'hooks.{hook_event}' is not a JSON array\n")
         sys.exit(1)
     selected_argv = owner._command_argv(new_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
-    selected_target, _ = owner._invoked_script(selected_argv)
-    if selected_target is None:
-        raise ValueError("selected managed hook target is invalid")
-    managed_targets = {script_marker: {selected_target} | set((managed_targets or {}).get(script_marker, ()))}
+    native = native_invocation
+    selected_targets = set((managed_targets or {}).get(script_marker, ()))
+    if native is None:
+        selected_target, _ = owner._invoked_script(selected_argv)
+        if selected_target is None:
+            raise ValueError("selected managed hook target is invalid")
+        selected_targets.add(selected_target)
+    else:
+        if native.marker != script_marker or not native.matches(
+            hook_event, new_entry.get("matcher"), selected_argv, host_os
+        ):
+            raise ValueError("selected native hook target is invalid")
+        native.recheck()
+        selected_targets.discard(str(native.executable))
+    managed_targets = {script_marker: selected_targets}
+
+    previous_native = previous_native_invocation
+    if previous_native is not None:
+        if native is None or previous_native.marker != script_marker:
+            raise ValueError("native predecessor requires the selected native operation")
+        previous_native.recheck()
+
+    def owns(group, handler):
+        for candidate in (native, previous_native):
+            if candidate is not None and _matches_native(
+                owner, candidate, hook_event, group, handler, platform, host_os,
+            ):
+                return True
+        return _hook_contains_marker(
+            handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets
+        )
 
     positions = [
         (group_index, handler_index)
@@ -489,8 +526,14 @@ def install(
         if isinstance(group, dict) and isinstance(group.get("hooks"), list)
         for handler_index, handler in enumerate(group["hooks"])
         if isinstance(handler, dict)
-        and _hook_contains_marker(handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
+        and owns(group, handler)
     ]
+    if previous_native is not None and sum(
+        _matches_native(owner, previous_native, hook_event, hook_entries[g],
+                        hook_entries[g]["hooks"][h], platform, host_os)
+        for g, h in positions
+    ) != 1:
+        raise ValueError("native predecessor must match exactly one registration")
     compatible = next((position for position in positions
                        if hook_entries[position[0]].get("matcher") == new_entry.get("matcher")), None)
     retained_metadata = (
@@ -538,6 +581,7 @@ def remove(
     expected_entry: dict[str, Any] | None = None,
     platform: str = "claude", host_os: str = "posix",
     managed_targets: dict[str, set[str]] | None = None,
+    native_invocation=None,
 ) -> bool:
     """Remove owned entries, or exact handlers when a retirement identity is supplied."""
     hooks = data.get("hooks")
@@ -547,12 +591,31 @@ def remove(
     if not isinstance(hook_entries, list):
         return False
     owner = _hook_health_owner()
-    if expected_entry is not None:
-        selected_argv = owner._command_argv(expected_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
-        selected_target, _ = owner._invoked_script(selected_argv)
-        if selected_target is not None:
-            managed_targets = {script_marker: {selected_target}}
-    indices = find_our_entry_indices(hook_entries, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
+    native = native_invocation
+    if native is not None:
+        if expected_entry is None or native.marker != script_marker or not _matches_native(
+            owner, native, hook_event, expected_entry, expected_entry["hooks"][0], platform, host_os,
+        ):
+            raise ValueError("native retirement requires the exact selected registration")
+        native.recheck()
+        selected = [
+            index for index, group in enumerate(hook_entries)
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for handler in group["hooks"]
+            if isinstance(handler, dict) and _matches_native(
+                owner, native, hook_event, group, handler, platform, host_os,
+            )
+        ]
+        if len(selected) != 1:
+            return False
+        indices = selected
+    else:
+        if expected_entry is not None:
+            selected_argv = owner._command_argv(expected_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
+            selected_target, _ = owner._invoked_script(selected_argv)
+            if selected_target is not None:
+                managed_targets = {script_marker: {selected_target}}
+        indices = find_our_entry_indices(hook_entries, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
     if not indices:
         return False
     updated = []
