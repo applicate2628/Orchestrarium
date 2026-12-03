@@ -139,6 +139,20 @@ class TestRefusalDiagnostics(unittest.TestCase):
                 f"publication-safety: refusing id=PS-MSG-RANGE {fields}")
             self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-RANGE.")
 
+    def test_long_line_refusal_explains_incomplete_scan_without_widening_details(self):
+        g = self.gate
+        for phase, expected in (
+            ("limit", " A historical line exceeds the scanner's current size limit."
+                      " The content check is incomplete; this is not a leak finding."),
+            ("reader", ""),
+        ):
+            with self.subTest(phase=phase):
+                exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                    f"publication-safety: refusing id=PS-MSG-LIMIT phase={phase} reason=line-bytes")
+                self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                self.assertEqual(g._format_scanner_refusal(exc),
+                                 " Scanner diagnostic: id=PS-MSG-LIMIT." + expected)
+
     def test_redaction_and_unknown_ids(self):
         g = self.gate
         line = "publication-safety: refusing id=PS-MSG-LIMIT reason=limit phase=reader"

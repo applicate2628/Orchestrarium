@@ -7517,7 +7517,9 @@ def main(argv: list[str] | None = None) -> int:
     script = Path(__file__).resolve()
     try:
         repo_root = _repo_root()
-        os.chdir(repo_root)
+        # Explicit paths belong to the caller; only Git scans use the root.
+        if not (args.path or args.legacy_path):
+            os.chdir(repo_root)
         find_machine_paths = _path_finder(script)
         work_budget = _new_scan_budget(
             _SCAN_DEADLINE_SECONDS,

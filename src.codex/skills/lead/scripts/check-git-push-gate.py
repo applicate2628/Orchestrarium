@@ -103,11 +103,14 @@ class _ScannerRefusalDenied(PrRouteDenied):
         **{("PS-MSG-LIMIT", category, "limit"): f" Limit category: {category}."
            for category in (
                "aggregate-message-bytes", "blob-bytes", "blob-count", "blob-path-count",
-               "bytes", "commit-bytes", "count", "destination-ref", "line-bytes",
+               "bytes", "commit-bytes", "count", "destination-ref",
                "message", "path-bytes", "remote-ref-count", "selection-bytes",
                "subject-count", "tag-bytes", "tree-bytes", "tree-cache-bytes", "tree-cache-count",
                "tree-frontier", "tree-visited", "tree-visits",
            )},
+        ("PS-MSG-LIMIT", "line-bytes", "limit"):
+            " A historical line exceeds the scanner's current size limit."
+            " The content check is incomplete; this is not a leak finding.",
         **{("PS-MSG-RANGE", reason, "selection"): f" Range reason: {reason}. {remedy}"
            for reasons, remedy in (
                (("remote", "remote-binding", "destination-remote", "push-destination"),

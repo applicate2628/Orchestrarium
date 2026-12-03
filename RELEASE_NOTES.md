@@ -7,6 +7,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Resolve standalone scanner file and directory paths relative to the calling directory, not the repository root. Git-index and history scans still use the repository root.
+
+- Explain publication refusals caused by the historical line-size limit as incomplete content checks, not leak findings. Existing publication safeguards and scan limits are unchanged.
+
 - When a normal global update encounters an existing retained shared-hook profile, the installer now names that reason and gives the supported preview command. The preview does not activate hooks or change their trust.
 
 - Admit narrowly bound legacy skill links below an existing Windows provider junction when the canonical and consumer backing roots are ordinary verified directories. Preserve the outer links, neighboring clients, and unrelated entries. The ordinary Windows checks do not qualify Cloud-reparse backing directories, generate missing provider receipts, or perform a live pack update.
