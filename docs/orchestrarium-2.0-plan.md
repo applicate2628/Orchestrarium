@@ -76,8 +76,12 @@ reported 254 pass, one skip and 92 subchecks; two adjacent work-item cases
 stopped importing a missing jsonschema in the Python 3.15 test environment.
 Both then passed on the same staged tree in a separate cached Python 3.13
 environment with that dependency. Do not label this a fully green 3.15 run
-or evidence of native Lead/worker execution. A joint UI/routing composition
-is staged for focused seam checks; do not rerun unaffected tests.
+or evidence of native Lead/worker execution. Joint local composition
+03ff519b preserves the UI admission rules, exact choice handoff and critical
+review trigger; 73 focused tests and 747 subchecks passed. Preserve the
+separate prior installer evidence; only the changed composition was qualified
+here. Next: agreed receiving route and live adoption evidence, without
+replaying unaffected checks or making an unauthorized model call.
 
 **Current validation qualification.** Local `ec317420` passed 20 source/CLI
 tests: an explicit pack root is authoritative and an invalid root cannot report
@@ -131,6 +135,13 @@ refs unchanged. Full-scan medians: 0.842/0.840 s for the small outgoing range an
 large size was 1.12 times Python. This nonexclusive Windows fixture does not
 show a speedup; do not extrapolate the elapsed times or weaken coverage. Measure
 the expensive phase before changing the matching or Git process boundaries.
+An observer on the large fixture counted 2,048 nonempty Rust match calls
+(ten median rows per call), with 0.839 s total awaited matcher time. Git
+selection took 0.33-0.35 s on both backends. Awaited time includes the worker
+and transport; it is not a causal decomposition. Test bounded batching of
+ordered rows where the same profile applies, preserving path and finding
+order, deadlines, cancellation, proof sets and failure handling. Do not
+prefer a backend based on an unverified performance assumption.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
