@@ -90,7 +90,7 @@ The remaining bounds have distinct owners and purposes:
 | Traversal/context | 4,096 path bytes and pending frontier, traversal | Bound one expanded path and the live work queue. Exact subject and blob/path rows stream from the temporary index; total rows and visits are not admission limits. |
 | Cached metadata | 1 MiB commit/tree object, 64 MiB eviction cache, 16 MiB parent graph | Bound current metadata. The tree cache drops entries and verifies rereads rather than refusing. |
 | Messages/lines | 1 MiB message, 8 MiB line, scanner | Process each bounded object under the shared deadline and retain only structural metadata; no silent content truncation. |
-| Work deadline | 240 s scanner deadline; 300 s gate-owned child deadline | Scanner refuses late acquisition results. The gate independently supervises the scanner process and requires settled child execution before consuming evidence. |
+| Work deadline | 240 s scanner inactivity default; independent gate-owned supervision | Accepted work advances the scanner inactivity deadline; elapsed total duration alone is not a refusal. The gate independently supervises the scanner process and requires settled child execution before consuming evidence. |
 | Output | 32 displayed findings, diagnostic owner | Bound diagnostic output, not inspection scope or residual-finding evaluation. |
 | Transport/cleanup | 64 KiB read chunks; existing request/reap budgets, reader/supervisor | Bound allocation increments and waits; incomplete reads or unsettled children never authorize. |
 
@@ -98,7 +98,7 @@ These historical engineering defaults are not a claim that every numeric value i
 
 Additional payload reads are at most the number of distinct blob/path pairs; nonadjacent occurrences may increase input/output and hashing work. The cumulative volume is finite under the object/count bounds but can be much larger than the old cache budget. Memory measurements must include metadata, hashing, decoding and interpreter overhead, not just retained payload.
 
-The direct scanner's deadline is cooperative: a synchronous detector is not preempted, but its late result is rejected. The gate's external child supervisor supplies the independent timeout boundary for publication. Neither route claims a hard resident-memory ceiling. Timeout, output overflow and unknown child settlement remain fail-closed. A stopped scan provides no partial approval and does not resume from an unauthenticated receipt.
+The history scanner's inactivity deadline is cooperative: a synchronous detector is not preempted, but completion after an expired inactivity window cannot renew it. Verified selection and coverage units renew the window; unvalidated output cannot. Standalone range checks report sustained work beyond the initial window as a warning, not a refusal or a grant of publication authority. The gate's external child supervisor supplies the independent timeout boundary for publication. Neither route claims a hard resident-memory ceiling. Timeout, output overflow and unknown child settlement remain fail-closed. A stopped scan provides no partial approval and does not resume from an unauthenticated receipt.
 
 ### Scanner source layout transitions
 
