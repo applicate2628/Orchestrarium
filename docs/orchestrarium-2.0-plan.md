@@ -311,6 +311,16 @@ ASUS suites passed 93 hook-health tests and 19 distribution tests (52
 subtests). Next: implement the single combined envelope on this source;
 neither the V4 scanner hotfix nor the development V5 reminder is modified.
 
+Isolated envelope source c0fde3dd1a76d02f2cab54e7ea3e577a0a18338f adds the strict V6 development
+build/retain record: one fixed executable and one notice digest. The
+notice must name the exact executable SHA-256 before writes and on readback.
+Legacy schemas are unchanged; mixed inputs and mismatched notices refuse
+before creating output. ASUS suite: 21 passes plus 52 subtests (two RED
+controls before implementation); evidence SHA-256 f698322a742c442424150c7b57122f6b546a55b47960a49876c53e1f0c42fc7d.
+This does not yet select the V6 scanner and reminder commands in installed
+consumers. Complete those fixed-selector bindings before building a real
+combined distribution.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
