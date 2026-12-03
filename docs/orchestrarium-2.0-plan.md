@@ -69,6 +69,16 @@ with captured Codex model/list fixtures. A terminal response alone is not a comp
 recorded cursor chain from the first request, keep legacy filters as partial
 evidence, and keep actual host receiving independent. Both are local commits.
 
+**Current integrated skill and model selection.** Local 3e8d670f binds the
+exact installed-skill choice to the approved critical reviewer selection
+without treating selection as proof of reading. On ASUS the full source run
+reported 254 pass, one skip and 92 subchecks; two adjacent work-item cases
+stopped importing a missing jsonschema in the Python 3.15 test environment.
+Both then passed on the same staged tree in a separate cached Python 3.13
+environment with that dependency. Do not label this a fully green 3.15 run
+or evidence of native Lead/worker execution. A joint UI/routing composition
+is staged for focused seam checks; do not rerun unaffected tests.
+
 **Current validation qualification.** Local `ec317420` passed 20 source/CLI
 tests: an explicit pack root is authoritative and an invalid root cannot report
 another pack's PASS. Local `8edfab77` (Draft #72 base) passed eight tests and
@@ -110,7 +120,17 @@ execution and with the exact retained runtime, whose declared Rust matcher
 digest starts 2543fa2e. Gate, runner, scanner and matcher wiring bytes matched
 the retained package. This is a local fixture result, not a callback registered
 in a working repository or permission to publish. Keep the installed ordinary
-receiving and release checks separate.
+receiving and release checks separate. Local test-only commit 8844ddaf
+preserves these cases in the ordinary suite: six SHA-1 and two SHA-256
+callbacks passed with the exact retained runtime.
+
+**Current matched scanner timing.** Four sequential balanced-order Python/Rust
+pairs per SHA-256 fixture retain the same reports and proof sets, with receiver
+refs unchanged. Full-scan medians: 0.842/0.840 s for the small outgoing range and
+6.349/7.117 s for 2,048 outgoing paths (Python/Rust). The paired median at the
+large size was 1.12 times Python. This nonexclusive Windows fixture does not
+show a speedup; do not extrapolate the elapsed times or weaken coverage. Measure
+the expensive phase before changing the matching or Git process boundaries.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
