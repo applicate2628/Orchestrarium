@@ -933,3 +933,14 @@ class TestWorkflowEconomyContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_diagnostic_scope_retains_neighboring_defects():
+    root = Path(__file__).resolve().parents[1]
+    for name in ("shared/AGENTS.shared.md", "shared/external-prompt-governance.md"):
+        text = (root / name).read_text(encoding="utf-8")
+        rule = next(line for line in text.splitlines() if "**General-case over local symptoms:**" in line)
+        assert "A reported defect starts the investigation; it does not define the defect class." in rule
+        assert "Record credible neighboring defects" in rule
+        assert "route distinct causes separately" in rule
+        assert "without expanding authorized changes" in rule
