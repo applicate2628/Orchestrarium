@@ -173,6 +173,54 @@ and [Applying Design by Contract](https://www.kth.se/social/files/59526bfb56be5b
 describes a way to explore longer operation sequences if focused probes cease
 to cover the risk; it is not a dependency of this installer.
 
+### Interrupted shared registration update
+
+The current installer replaces the registration and its neighboring inventory
+separately. Exception rollback by the existing installation transaction is not
+a crash guarantee. A process stop after the registration write can leave new
+registration bytes beside the old inventory. A normal retry then refuses the
+mismatch; it cannot infer that it owns the new registration. Preserve both
+files and the retained releases. Do not regenerate the sidecar from a
+mismatched current registration or infer ownership from valid hook rows.
+
+The minimum restart-recovery contract for this operation is exact rollback,
+then fresh validation and apply through the same installer:
+
+- Before either write, reserve a durable witness under the producing host's
+  protected installation owner. Bind complete before-image bytes and intended
+  digests for both files, exact physical storage and alias chain, target and
+  predecessor releases, and the authorized selected scope. The synchronized
+  folder or a matching filename/hash alone cannot provide this authority.
+- After restart, accept only an exact qualified persist boundary from the
+  bound operation. Check both complete files and the same storage and
+  ownership witnesses again before mutation. Any unknown result, foreign row
+  or object/alias drift holds only this operation and preserves its evidence.
+- Keep the preimage protected through recovery and verify rollback of both
+  files. Before reapplying, run the ordinary package, target and native trust
+  checks afresh. No recovery record authorizes a broader update or trust.
+- Qualify abrupt stop before either write, between the writes, and before
+  transaction commit. Include an independently edited foreign handler, a
+  byte-equal file or directory substitution, and linked-target retargeting.
+  Neither before-image proof nor caller serialization hides a mixed image
+  from native readers that do not participate in the transaction.
+
+No durable recovery owner is implemented for this path. The isolated
+[restart witness](../../tests/test_hot_ship_restart.py) covers real Windows file
+replacement, process termination between the writes, refusal on a mixed state,
+and preservation of a separately edited foreign registration. Its simulated
+Codex check is not proof of native trust, cross-host synchronization or power
+loss recovery.
+
+A future one-pointer activation can avoid rewriting the two files only after
+a separately installed and natively trusted stable registration/inventory
+pair delegates to a versioned release selector. The pointer operation must
+be native-atomic at the qualified local storage boundary and every dispatch
+must resolve and validate one complete admitted release before executing it.
+The current retained launcher and literal predecessor catalog do not supply
+that selector or delegate native trust. A stable entry must never authorize
+an arbitrary pointed-to runtime. Initial migration, per-host trust and
+cross-host synchronization remain separate acceptance steps.
+
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.
