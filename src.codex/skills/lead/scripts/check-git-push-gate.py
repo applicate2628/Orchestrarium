@@ -108,6 +108,23 @@ class _ScannerRefusalDenied(PrRouteDenied):
                "subject-count", "tag-bytes", "tree-bytes", "tree-cache-bytes", "tree-cache-count",
                "tree-frontier", "tree-visited", "tree-visits",
            )},
+        **{("PS-MSG-RANGE", reason, "selection"): f" Range reason: {reason}. {remedy}"
+           for reasons, remedy in (
+               (("remote", "remote-binding", "destination-remote", "push-destination"),
+                "Recheck that the named remote resolves to the configured push destination."),
+               (("destination", "destination-ref", "tag-destination-exists", "tag-receiver-currentness"),
+                "Recheck the branch or tag destination and receiver state before retrying."),
+               (("source", "native-primary"),
+                "Confirm the exact local source commit and its requested ref update."),
+               (("native-repository", "object-format"),
+                "Verify the selected repository and its repository object format."),
+               (("graft-overlay",),
+                "Use an admitted checkout with ordinary complete Git history."),
+               (("remote-ref-type",),
+                "Verify receiver ref types and peeled tags against local objects."),
+               (("selection-child",),
+                "Check the local Git history read; incomplete selection cannot qualify publication."),
+           ) for reason in reasons},
         ("PS-MSG-COVERAGE", "empty-selection", "coverage"):
             " The verified range contained no new selected coverage; check the source and receiver binding.",
         ("PS-MSG-READ", "coverage-storage", "reader"):

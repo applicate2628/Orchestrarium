@@ -65,6 +65,30 @@ class TestRefusalDiagnostics(unittest.TestCase):
                         self.assertEqual(g._format_scanner_refusal(exc),
                             f" Scanner diagnostic: id={identifier}.{guidance}")
 
+    def test_range_refusal_explains_verified_failure_without_exposing_raw_input(self):
+        g = self.gate
+        for reason, remedy in (
+            ("remote-binding", "configured push destination"),
+            ("remote-ref-type", "receiver ref types and peeled tags"),
+            ("object-format", "repository object format"),
+            ("graft-overlay", "ordinary complete Git history"),
+            ("source", "exact local source commit"),
+            ("selection-child", "local Git history read"),
+            ("tag-destination-exists", "tag destination and receiver state"),
+        ):
+            for ordering in (f"phase=selection reason={reason}", f"reason={reason} phase=selection"):
+                with self.subTest(reason=reason, ordering=ordering):
+                    exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                        f"publication-safety: refusing id=PS-MSG-RANGE {ordering}")
+                    self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                    self.assertIn(f"Range reason: {reason}.", g._format_scanner_refusal(exc))
+                    self.assertIn(remedy, g._format_scanner_refusal(exc))
+        for fields in ("phase=selection reason=uncatalogued-private-token",
+                       "phase=reader reason=remote-binding"):
+            exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                f"publication-safety: refusing id=PS-MSG-RANGE {fields}")
+            self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-RANGE.")
+
     def test_redaction_and_unknown_ids(self):
         g = self.gate
         line = "publication-safety: refusing id=PS-MSG-LIMIT reason=limit phase=reader"
