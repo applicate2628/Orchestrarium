@@ -77,6 +77,15 @@ without rewriting the archive or invalidating explicit triage. Positive closure
 and historical custody retain their existing owner; this is not a migration or
 an installed rollout.
 
+**Current installer projection diagnostics.** Local `7822691b` on Draft
+#74 identifies transport-projection preflight and committed verification
+failures through the existing typed diagnostic owner, without printing raw
+exceptions or changing the fail-closed contract. Twenty-one focused
+checks passed; a stock isolated CLI refused stale governance with
+`E_TRANSPORT_PROJECTION_PARITY` / `projection-preflight` and left its
+destination and staging unchanged. Publication and live install remain
+separate.
+
 **Current Rust scanner comparison.** On retained source `c785fbfc`, the
 Python and packaged Rust matcher produced identical clean output and native
 proof-set digests for SHA-1 and SHA-256: one outgoing commit over 1,024
