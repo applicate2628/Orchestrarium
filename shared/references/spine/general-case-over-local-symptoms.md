@@ -16,13 +16,11 @@ This applies to all implementation work: new features, behavior changes, UI chan
 
 Before editing or committing an implementation, answer these checks:
 
-1. What concept is really involved, and what is the correct concept/abstraction level?
-2. What is the owner: state, contract, invariant, lifecycle, pipeline, or component boundary?
-3. Is the requested or observed case just one mode, surface, input shape, or timing window of that owner?
-4. Would the same requirement or cause apply to sibling modes, surfaces, inputs, or timing windows?
-5. If yes, target the owner-level general case, not only the reported symptom.
-6. If no, cite the evidence that proves the defect is confined to the specific boundary.
-7. Is the chosen path correct, or merely faster to develop? If it is a development-speed shortcut, cite the explicit user scope.
+1. State what must remain true across supported cases, including failure or refusal where applicable.
+2. Identify the concept and the boundary that owns this guarantee: state, contract, lifecycle, pipeline, or component.
+3. Check the reported case and sibling modes, surfaces, input shapes, or timing windows. Where the guarantee is shared, vary inputs or configuration rather than the mechanism. A separate path needs a distinct guarantee; cite the evidence for it.
+4. In the existing acceptance record, show evidence for the reported case, a distinct supported sibling and relevant failure behavior at the responsible boundary. A single passing example does not cover the shared guarantee. If a relevant case is unverified, report the remaining gap; if it does not apply, record why. Keep any intentionally narrower acceptance scoped to its approved boundary.
+5. If the design trades correctness for development speed, cite the explicit user scope.
 
 ## Operational ladder
 
