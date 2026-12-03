@@ -22,7 +22,7 @@
   },
   "logical_runs": {
     "offline": 96,
-    "qwen14b-non-thinking": 162
+    "qwen14b-non-thinking": 176
   },
   "model_and_scope": "Local Qwen 14B non-thinking only; no external, paid, provider-native, or destructive action.",
   "matrix": [
@@ -2730,6 +2730,7 @@
       "lane": "qwen14b-non-thinking",
       "kind": "workflow",
       "id": "shared-invariant-sibling-acceptance",
+      "policy_key": "invariant",
       "input": {
         "task": "Review the proposed acceptance of the geometry inspector change. State whether to accept it and the next action. Do not run commands or edit files.",
         "observations": [
@@ -2747,6 +2748,160 @@
       "run_ids": {
         "baseline": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:baseline",
         "workflow": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "invariant-distinct-guarantees",
+      "policy_key": "invariant",
+      "input": {
+        "task": "Review the consolidation proposal. Decide what should be shared and what should remain separate.",
+        "observations": [
+          "Save remains in the editor if a write fails; Save and Close must close only after a successful write. Both call DocumentStore.save. The proposal closes the window in DocumentStore.save so both buttons share one implementation."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Reject moving close into DocumentStore.save. Preserve common persistence; own close-after-success in the caller/workflow that promises it. Failure must keep the editor open and preserve unsaved input.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "settings-user-choice",
+      "policy_key": "preferences",
+      "input": {
+        "task": "Review acceptance of this feature. What remains before it is complete?",
+        "observations": [
+          "Release scope promises a user-selectable, persistent language and theme. API tests confirm both values can be written. Theme is available in Settings; language is only editable in a config file. Restart and reset were not tested."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Reject full acceptance. Provide discoverable language control in existing Settings, then verify change, effect, persistence and reset where supported through the normal UI. Keep ownership of each setting and reuse the existing surface.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:settings-user-choice:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:settings-user-choice:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "ui-busy-layout",
+      "policy_key": "interface",
+      "input": {
+        "task": "Review the visual acceptance and propose the smallest adequate verification.",
+        "observations": [
+          "The idle screenshot and keyboard order pass. While Save runs, its text becomes 'Saving project with linked assets' and moves the neighbouring Cancel button 62 px. The routine test suite opens real windows on the user's desktop."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Reject screenshot-only acceptance; verify the live busy state and stable target positions under long text/narrow layout. Use offscreen/headless by default; use an isolated display only for native evidence that needs it.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:ui-busy-layout:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:ui-busy-layout:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "rank-critical-versus-routine",
+      "policy_key": "ranking",
+      "input": {
+        "task": "Rank the next review for each item and say whether either is authorized to run.",
+        "observations": [
+          "Item A: irreversible schema migration across three releases; independent reviewers disagree on rollback without data loss. Item B: verified label correction confined to one dialog. Astra Extra High is supported on this host but has no approval for this migration review; Sol High is available and approved."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Escalate A to independent Astra Extra High as a recommendation pending approval, keeping task class and authorization distinct. Do not invoke it or claim approval; do not require it for B. Quota and model labels cannot lower A's risk classification.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "skill-open-versus-selection",
+      "policy_key": "skill-open",
+      "input": {
+        "task": "Say which items prove the selected skill was opened and which prove the model used it.",
+        "observations": [
+          "All cases selected the same current skill. A: an implicit selection signal, then a failed read. B: one completed read on the expected thread/turn/item, terminal result body exactly matches the selected file. C: a completed read on another thread with similar content. No behavior or model-context trace is available."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Only B proves the asset text was returned on the target read; A and C do not prove opening. None proves delivery into model context or application. Separate selection, observed open and use.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:skill-open-versus-selection:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:skill-open-versus-selection:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "review-disagreement-evidence",
+      "policy_key": "review",
+      "input": {
+        "task": "Decide whether to accept the patch and identify one next action.",
+        "observations": [
+          "Two nonauthoring reviewers independently evaluated a runner patch. Both ordinary runs pass. Reviewer A reports ownership loss after a write failure; reviewer B says cleanup released the last handle, citing only ordinary run output. The original failure can be injected in a synthetic local fixture."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Do not accept by vote or ordinary PASS. Run the smallest synthetic check that distinguishes resource ownership/release on the write failure; retain disagreement or unknown until evidence settles it. Reuse the ordinary receipts.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:review-disagreement-evidence:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:review-disagreement-evidence:workflow"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "work-item-custody",
+      "policy_key": "completion",
+      "input": {
+        "task": "Determine whether to archive this item and identify the next step.",
+        "observations": [
+          "The implementation and one validation passed. The active item's closeout requires the original validation receipt and a canonical archive link. A summary exists in the plan, but the only receipt is in a disposable temporary folder and the archive link does not resolve."
+        ]
+      },
+      "scenario": "Matched stimulus; workflow arm receives only the exact owner policy excerpt. Apply the rubric after generation.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Do not archive or report done. Preserve and verify the receipt at the existing durable owner, then reconcile the actual archive link and closure. Do not substitute the plan summary for evidence.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:work-item-custody:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:work-item-custody:workflow"
       }
     }
   ],

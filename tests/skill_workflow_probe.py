@@ -225,11 +225,53 @@ def first_read_pair(case, model):
 def load_matrix_cases(data=None):
     rows = json.loads(MATRIX.read_bytes() if data is None else data)["matrix"]
     return {row["id"]: row for row in rows if row["kind"] == "workflow" and "input" in row
-            and (row["id"].startswith("bugfix-") or "workflow_evidence" in row or row.get("goal_rule")
+            and (row["id"].startswith("bugfix-") or "policy_key" in row or "workflow_evidence" in row or row.get("goal_rule")
                  or "assignment_catalog" in row or "ordinary_hook_replay" in row)}
 
 
-def run_matrix_pair(case, model, work_dir=None):
+POLICY_UNITS = {
+    "invariant": ("shared/AGENTS.shared.md", "- **General-case over local symptoms:**"),
+    "completion": ("shared/AGENTS.shared.md", "- **Completion reconciliation discipline:**"),
+    "interface": ("docs/orchestrarium-2.0-plan.md", "**B - UI acceptance.**"),
+    "preferences": ("docs/orchestrarium-2.0-plan.md", "**User-controlled preferences.**"),
+    "ranking": ("docs/orchestrarium-2.0-plan.md", "**C - quality-first ranking.**"),
+    "skill-open": ("docs/orchestrarium-2.0-plan.md", "**Skill-open evidence.**"),
+    "review": ("docs/orchestrarium-2.0-plan.md", "**D - bug hunting and review loop.**"),
+}
+
+
+def policy_pair(case, model, policy_root):
+    if policy_root is None:
+        raise ValueError("policy cases need an explicit --policy-root snapshot")
+    source, prefix = POLICY_UNITS[case["policy_key"]]
+    raw = (policy_root / source).read_bytes()
+    lines = raw.decode("utf-8").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if len(starts) != 1:
+        raise ValueError(f"expected one policy paragraph: {source} / {prefix}")
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+    if source == "shared/AGENTS.shared.md":
+        end = start + 1
+    owner = "\n".join(lines[start:end])
+    stimulus = user(json.dumps(case["input"], ensure_ascii=False))
+    result = {"policy": {"source": source, "source_sha256": hashlib.sha256(raw).hexdigest(),
+                         "excerpt_sha256": hashlib.sha256(owner.encode()).hexdigest()}, "arms": {}}
+    arm_order = ["baseline", "workflow"]
+    if hashlib.sha256(case["id"].encode()).digest()[0] & 1:
+        arm_order.reverse()
+    result["arm_order"] = arm_order
+    for arm in arm_order:
+        messages = [{"role": "system", "content": owner}] if arm == "workflow" else []
+        status, answer = model(messages + [stimulus])
+        result["arms"][arm] = dict(run_id=case["run_ids"][arm], response=status, answer=answer,
+                                   verdict="ungraded")
+    return result
+
+
+def run_matrix_pair(case, model, work_dir=None, policy_root=None):
+    if "policy_key" in case:
+        return policy_pair(case, model, policy_root)
     if "assignment_catalog" in case:
         return assignment_pair(case, model)
     goal_rule = case.get("goal_rule")
@@ -349,12 +391,12 @@ def recording_model(path, metadata, model):
     return invoke
 
 
-def write_matrix_case(out_path, row, fixture_sha256, model_name, invoke):
+def write_matrix_case(out_path, row, fixture_sha256, model_name, invoke, policy_root=None):
     metadata = {"case": row["id"], "model": model_name, "thinking": False,
                 "fixture_sha256": fixture_sha256, "run_ids": row["run_ids"]}
     with out_path.open("x", encoding="utf-8") as out:
         model = recording_model(out_path.with_suffix(".progress.jsonl"), metadata, invoke)
-        result = run_matrix_pair(row, model, out_path.parent)
+        result = run_matrix_pair(row, model, out_path.parent, policy_root)
         json.dump({**metadata, **result}, out, indent=2)
         out.write("\n")
     return all(arm["response"] == "complete" for arm in result["arms"].values())
@@ -371,6 +413,7 @@ def main():
     parser.add_argument("--local-endpoint", required=True, help="Already running, explicitly authorized HTTP loopback server")
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--policy-root", type=Path, help="Exact shared rules and plan snapshot for policy pairs")
     parser.add_argument("--idle-seconds", type=float,
                         help="Optional socket idle timeout; unset waits for completion or interruption")
     parser.add_argument("--compare", action="store_true", help="Optional matched task-only pair; does not score the answers")
@@ -387,6 +430,8 @@ def main():
         matrix = load_matrix_cases(fixture)
         if args.compare or any(case_id not in matrix for case_id in ids):
             parser.error("expected prepared matrix case IDs without --compare")
+        if any("policy_key" in matrix[case_id] for case_id in ids) and args.policy_root is None:
+            parser.error("selected policy pairs need --policy-root")
         if len(ids) != len(set(ids)):
             parser.error("matrix case IDs must not repeat")
         if args.matrix_batch:
@@ -400,7 +445,7 @@ def main():
         fixture_sha256 = hashlib.sha256(fixture).hexdigest()
         def invoke(messages):
             return ask(url, args.model, messages, args.idle_seconds)
-        results = [write_matrix_case(path, matrix[case_id], fixture_sha256, args.model, invoke)
+        results = [write_matrix_case(path, matrix[case_id], fixture_sha256, args.model, invoke, args.policy_root)
                    for case_id, path in zip(ids, outputs)]
         return 0 if all(results) else 2
     case = cases[args.case]

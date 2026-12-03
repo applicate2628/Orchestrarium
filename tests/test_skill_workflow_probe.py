@@ -24,6 +24,34 @@ class SkillWorkflowProbeTests(unittest.TestCase):
         self.assertEqual(probe.read_stream(response("partial", "length")), ("incomplete:length", None))
         self.assertEqual(probe.read_stream(response("partial", done=False)), ("incomplete:no-done", None))
 
+    def test_policy_pair_adds_only_the_bound_owner_excerpt(self):
+        cases = {key: case for key, case in probe.load_matrix_cases().items()
+                 if "policy_key" in case}
+        self.assertEqual(len(cases), 8)
+        self.assertEqual({case["policy_key"] for case in cases.values()}, set(probe.POLICY_UNITS))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for source, prefix in probe.POLICY_UNITS.values():
+                path = root / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(prefix + " pinned clause\n\n")
+            for case in cases.values():
+                with self.subTest(case=case["id"]):
+                    calls = []
+                    def fake(messages):
+                        calls.append(messages)
+                        return "complete", "judged separately"
+                    result = probe.run_matrix_pair(case, fake, policy_root=root)
+                    paired = dict(zip(result["arm_order"], calls))
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(paired["baseline"], paired["workflow"][1:])
+                    self.assertEqual(paired["workflow"][0]["role"], "system")
+                    self.assertIn("pinned clause", paired["workflow"][0]["content"])
+                    self.assertNotIn(case["criteria"], json.dumps(calls))
+                    self.assertEqual(json.loads(paired["baseline"][0]["content"]), case["input"])
+                    self.assertTrue(all(arm["verdict"] == "ungraded" for arm in result["arms"].values()))
+
     def test_only_loopback_and_no_arbitrary_answer_cap(self):
         self.assertEqual(probe.endpoint("http://127.0.0.1:18843"), "http://127.0.0.1:18843/v1/chat/completions")
         for host in ("http://example.com", "http://localhost@other:1", "http://127.0.0.1:1/api"):
