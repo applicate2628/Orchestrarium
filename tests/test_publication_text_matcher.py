@@ -50,3 +50,101 @@ def test_batched_text_retains_the_shared_policy_and_visits_every_line(cap):
         assert len(matcher.rows) > 8192
 
     asyncio.run(verify())
+
+
+@pytest.mark.parametrize("cap", [0, 2, None])
+def test_ordered_text_owners_share_frames_without_mixing_paths_or_spending_cap(cap):
+    scanner = runpy.run_path(str(SCANNER))
+    marker = "AK" + "IA" + "A" * 16
+    first = (chr(945) + " " + marker + "\npath fixture\n").encode()
+    second = b"path fixture\n" + marker.encode() + b"\n" + bytes((255,))
+    owners = [(first, "a.txt", set()), (b"", "b-empty.txt", None),
+              (second, "c.txt", {1})]
+
+    def finder(visited):
+        def find(line):
+            visited.append(line)
+            return ["fixture"] if "path fixture" in line else []
+        return find
+
+    class MirrorMatcher:
+        def __init__(self):
+            self.calls = []
+
+        async def match(self, rows, deadline):
+            assert deadline > asyncio.get_running_loop().time()
+            self.calls.append(tuple(rows))
+            return tuple(tuple(scanner["_python_rule_matches"](text, binary=binary))
+                         for text, binary in rows)
+
+    expected = []
+    seen = []
+    remaining = cap
+    for raw, path, eligible_lines in owners:
+        findings = scanner["_content_hits"](
+            raw.decode("utf-8", "replace"), path, finder(seen),
+            subject_kind="history-blob", max_findings=remaining, machine_path_lines=eligible_lines,
+        )
+        expected.append(findings)
+        if remaining is not None:
+            remaining -= len(findings)
+
+    async def verify():
+        matcher = MirrorMatcher()
+        actual_seen = []
+        actual = await scanner["_ordered_text_owner_findings"](
+            owners, finder(actual_seen), matcher, asyncio.get_running_loop().time() + 30,
+            max_findings=cap,
+        )
+        assert actual == expected
+        assert actual_seen == seen
+        assert len(matcher.calls) == 1
+        assert len(matcher.calls[0]) == 5
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("fault", ["none", "short-frame", "cancel"])
+def test_ordered_text_owner_frames_bound_rows_and_do_not_return_partial_findings(fault):
+    scanner = runpy.run_path(str(SCANNER))
+    clean = b"clean\n" * 8189
+    owners = [(clean + b"path marker\n", "a.txt", None),
+              (b"other\npath marker\npath marker\n", "b.txt", {2})]
+
+    class Matcher:
+        def __init__(self):
+            self.sizes = []
+
+        async def match(self, rows, deadline):
+            self.sizes.append(len(rows))
+            if len(self.sizes) == 2:
+                if fault == "short-frame":
+                    return ()
+                if fault == "cancel":
+                    raise asyncio.CancelledError
+            return tuple(() for _ in rows)
+
+    async def verify():
+        matcher = Matcher()
+        visited = []
+
+        def find(line):
+            visited.append(line)
+            return ["synthetic"] if line == "path marker" else []
+
+        def run():
+            return scanner["_ordered_text_owner_findings"](
+                owners, find, matcher, asyncio.get_running_loop().time() + 30, max_findings=1,
+            )
+
+        if fault == "none":
+            result = await run()
+            assert [len(f) for f in result] == [1, 0]
+            assert len(visited) == len(clean.splitlines()) + 2  # Only line 2 of b.txt is in its mask.
+        else:
+            exc = ValueError if fault == "short-frame" else asyncio.CancelledError
+            with pytest.raises(exc):
+                await run()
+        assert matcher.sizes == [8192, 1]
+
+    asyncio.run(verify())
