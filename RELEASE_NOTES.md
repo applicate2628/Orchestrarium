@@ -5,6 +5,13 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Preserve the first Windows Job launch failure when teardown is incomplete
+  or throws a second error. The runner and publication scanner keep the
+  existing process owner when closure remains uncertain, instead of losing
+  the suspended child or treating unresolved cleanup as success.
+
 ## 2026-12-01
 
 - Installer hook-health output now completes partial stdout writes and reports stalled replay as a failure instead of silently dropping verified bytes.
