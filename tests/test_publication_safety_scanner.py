@@ -2006,6 +2006,35 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                              report["otherFindingsShown"])
             self.assertIn("machine-path", report["otherFindingClassesShown"])
 
+    def test_history_diagnostics_separates_matching_paths_in_distinct_blobs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            label = "synthetic-report-source.txt"
+            oids = set()
+            for suffix in ("first", "second"):
+                self._commit_file(repo, label, self._synthetic_history_message() + "\n" + suffix)
+                oids.add(subprocess.check_output(
+                    [_git(), "-C", str(repo), "rev-parse", "HEAD:" + label], text=True,
+                ).strip())
+            argv = [sys.executable, str(CANONICAL_SCANNER), "--range", "origin",
+                    "main", "--range-source", "claude"]
+            regular = subprocess.run(argv, cwd=repo, capture_output=True, text=True)
+            diag = subprocess.run([*argv, "--history-diagnostics"], cwd=repo, capture_output=True, text=True)
+            self.assertEqual((regular.returncode, diag.returncode), (1, 1))
+            report = json.loads(diag.stdout)
+            self.assertFalse(report["publicationAuthority"])
+            self.assertEqual(report["receiverObjectAttribution"]["externalApiVisibility"], "not-checked")
+            findings = report["historyMachinePathObjects"]
+            self.assertEqual({row["blobOid"] for row in findings}, oids)
+            self.assertEqual(len(findings), 2)
+            self.assertEqual({row["line"] for row in findings}, {1})
+            self.assertEqual(len({row["pathSha256"] for row in findings}), 1)
+            self.assertEqual(report["unattributedHistoryMachinePathFindingsShown"], 0)
+            self.assertTrue(all(row["class"] == "machine-path" for row in findings))
+            self.assertNotIn(label, diag.stdout + diag.stderr)
+            self.assertNotIn("synthetic", diag.stdout + diag.stderr)
+            self.assertTrue(all(oid not in regular.stdout + regular.stderr for oid in oids))
+
     def test_range_mode_clean_scan_reports_remote_dst_tip_receipt(self) -> None:
         # The exact receipt shape check-git-push-gate.py's SCAN_CLEAN_RANGE_
         # REGEX matches: mode word "range", a non-empty examined count, and

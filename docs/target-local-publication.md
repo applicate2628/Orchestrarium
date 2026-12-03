@@ -27,7 +27,7 @@ Unit coverage includes exact argv dispatch, malformed arguments, native qualific
 - DIRECT_ARGV: parser-owned direct argument-vector provenance.
 - V3/V4: existing range and native-object scan receipt versions.
 
-## Local commit-message diagnostics
+## Local history diagnostics
 
 Use the same repository, remote, destination and source as the standalone
 range scan you are investigating:
@@ -37,13 +37,23 @@ python PATH_TO_SCANNER --range origin main --range-source WORKING_REF --history-
 ```
 
 Use a local terminal; keep the JSON within the review scope. It lists the
-full commit object ID, message field, line and detector class without
+full commit object ID for message findings and a verified blob ID plus a path
+digest for each shown historical machine-path content finding, with line and
+class. Different blobs at the same path and line remain distinguishable.
+The report separately counts shown historical machine-path content findings
+without verified blob locators. It does this without
 printing the message, the matching text, local filesystem paths or the
 configured remote URL. The scope binds the checked repository, source commit,
 destination endpoint digest and ref, and observed destination commit (null
 for a new ref). The report is local, but the existing read-only range
 discovery contacts the configured receiver. It describes the range checked
-at selection time, not a later remote state. A native pre-push callback
+at selection time, not a later remote state. An independent anonymous API
+read of the same exact object at the same public receiver can establish only
+that the endpoint served those bytes at observation time. Verify the exact
+Git object identity and receiver separately. An API response does not establish
+Git ref reachability, author attribution, or safety; this scanner does not
+fetch that evidence, grant review credit or remove the object or a new path
+from scan coverage. A native pre-push callback
 checks the actual ref updates and receiver evidence it was given. A standalone
 report does not reproduce that callback or authorize a retry.
 `reportComplete: false` means the report reached its display limit, not that

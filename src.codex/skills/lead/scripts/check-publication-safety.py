@@ -540,6 +540,7 @@ class Finding:
     detector_class: str
     display_locator: str | None = None
     staged_index: int | None = None
+    history_object: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -5908,6 +5909,7 @@ async def _acquire_indexed_history(
     review_capture=None,
     matcher=None,
     lexical_acquisition: bool = False,
+    diagnostic_objects: bool = False,
 ) -> tuple[HistoryProof, CoverageProof | _ReceiptCoverage, tuple[Finding, ...]] | Refusal:
     native = isinstance(selection, NativePushSelection)
     tag_targets: dict[str, tuple[str, str]] | _IndexedTagTargets = (
@@ -6236,6 +6238,7 @@ async def _acquire_indexed_history(
     # shared scan budget. No reread adds coverage events or receipt byte counts.
     classified_progress = _VerifiedWorkPhase("classified", enabled=observe_work, budget=scan_deadline)
     cached_blob_oid = None
+    cached_framed_identity = None
     binary = False
     raw = b""
     result = None
@@ -6271,6 +6274,7 @@ async def _acquire_indexed_history(
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
             return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
         if blob_oid != cached_blob_oid:
+            cached_framed_identity = None
             raw = b""  # Release before allocating the next payload.
             result = None
             result = await reader.read(blob_oid, "blob", scan_deadline=scan_deadline)
@@ -6379,6 +6383,23 @@ async def _acquire_indexed_history(
                 max_findings=max(0, _MAX_FINDINGS - len(findings)),
                 machine_path_lines=machine_path_lines,
             )
+        if (diagnostic_objects and not native and any(row.detector_class == "machine-path"
+                                                      and row.failure_id == "PS-FINDING-CONTENT"
+                                                      for row in content_findings)):
+            # Isolated diagnostic identity; cache only for the current payload.
+            if cached_framed_identity is None:
+                framed = hashlib.new(selection.object_format.name)
+                framed.update(f"blob {len(raw)}\0".encode("ascii"))
+                framed.update(raw)
+                cached_framed_identity = framed.hexdigest() == blob_oid
+            if cached_framed_identity:
+                object_context = (blob_oid, hashlib.sha256(path).hexdigest())
+                content_findings = [
+                    replace(row, history_object=object_context)
+                    if row.detector_class == "machine-path" and row.failure_id == "PS-FINDING-CONTENT"
+                    else row
+                    for row in content_findings
+                ]
         _append_findings(findings, content_findings)
         if classify_room and not path_reviewed:
             classified_progress.step()
@@ -6476,6 +6497,7 @@ async def _scan_range_async(
     review_capture=None,
     receipt_coverage: bool = False,
     work_budget: _ScanInactivity | None = None,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
     wall_deadline = work_budget if work_budget is not None else time.monotonic() + scan_timeout
     request = _range_request(remote, destination, source_revision)
@@ -6515,7 +6537,8 @@ async def _scan_range_async(
                 selection, find_machine_paths, wall_deadline=wall_deadline, tip_resolver=tip_resolver,
                 reader_factory=reader_factory, coverage_observer=coverage_observer, coverage_fault=coverage_fault,
                 review_evaluation=review_evaluation, review_capture=review_capture,
-                receipt_coverage=receipt_coverage and index is not None, **options,
+                receipt_coverage=receipt_coverage and index is not None,
+                diagnostic_objects=diagnostic_objects, **options,
             )
     except sqlite3.Error:
         return ScanOutcome("refusal", "range", refusal=(
@@ -6580,6 +6603,7 @@ async def _scan_selected_history_async(
     review_capture=None,
     history_index: _HistoryIndex | None = None,
     receipt_coverage: bool = False,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
     native = isinstance(selection, NativePushSelection)
     mode = "native-push" if native else "range"
@@ -6630,6 +6654,8 @@ async def _scan_selected_history_async(
                         review_arguments["excluded_tag_targets"] = excluded_tag_targets
                     if review_capture is not None:
                         review_arguments["review_capture"] = review_capture
+                    if diagnostic_objects and not native:
+                        review_arguments["diagnostic_objects"] = True
                     if history_index is not None:
                         review_arguments["history_index"] = history_index
                     if (selection.prior_receiver_roots
@@ -6741,6 +6767,7 @@ def _scan_range(
     scan_timeout: float = _SCAN_DEADLINE_SECONDS,
     receipt_coverage: bool = False,
     work_budget: _ScanInactivity | None = None,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
     try:
         return asyncio.run(_scan_range_async(
@@ -6751,7 +6778,7 @@ def _scan_range(
             tip_resolver=tip_resolver,
             review_evaluation=review_evaluation, review_capture=review_capture,
             scan_timeout=scan_timeout, receipt_coverage=receipt_coverage,
-            work_budget=work_budget,
+            work_budget=work_budget, diagnostic_objects=diagnostic_objects,
         ))
     except KeyboardInterrupt:
         return ScanOutcome(
@@ -7355,7 +7382,7 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
         return unqualified()
     outcome = _scan_range(
         remote, destination, find_machine_paths, source_revision=source_revision,
-        scan_timeout=_remaining_seconds(deadline),
+        scan_timeout=_remaining_seconds(deadline), diagnostic_objects=True,
     )
     if outcome.kind == "refusal":
         return _emit_outcome(outcome)
@@ -7407,6 +7434,21 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
         "commitMessages": rows,
         "reviewPolicy": "not-applied",
         "historyFileFindingUnit": "path-and-blob",
+        "receiverObjectAttribution": {
+            "objectFormat": selection.object_format.name,
+            "rangeBasis": "git-ref-reachability",
+            "externalApiVisibility": "not-checked",
+        },
+        "unattributedHistoryMachinePathFindingsShown": sum(
+            row.failure_id == "PS-FINDING-CONTENT" and row.detector_class == "machine-path"
+            and row.subject_kind == "history-blob" and row.history_object is None
+            for row in outcome.findings
+        ),
+        "historyMachinePathObjects": [
+            {"blobOid": row.history_object[0], "pathSha256": row.history_object[1],
+             "line": row.line, "class": row.detector_class}
+            for row in outcome.findings if row.history_object is not None
+        ],
         "otherFindingsShown": len(outcome.findings) - len(rows),
         "otherFindingClassesShown": dict(sorted(Counter(
             finding.detector_class for finding in outcome.findings
