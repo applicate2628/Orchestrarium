@@ -51,6 +51,8 @@ the original assignment; preserve pending/rejected outcomes and avoid duplicate 
 
 ## Codex-specific runtime notes
 
+The Lead's [critical review checkpoints](../src.codex/skills/lead/operating-model.md#critical-review-checkpoints) use the existing ordinary selector to select the Astra author for new scientific formulation or an independent Astra reviewer for evidenced high-impact diagnosis, plan, standalone audit and delivery decisions. They do not change role pins, the Lead model, or launch authorization.
+
 - Mechanical-plan filesystem preflight is a repo-local check, not host containment. An explicitly observed exact root may be located on an ordinary mounted volume; native identity is rechecked across its ancestor chain. Detected descendant mounts and all links/junctions/reparse points remain refused. Python documents that [os.path.ismount](https://docs.python.org/3/library/os.path.html#os.path.ismount) cannot reliably detect same-filesystem bind mounts and also treats Linux btrfs subvolumes as mount points. No stronger mount-detection guarantee is claimed; caller authority and host restrictions remain independent.
 
 The installed routing, recovery and role-resolution policy remains inline in [the Codex source addendum](../src.codex/AGENTS.codex.md#template-routing). Its ordered decision

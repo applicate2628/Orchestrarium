@@ -85,6 +85,26 @@ Before routing a resumed plan with materially changed architectural assumptions,
 
 These Codex-specific procedures apply at the **Native dispatch kernel** triggers in `AGENTS.md` to every already-authorized caller, including direct and nested callers. Read only the applicable named sections before selection/resolution, submission or receiving/interpretation; native configuration/install changes and diagnosis require both. Reading them does not activate Lead, authorize delegation, eagerly import this operating-model, or change Claude Agent/external-adapter routing. Resolve only the already selected Source/project/global layout named by the kernel and restore missing obligations after interruption or compaction without rereading unchanged available content. These procedures add no user authority or host capability.
 
+## Critical review checkpoints
+
+For a critical checkpoint, pass evidence to the ordinary Codex selector using `--critical-checkpoint-json`. The Lead chooses the work and proves the facts; the selector chooses the exact eligible profile. Do not turn a routine task into a critical one or create a scheduler.
+
+| Checkpoint | Input evidence | Assigned role |
+| --- | --- | --- |
+| `diagnosis` | Competing causal hypotheses and observations for a costly or cross-cutting defect | Independent `architecture-reviewer` |
+| `formulation` | An accepted request for a new mathematical/physical model or algorithm, not implementation of an already accepted method | `computational-scientist` for a model, `algorithm-scientist` for an algorithm; assign independent review to a different agent |
+| `plan` | Accepted plan before dependent work; shared ownership, contract impact, or costly failure | Independent `architecture-reviewer` |
+| `audit` | A standalone architecture/audit request with broad coverage or another qualifying risk; no release required | Independent `architecture-reviewer` |
+| `delivery` | Critical delivery evidence before reporting review complete | Independent `architecture-reviewer` |
+
+Pass `checkpoint`, `artifactSha256` (lowercase SHA-256 of the reviewed artifact or exact evidence manifest), `risks`, and boolean `materialDissent`. Risk values are `cross-owner`, `shared-contract`, `costly-failure`, and `broad-surface` for the standalone audit checkpoint. No risk means no extra critical review. For the formulation producer, use `formulationKind` (`mathematical-physical-model` or `algorithm`); the accepted new formulation itself qualifies that producer assignment. Dissent belongs to independent review, not the producer assignment.
+
+High is the default. Use Extra High directly for evidence-backed `complexityFactors`: `coupled-contracts`, `method-uncertainty`, or `hard-to-reverse`; or for unresolved consequential `materialDissent` on an independent review. No cheaper attempt is required. Record the actual evidence, not just the selected category, in the existing work or review record.
+
+Use the existing `--ordinary-native-action describe` and `resolve` sequence with genuine host observation, constraints, and launch approval. Omit manual role, task and model controls for this option. Route conflicts or missing approval leave the dependent assignment unresolved, with no silent substitute; unrelated work continues. The selector never launches a model or changes the main-session choice.
+
+Record the checkpoint/artifact key, exact request and resolution, and actual runtime identity when observed. Reuse accepted independent evidence only for the same artifact, checkpoint and applicable scope; a material change or evidenced consequential dispute can justify re-review. The producer's result does not count as independent acceptance. Preserve existing specialist, publication and human gates.
+
 ## Native Astra task-dependent route
 
 GPT-6.2 Astra is an optional native-host model choice, not a profession or universal default. Apply the shared Task-first dispatch economics owner: Sol 6.2 High for ordinary coding, Luna 6 Extra high for eligible bounded mechanics, Terra 6.1 High as a task-fit candidate, and Astra 6.2 High/Extra high directly for admitted scientific formulation, complex audit, architecture or security. Current exact profile membership and host controls determine availability, not a model name alone. Genuine task-scoped Astra High/Extra high authorization may cover repeated attempts within unchanged bounds; Max remains exact-attempt approved. Separate launch, spending, provider and parent permissions still bind. Astra Medium retains exact-launch approval; Low is excluded. Catalog Ultra/default metadata creates no inferred policy mapping or consent.
