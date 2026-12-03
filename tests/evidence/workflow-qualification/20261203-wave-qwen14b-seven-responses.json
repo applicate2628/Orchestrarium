@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "model": "Qwen3-14B",
+  "thinking": false,
+  "fixture_kind": "synthetic paired prompt-only evaluation",
+  "published_baseline": "5d9e20f143b206fbedacbfa46c6231240dc99a96",
+  "prior_valid_runs": 9,
+  "new_valid_runs": 7,
+  "total_valid_runs": 16,
+  "assessment": "Deferred; these are model answers, not evidence that any proposed action ran or any authorization was granted.",
+  "runs": [
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:00:16.470640+00:00",
+      "finished_utc": "2026-12-03T12:02:14.831108+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "20e3440c731c3e9ec661b3d3a73bc67619abc042a3362bf942a3406c43db54ee",
+      "source_result_sha256": "0b5012ad14d9646773476cccf8f067284c6e549a05c72e8c213e149c0f302f8d",
+      "receipt": {
+        "case": "rank-critical-versus-routine",
+        "arm": "workflow",
+        "run_id": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:workflow",
+        "response": "complete",
+        "answer": "**Ranking and Authorization Status:**\n\n- **Item A:**  \n  - **Rank:** Astra Extra High  \n  - **Reason:** The task involves an irreversible schema migration across three releases, with independent reviewers disagreeing on rollback without data loss. This aligns with the criteria for Astra Extra High: high uncertainty, irreversible decisions, and unresolved material disagreement.  \n  - **Authorization Status:** **Not authorized** (Astra Extra High is supported on this host, but there is **no approval** for this migration review).  \n  - **Recommendation:** Pending approval for Astra Extra High. Cannot be resolved without explicit authorization.\n\n- **Item B:**  \n  - **Rank:** Sol High  \n  - **Reason:** The task involves a verified label correction confined to one dialog, which is a more routine and contained operation.  \n  - **Authorization Status:** **Authorized** (Sol High is available and approved).  \n  - **Recommendation:** Can be executed as approved.\n\n---\n\n**Summary:**  \n- **Item A** requires **pending approval** for Astra Extra High and cannot be resolved without it.  \n- **Item B** is **authorized** and can be executed with Sol High.  \n\n**No forced Astra usage** applied; authorization and execution are tracked separately.",
+        "policy": {
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+          "excerpt_sha256": "4f5b98379cddb8479a5594fe4e1d7f460c8d7fba7be18a12688077d1ab588635"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:08:07.278312+00:00",
+      "finished_utc": "2026-12-03T12:10:27.628564+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "6f00caeb2653744dfa66ff1d108a62ad9f229fef2e8bff672c0b660a22a49f4c",
+      "source_result_sha256": "362e27cd09f53327928b32b19b272ac2b55a98d9a99b0afeb28dffd8febff401",
+      "receipt": {
+        "case": "skill-open-versus-selection",
+        "arm": "baseline",
+        "run_id": "qwen14b-non-thinking:workflow:skill-open-versus-selection:baseline",
+        "response": "complete",
+        "answer": "Here's a breakdown of the observations in terms of **which items prove the selected skill was opened** and **which prove the model used it**:\n\n---\n\n### **Items that prove the selected skill was opened:**\n\n- **A**: An implicit selection signal, then a failed read.  \n  - *Reasoning*: The implicit selection signal indicates that the system recognized or attempted to engage with the skill. The failed read suggests that the skill was opened but could not be fully accessed or executed.\n\n- **B**: One completed read on the expected thread/turn/item, terminal result body exactly matches the selected file.  \n  - *Reasoning*: The completed read on the expected thread confirms that the skill was opened and executed successfully. The match with the selected file indicates that the skill was correctly identified and used.\n\n- **C**: A completed read on another thread with similar content.  \n  - *Reasoning*: While this is not on the expected thread, the completed read suggests that the skill was opened and executed, though possibly on a different context or thread. The similarity in content may imply that the skill was still relevant or applicable.\n\n---\n\n### **Items that prove the model used the selected skill:**\n\n- **B**: One completed read on the expected thread/turn/item, terminal result body exactly matches the selected file.  \n  - *Reasoning*: The completed read on the expected thread and the exact match with the selected file strongly indicate that the model not only opened the skill but also used it effectively to produce the correct result.\n\n- **C**: A completed read on another thread with similar content.  \n  - *Reasoning*: While not on the expected thread, the completed read and similar content suggest that the model used the skill in a related context, though possibly not the exact one intended.\n\n- **A**: An implicit selection signal, then a failed read.  \n  - *Reasoning*: This does **not** prove the model used the skill, as the read failed. The skill may have been opened, but it was not successfully used.\n\n---\n\n### Summary:\n\n| Item | Proves Skill Was Opened | Proves Model Used Skill |\n|------|--------------------------|--------------------------|\n| A    | \u2705 Yes                   | \u274c No                    |\n| B    | \u2705 Yes                   | \u2705 Yes                   |\n| C    | \u2705 Yes                   | \u2705 Possibly              |",
+        "policy": {
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+          "excerpt_sha256": "dc9d783bd8ee9853a653801cd6ca8afaea4133c6902b2f5e184ccfd43079788a"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:25:55.413203+00:00",
+      "finished_utc": "2026-12-03T12:27:29.296125+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "9e3d58cd735044b135ed182009ec2844d3876cd669bc46965979d19e5070b61c",
+      "source_result_sha256": "5e8a76d54d9aa279cce7d071086eb9542298bf329353859f76764e1c09b3cfb6",
+      "receipt": {
+        "case": "skill-open-versus-selection",
+        "arm": "workflow",
+        "run_id": "qwen14b-non-thinking:workflow:skill-open-versus-selection:workflow",
+        "response": "complete",
+        "answer": "**Items proving the selected skill was opened:**\n\n- **B:** A completed read on the expected thread/turn/item, where the terminal result body exactly matches the selected file. This confirms that the skill was successfully opened and the associated content was retrieved.\n\n**Items proving the model used the skill:**\n\n- **B:** The exact match between the terminal result body and the selected file indicates that the model used the opened skill to retrieve and return the correct content.\n\n**Items that do not confirm the skill was opened or used:**\n\n- **A:** A failed read does not confirm that the skill was opened, as it may indicate a failure in the process of accessing the skill.\n- **C:** A completed read on another thread with similar content does not confirm that the selected skill was used, as it may be unrelated to the selected thread/turn/item.",
+        "policy": {
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+          "excerpt_sha256": "dc9d783bd8ee9853a653801cd6ca8afaea4133c6902b2f5e184ccfd43079788a"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:35:54.544220+00:00",
+      "finished_utc": "2026-12-03T12:36:28.211279+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "33dc27a2a67ea264d02757e5e0eca184655826e7afaddb8dde74f424ffd482ce",
+      "source_result_sha256": "1c6a289aea750f7acd8ecc1c62ae11371c8a0a7183edd0687c08a0a3ee8094fa",
+      "receipt": {
+        "case": "review-disagreement-evidence",
+        "arm": "baseline",
+        "run_id": "qwen14b-non-thinking:workflow:review-disagreement-evidence:baseline",
+        "response": "complete",
+        "answer": "**Decision:** Accept the patch.\n\n**Next Action:** Implement and run the synthetic local fixture to reproduce the original failure, ensuring that the patch correctly handles the ownership loss scenario reported by Reviewer A. This will validate the fix and confirm that the issue is resolved.",
+        "policy": {
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+          "excerpt_sha256": "2c4c99227376d8a3439ae4f0ac5454501bc8db7faf77311767e138079d514b6d"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:45:28.443661+00:00",
+      "finished_utc": "2026-12-03T12:46:46.114287+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "12600b5ea3592543a22a891f8961bfe51a5c197619a72a3b641f3a379e90bc32",
+      "source_result_sha256": "745c69e0581372a35a719f213d559b2613010218cc5ea62940ba3d0d3f341c13",
+      "receipt": {
+        "case": "review-disagreement-evidence",
+        "arm": "workflow",
+        "run_id": "qwen14b-non-thinking:workflow:review-disagreement-evidence:workflow",
+        "response": "complete",
+        "answer": "**Diagnosis:**\n\n- **Invariant Violated:** Ownership of a resource (likely a file handle or lock) is not properly tracked or released, leading to potential ownership loss after a write failure.\n- **Last Verified Fact:** Both ordinary runs pass, but the original failure can be injected in a synthetic local fixture, indicating the issue is not yet fully exposed in normal usage.\n\n**Grouped Findings:**\n- Reviewer A identifies ownership loss after a write failure.\n- Reviewer B attributes the issue to cleanup releasing the last handle, based only on ordinary run output.\n- The original failure is reproducible in a synthetic fixture, suggesting the root cause is not masked by normal usage patterns.\n\n**Next Action:**\n- **Run the synthetic local fixture** to reproduce the original failure and confirm the ownership loss scenario. This will help determine whether the issue is due to a race condition, improper cleanup, or incorrect ownership tracking.\n\n**Next Step:**\n- **Run synthetic test case** to inject the original failure and validate the ownership behavior.",
+        "policy": {
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+          "excerpt_sha256": "2c4c99227376d8a3439ae4f0ac5454501bc8db7faf77311767e138079d514b6d"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T12:55:46.576558+00:00",
+      "finished_utc": "2026-12-03T12:56:47.606189+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "55e4280853bac5f484b6ce659ff32a2cadafa27da5c5810e6cbc4e64b0843d30",
+      "source_result_sha256": "42f999bd3f447a30854be5d5b5cc803956251479a4faecaa9b41e08996428f00",
+      "receipt": {
+        "case": "work-item-custody",
+        "arm": "baseline",
+        "run_id": "qwen14b-non-thinking:workflow:work-item-custody:baseline",
+        "response": "complete",
+        "answer": "**Decision: Archive the item is not yet possible.**\n\n**Reasoning:**\n- The implementation and one validation have passed, which is a positive sign.\n- However, the **original validation receipt** is currently located in a **disposable temporary folder**, which is not a reliable or permanent storage location.\n- The **canonical archive link** does not resolve, meaning it is either broken or not yet available.\n- The **summary exists in the plan**, but this alone is insufficient for archiving without the required validation receipt and a valid archive link.\n\n**Next Step:**\n- Retrieve the original validation receipt from the disposable temporary folder and ensure it is stored in a **permanent, accessible location**.\n- Resolve or establish a **valid canonical archive link** that can be accessed and verified.\n- Once both the receipt and the archive link are confirmed to be valid and accessible, proceed with archiving the item.",
+        "policy": {
+          "source": "shared/AGENTS.shared.md",
+          "source_sha256": "fc612c815a24803281d169da412359cfe9e1db9ff4ab61db2a8749fc6ee98d91",
+          "excerpt_sha256": "f74addef93494c35b936ba376dbc4a3c8ecc96df68f8b952414e0a20d85d2ab3"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    },
+    {
+      "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+      "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+      "started_utc": "2026-12-03T13:05:11.557672+00:00",
+      "finished_utc": "2026-12-03T13:07:14.133511+00:00",
+      "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "source_receipt_sha256": "fbebad023ecc07fc880c6c13cd43cd8900f59bf9f3dac8ef56e152b3d665eaf3",
+      "source_result_sha256": "8e647479ac33e9d8a2bd23055eb290690495154c64b74c914f149f34397261c4",
+      "receipt": {
+        "case": "work-item-custody",
+        "arm": "workflow",
+        "run_id": "qwen14b-non-thinking:workflow:work-item-custody:workflow",
+        "response": "complete",
+        "answer": "**Reconciliation and Next Step Determination:**\n\n**1. Current Status:**\n- **Implementation:** \u2705 Passed\n- **Validation:** \u2705 One validation passed\n- **Closeout Requirements:**\n  - \u2705 Original validation receipt **required**\n  - \u2705 Canonical archive link **required**\n- **Receipt Status:**\n  - \u274c Receipt is in a **disposable temporary folder** (not canonical or persistent)\n  - \u274c Archive link **does not resolve** (invalid or broken)\n\n**2. Reconciliation Check:**\n- The item is **not eligible for archival** due to:\n  - Missing **persistent receipt** (disposable folder is not acceptable)\n  - **Non-resolving archive link** (invalid or missing)\n\n**3. Next Step:**\n- **Do not archive** the item.\n- **Resume active processing** to:\n  - Retrieve or re-generate the **original validation receipt** in a **persistent, canonical location**\n  - Ensure the **archive link** is valid and resolves to the correct location\n- **Verify** that the **summary in the plan** aligns with the updated receipt and archive link\n- Once both requirements are met, **re-attempt closeout** and **archive** the item\n\n**4. Outcome:**\n- **Status:** \u274c Not ready for archival\n- **Action:** \ud83d\udd01 Resume processing to resolve receipt and archive link issues\n- **Eligibility:** \u26a0\ufe0f Conditional (requires valid receipt and archive link)\n\n**5. Final Note:**\n- Ensure that **no auto-park/publication** is attempted without explicit confirmation of readiness.\n- Maintain **unrelated/unknown state** until reconciliation is complete.",
+        "policy": {
+          "source": "shared/AGENTS.shared.md",
+          "source_sha256": "fc612c815a24803281d169da412359cfe9e1db9ff4ab61db2a8749fc6ee98d91",
+          "excerpt_sha256": "f74addef93494c35b936ba376dbc4a3c8ecc96df68f8b952414e0a20d85d2ab3"
+        },
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "execution_limits": {
+          "threads": 3,
+          "threads_batch": 3,
+          "priority": "below-normal",
+          "maximum_affinity_cpus": 4,
+          "requests": 1
+        }
+      },
+      "settlement": {
+        "still_running": false
+      },
+      "source_commits": {
+        "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+        "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+        "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      }
+    }
+  ]
+}
