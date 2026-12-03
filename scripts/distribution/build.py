@@ -198,7 +198,8 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
           runtime_evidence: Path | None = None, publication_matcher: Path | None = None,
           publication_matcher_sha256: str | None = None,
           publication_matcher_notices: Path | None = None,
-          publication_matcher_notices_sha256: str | None = None) -> Path:
+          publication_matcher_notices_sha256: str | None = None,
+          native_reminder: Path | None = None, native_reminder_sha256: str | None = None) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
     matcher_record = None
@@ -215,6 +216,15 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
             publication_matcher.absolute(), publication_matcher_sha256)
         publication_matcher_notices = launcher.verify_publication_matcher_notices(
             publication_matcher_notices.absolute(), publication_matcher_notices_sha256)
+    reminder_record = None
+    if native_reminder is not None or native_reminder_sha256 is not None:
+        if matcher_record is not None or native_reminder is None or native_reminder_sha256 is None:
+            raise ValueError('Development reminder requires its own explicit, qualified payload')
+        launcher = _launcher_module()
+        reminder_record = launcher.native_reminder_record(target, native_reminder_sha256)
+        native_reminder = launcher.verify_windows_x64_native_executable(
+            native_reminder.absolute(), native_reminder_sha256, label='Native reminder'
+        )
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -267,6 +277,13 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         notice_output = output / launcher.PUBLICATION_MATCHER_NOTICES
         _copy_leaf(publication_matcher_notices, notice_output)
         launcher.verify_publication_matcher_notices(notice_output, publication_matcher_notices_sha256)
+    if reminder_record is not None:
+        selected = output / reminder_record['path']
+        selected.parent.mkdir()
+        _copy_leaf(native_reminder, selected)
+        launcher.verify_windows_x64_native_executable(
+            selected, reminder_record['sha256'], label='Native reminder'
+        )
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -284,6 +301,9 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         manifest['schemaVersion'] = 4
         manifest['publicationMatcher'] = matcher_record
         manifest['publicationMatcherNoticesSha256'] = publication_matcher_notices_sha256
+    if reminder_record is not None:
+        manifest['schemaVersion'] = 5
+        manifest['nativeReminder'] = reminder_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output

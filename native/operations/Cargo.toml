@@ -18,6 +18,10 @@ name = "line_index_bench"
 path = "tests/line_index_bench.rs"
 
 [dependencies]
+serde_json = { version = "=1.0.149", optional = true }
+serde = { version = "=1.0.228", features = ["derive"], optional = true }
+rayon = { version = "=1.12.0", optional = true }
+pcre2 = { version = "=0.2.11", optional = true }
 gix-hash = { version = "=0.28.1", default-features = false, features = ["sha1", "sha256"] }
 gix-object = { version = "=0.66.1", default-features = false, features = ["sha1", "sha256"] }
 
@@ -27,3 +31,22 @@ path = "tests/publication_line_index.rs"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Memory"] }
+
+[features]
+reminder-cli = []
+publication-cli = ["dep:pcre2", "dep:rayon", "dep:serde", "dep:serde_json"]
+
+[[bin]]
+name = "orche-native"
+path = "src/main.rs"
+required-features = ["reminder-cli"]
+
+[[test]]
+name = "reminder_cli"
+path = "tests/reminder_cli.rs"
+required-features = ["reminder-cli"]
+
+[[test]]
+name = "publication_cli"
+path = "tests/publication_cli.rs"
+required-features = ["reminder-cli", "publication-cli"]
