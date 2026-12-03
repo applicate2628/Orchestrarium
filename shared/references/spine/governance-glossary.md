@@ -22,7 +22,6 @@ Terms, abbreviations, role names, status labels, and provider names used across 
 - `hand-roll`: implement custom logic from scratch instead of using an existing repo mechanism, framework feature, installed dependency, or mature optimized library/tool.
 - `invariant`: a rule that must remain true across all relevant states.
 - `kostyl`: a workaround or crutch that hides a symptom without correcting the root-cause logic; allowed only as an explicitly-labeled `WORKAROUND`.
-- `KISS`: named only as an example of a vague slogan that needs an operational rule before becoming governance.
 - `local special case`: an implementation that handles one visible example while leaving the owner-level class undefined or inconsistent.
 - `Markdown`: a lightweight markup format used for repository documentation.
 - `mature optimized library/tool`: a maintained external solution with enough adoption, documentation, versioning, compatibility evidence, and fit for the task's correctness/performance constraints.
@@ -44,7 +43,27 @@ Terms, abbreviations, role names, status labels, and provider names used across 
 - `UX`: User Experience; usability, flow, comprehension, and interaction quality.
 - `visual artifact`: an image, diagram, drawing, render, chart, plot, screenshot, CAD/exported drawing, or similar visible output.
 - `WORKAROUND`: the required commit label for a kostyl, disclosing the named-but-unfixed root cause, scope, and lifetime.
-- `YAGNI`: named only as an example of a vague slogan that needs an operational rule before becoming governance.
+
+## Design and review principles
+
+Use these questions to apply the existing architecture, ownership, and usability rules. They do not create new gates, required layers, or exceptions to a contract.
+
+| Principle | Review question |
+| --- | --- |
+| **S** ? Single Responsibility Principle | What is this boundary's responsibility, and which distinct reasons to change belong to another owner? |
+| **O** ? Open/Closed Principle | Can a supported variation use a justified extension point without changing stable behavior? Do not add a speculative seam. |
+| **L** ? Liskov Substitution Principle | Does a drop-in replacement preserve observable results, preconditions, errors, and other promised guarantees? |
+| **I** ? Interface Segregation Principle | Does each client depend only on the operations it needs? Split an interface only where the client contracts differ. |
+| **D** ? Dependency Inversion Principle | Does policy depend on the contract it needs rather than a concrete I/O, vendor, or framework detail? Add an abstraction only when it earns that responsibility. |
+| **KISS** ? Keep It Simple, Stupid | What is the simplest option that meets the full contract, including failure cases? A short patch that hides complexity is not a simpler solution. |
+| **DRY** ? Don't Repeat Yourself | Does a rule or fact have one authoritative owner? Similar-looking code with independent reasons to change need not share an implementation. |
+| **YAGNI** ? You Aren't Gonna Need It | What accepted requirement or evidence justifies this feature, layer, or extension point now? |
+| **POLA** ? Principle of Least Astonishment | Does the action match its label, scope, and visible effects? A check must not silently become a repair. |
+| **CQS** ? Command?Query Separation | Does the query leave domain state unchanged and the command make its effects explicit? A command may return a receipt or outcome. |
+| **GRASP** ? General Responsibility Assignment Software Patterns | Which owner has the information, authority, and lifecycle needed to preserve the guarantee with low coupling? |
+| **SSOT** ? Single Source of Truth | Which source decides the fact, and how do readers distinguish current projections from stale copies? |
+
+SOLID groups the first five principles. Use the existing [architecture layering guidance](../architecture-layering-hygiene.md) for concrete design checks and the [general-case rule](general-case-over-local-symptoms.md) for verification at the owning boundary.
 
 ## Engineering-hygiene working definitions
 

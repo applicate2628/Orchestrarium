@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Add an on-demand architecture glossary for SOLID and seven related design principles. The review questions clarify how to apply existing rules without adding gates or mandatory layers.
+
 - Bug investigations now treat the reported case as the starting point for checking the full supported defect class. Record credible neighboring defects and route distinct causes separately, so a narrow report neither hides findings nor authorizes unrelated edits.
 
 - Clarify the existing general-case rule: identify the invariant before picking a design or fix, find its owner, and verify both the reported and sibling scenarios. The same guarantee uses one mechanism even when inputs or settings differ. Use the existing acceptance record to distinguish a passing example from proof that the wider behavior is covered. Verify the guarantee at the affected consumer boundary during interruption and replacement when applicable; successful recovery does not prove continuity. Apply the same evidence rule through existing diagnosis, planning, test and QA handoffs, including admitted quick fixes, with no additional artifact or stage.
