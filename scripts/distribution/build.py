@@ -199,12 +199,22 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
           publication_matcher_sha256: str | None = None,
           publication_matcher_notices: Path | None = None,
           publication_matcher_notices_sha256: str | None = None,
-          native_reminder: Path | None = None, native_reminder_sha256: str | None = None) -> Path:
+          native_reminder: Path | None = None, native_reminder_sha256: str | None = None,
+          native_operations: tuple[Path, str, Path, str] | None = None) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
     matcher_record = None
     native_options = (publication_matcher, publication_matcher_sha256,
                       publication_matcher_notices, publication_matcher_notices_sha256)
+    operations_record = None
+    if native_operations is not None:
+        if any(value is not None for value in (*native_options, native_reminder, native_reminder_sha256)):
+            raise ValueError('Combined native operations cannot include standalone native members')
+        executable, digest, operation_notices, notice_digest = native_operations
+        executable, operation_notices = executable.absolute(), operation_notices.absolute()
+        launcher = _launcher_module()
+        operations_record = launcher.native_operations_record(target, digest, notice_digest)
+        launcher.verify_native_operations(executable, operation_notices, operations_record)
     if any(value is not None for value in native_options):
         if (any(value is None for value in native_options)
                 or type(publication_matcher_notices_sha256) is not str
@@ -284,6 +294,13 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         launcher.verify_windows_x64_native_executable(
             selected, reminder_record['sha256'], label='Native reminder'
         )
+    if operations_record is not None:
+        selected = output / operations_record['path']
+        selected.parent.mkdir()
+        notice_output = output / launcher.PUBLICATION_MATCHER_NOTICES
+        _copy_leaf(executable, selected)
+        _copy_leaf(operation_notices, notice_output)
+        launcher.verify_native_operations(selected, notice_output, operations_record)
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -304,6 +321,9 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     if reminder_record is not None:
         manifest['schemaVersion'] = 5
         manifest['nativeReminder'] = reminder_record
+    if operations_record is not None:
+        manifest['schemaVersion'] = 6
+        manifest['nativeOperations'] = operations_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output

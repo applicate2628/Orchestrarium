@@ -245,6 +245,87 @@ class SdkDistributionTests(unittest.TestCase):
             self.assertEqual(self.launcher.main(["--permanent-runtime", "--dry-run"]), 0)
             self.assertEqual(child.call_args.args[1], ["python", "-I", "-B", "install.py", "--dry-run"])
 
+    def _windows_distribution_inputs(self, root):
+        import hashlib
+
+        source, runtime, output, notices, _ = self._bundle_inputs(root)
+        (runtime / "bin" / "python3").rename(runtime / "python.exe")
+        evidence = root / "evidence.json"
+        evidence.write_text(json.dumps({
+            "schemaVersion": 2, "target": "windows-x64",
+            "runtimeProfile": "cpython-stdlib-only",
+            "runtime": self.builder._payload_inventory(runtime),
+            "notices": self.builder._payload_inventory(
+                notices, self.builder._notice_selection(notices, "windows-x64")
+            ),
+        }), encoding="utf-8")
+        binary = root / "compiled.exe"
+        image = windows_x64_test_image()
+        binary.write_bytes(image)
+        digest = hashlib.sha256(image).hexdigest()
+        notice = root / "notice.txt"
+        notice.write_bytes(f"Combined operations fixture\nArtifact SHA-256: {digest}\n".encode())
+        return source, runtime, output, evidence, binary, digest, notice
+
+    def test_combined_package_retains_one_executable_with_bound_notices(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
+            notice_digest = hashlib.sha256(notice.read_bytes()).hexdigest()
+            self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                               runtime_evidence=evidence, native_operations=(binary, digest, notice, notice_digest))
+            with patch.object(self.launcher, "current_target", return_value="windows-x64"):
+                manifest = self.launcher._manifest(output)
+                self.assertEqual(manifest["schemaVersion"], 6)
+                self.assertEqual(manifest["nativeOperations"], {
+                    "path": self.launcher.REMINDER_PATH, "sha256": digest, "noticesSha256": notice_digest,
+                })
+                self.assertTrue({"publicationMatcher", "nativeReminder"}.isdisjoint(manifest))
+                self.launcher.resolve_launch(output, output / "python/python.exe")
+                retained = root / "retained"
+                self.launcher.retain_bundle(output, retained)
+                self.assertEqual(self.launcher._manifest(retained), manifest)
+                self.assertEqual({p.name for p in (retained / "native").iterdir()},
+                                 {"orche-native.exe", "THIRD-PARTY-NOTICES.txt"})
+                self.assertEqual((retained / "native/THIRD-PARTY-NOTICES.txt").read_bytes(), notice.read_bytes())
+                (retained / "native/THIRD-PARTY-NOTICES.txt").write_bytes(b"changed notice")
+                with self.assertRaisesRegex(ValueError, "notices"):
+                    self.launcher.resolve_launch(retained, retained / "python/python.exe")
+
+    def test_combined_package_refuses_wrong_notice_binding_and_mixed_modes_before_output(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
+            good = hashlib.sha256(notice.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "standalone"):
+                self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, good),
+                                   native_reminder=binary, native_reminder_sha256=digest)
+            self.assertFalse(output.exists())
+            notice.write_bytes(f"Other build\nArtifact SHA-256: {'0'*64}\n".encode())
+            different = hashlib.sha256(notice.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "different executable"):
+                self.builder.build(source, runtime, output, target="windows-x64", release="development",
+                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, different))
+            self.assertFalse(output.exists())
+
+
+def windows_x64_test_image():
+    image = bytearray(90)
+    image[:2] = b"MZ"
+    image[60:64] = (64).to_bytes(4, "little")
+    image[64:68] = b"PE\x00\x00"
+    image[68:70] = (0x8664).to_bytes(2, "little")
+    image[84:86] = (2).to_bytes(2, "little")
+    image[86:88] = (2).to_bytes(2, "little")
+    image[88:90] = (0x20B).to_bytes(2, "little")
+    return image
+
+
 class NativeReminderPreviewTests(unittest.TestCase):
     def test_aliased_native_member_reports_its_actual_role(self):
         import os
@@ -270,14 +351,7 @@ class NativeReminderPreviewTests(unittest.TestCase):
             root = Path(temporary).resolve()
             executable = root / launcher.REMINDER_PATH
             executable.parent.mkdir()
-            image = bytearray(90)
-            image[:2] = b"MZ"
-            image[60:64] = (64).to_bytes(4, "little")
-            image[64:68] = b"PE\x00\x00"
-            image[68:70] = (0x8664).to_bytes(2, "little")
-            image[84:86] = (2).to_bytes(2, "little")
-            image[86:88] = (2).to_bytes(2, "little")
-            image[88:90] = (0x20B).to_bytes(2, "little")
+            image = windows_x64_test_image()
             executable.write_bytes(image)
             digest = hashlib.sha256(image).hexdigest()
             evidence = b"fixture evidence"
