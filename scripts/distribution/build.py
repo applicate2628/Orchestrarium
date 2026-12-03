@@ -305,10 +305,14 @@ def payload_seal(root: Path) -> bytes:
                        sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
 
 
-def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
-    """Verify exact bytes without executing or changing the selected payload."""
+def _require_payload_pin(expected_sha256: str) -> None:
     if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
         raise ValueError('Expected an independently pinned lowercase SHA-256')
+
+
+def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
+    """Verify exact bytes without executing or changing the selected payload."""
+    _require_payload_pin(expected_sha256)
     if hashlib.sha256(seal).hexdigest() != expected_sha256:
         raise ValueError('Payload seal differs from its expected SHA-256')
     if payload_seal(root) != seal:
@@ -317,6 +321,7 @@ def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
 
 def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> None:
     """Verify an independently pinned detached file using bounded reads."""
+    _require_payload_pin(expected_sha256)
     expected = payload_seal(root)
     if hashlib.sha256(expected).hexdigest() != expected_sha256:
         raise ValueError('Bundle payload differs from the independently pinned seal')

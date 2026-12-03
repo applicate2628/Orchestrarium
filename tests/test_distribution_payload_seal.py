@@ -75,6 +75,12 @@ class BundlePayloadSealTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn(b"ordinary single-link", bad.stderr)
 
+    def test_invalid_pin_is_refused_before_payload_or_receipt_read(self):
+        with patch("build.payload_seal", side_effect=AssertionError("payload read")):
+            with patch("build.os.open", side_effect=AssertionError("receipt read")):
+                with self.assertRaisesRegex(ValueError, "pinned lowercase SHA-256"):
+                    verify_payload_seal_file(Path("unused-root"), Path("unused-seal"), "not-a-pin")
+
     def test_wrong_kind_and_wrong_size_are_refused_before_open(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp:
             staging = Path(tmp)
