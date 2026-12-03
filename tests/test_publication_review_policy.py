@@ -156,6 +156,16 @@ def _resign(record: dict[str, object]) -> dict[str, object]:
 
 
 class PublicationReviewPolicyTests(unittest.TestCase):
+    def test_native_path_encodes_validated_bytes_once(self):
+        spelling = os.path.abspath("synthetic-path")
+        encoding = "windows-utf16le" if os.name == "nt" else "posix-bytes"
+        raw = spelling.encode("utf-16-le", errors="surrogatepass") if os.name == "nt" else os.fsencode(spelling)
+        expected = {"pathEncoding": encoding, "pathBase64": base64.b64encode(raw).decode("ascii")}
+        with patch.object(policy.base64, "b64encode", wraps=base64.b64encode) as encode:
+            self.assertEqual(policy._native_path(spelling), expected)
+            encode.assert_called_once_with(raw)
+        self.assertEqual(policy._validate_native_locator(encoding, expected["pathBase64"], "synthetic"), raw)
+
     def test_canonical_encoding_and_applied_set_match_frozen_vectors(self) -> None:
         self.assertEqual(policy.C({"a": 1, "s": "α"}), b'{"a":1,"s":"\\u03b1"}')
         self.assertEqual(

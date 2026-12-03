@@ -1030,12 +1030,41 @@ class TestPublicationSafetyScanner(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 module._tracked_files()
 
-    def test_staged_type_change_fails_closed(self) -> None:
+    def test_staged_type_change_without_verified_index_entry_fails_closed(self) -> None:
         module = _load_canonical_scanner("_staged_type_change")
         type_change = subprocess.CompletedProcess([], 0, stdout=b"T\0node\0", stderr=b"")
         with mock.patch.object(module, "_run_git", return_value=type_change):
             with self.assertRaises(RuntimeError):
                 module._tracked_files()
+
+    def test_staged_line_coordinates_only_narrow_matching_boundaries(self) -> None:
+        module = _load_canonical_scanner("_staged_coordinate_parity")
+        response = subprocess.CompletedProcess([], 0, stdout=b"M\0node\0", stderr=b"")
+        for blob, expected in ((b"old\r\nnew\n", frozenset({2})),
+                               (b"old\x0bmore\nnew\n", None)):
+            with self.subTest(expected=expected), (
+                mock.patch.object(module, "_run_git", return_value=response),
+                mock.patch.object(module, "_staged_index_binding", return_value=("100644", "b" * 40, b"node")),
+                mock.patch.object(module, "_staged_post_image", return_value=blob),
+                mock.patch.object(module, "_staged_blob_oid", return_value="a" * 40),
+                mock.patch.object(module, "_staged_added_line_numbers", return_value=frozenset({2})),
+            ):
+                self.assertEqual(module._tracked_files()[2]["node"], expected)
+
+    def test_path_and_staged_binary_content_uses_shared_classifier(self) -> None:
+        module = _load_canonical_scanner("_scan_shared_binary_modes")
+        path = "fixture.bin"
+        blob = b"\0ordinary"
+        finding = module.Finding("PS-FINDING-CONTENT", "history-blob", "", 1, "fixture")
+        for mode in ("path", "tracked"):
+            options = {"machine_path_lines_by_path": {path: None}} if mode == "tracked" else {}
+            with self.subTest(mode=mode), mock.patch.object(
+                module, "_binary_content_hits", return_value=[finding],
+            ) as classifier:
+                outcome = module._scan_content_blobs(mode, [path], {path: blob}, lambda _: [], **options)
+                classifier.assert_called_once()
+                self.assertEqual(outcome.kind, "findings")
+                self.assertEqual(outcome.findings[0].subject_kind, mode + "-blob")
 
     def test_staged_modified_diff_failure_fails_closed(self) -> None:
         module = _load_canonical_scanner("_staged_diff_failure")
@@ -1977,6 +2006,67 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                              report["otherFindingsShown"])
             self.assertIn("machine-path", report["otherFindingClassesShown"])
 
+    def test_history_diagnostics_separates_matching_paths_in_distinct_blobs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            label = "synthetic-report-source.txt"
+            oids = set()
+            for suffix in ("first", "second"):
+                self._commit_file(repo, label, self._synthetic_history_message() + "\n" + suffix)
+                oids.add(subprocess.check_output(
+                    [_git(), "-C", str(repo), "rev-parse", "HEAD:" + label], text=True,
+                ).strip())
+            argv = [sys.executable, str(CANONICAL_SCANNER), "--range", "origin",
+                    "main", "--range-source", "claude"]
+            # Keep receiver discovery on the local Git fixture. Fail even
+            # if an optional Python lookup catches the denial.
+            offline = r"""
+import runpy
+import sys
+
+attempts = []
+
+def guard(event, args):
+    if event not in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
+                     "socket.gethostbyname_ex", "socket.sendto"}:
+        return
+    address = args[1] if event in {"socket.connect", "socket.sendto"} else args[0]
+    host = address[0] if isinstance(address, tuple) else address
+    if host not in {"127.0.0.1", "::1"}:
+        attempts.append(event)
+        raise OSError("test denied non-loopback network access")
+
+sys.addaudithook(guard)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    if attempts:
+        raise SystemExit(29)
+"""
+            env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+            regular = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:]], cwd=repo, env=env, capture_output=True, text=True,
+            )
+            diag = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:], "--history-diagnostics"],
+                cwd=repo, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual((regular.returncode, diag.returncode), (1, 1))
+            report = json.loads(diag.stdout)
+            self.assertFalse(report["publicationAuthority"])
+            self.assertEqual(report["receiverObjectAttribution"]["externalApiVisibility"], "not-checked")
+            findings = report["historyMachinePathObjects"]
+            self.assertEqual({row["blobOid"] for row in findings}, oids)
+            self.assertEqual(len(findings), 2)
+            self.assertEqual({row["line"] for row in findings}, {1})
+            self.assertEqual(len({row["pathSha256"] for row in findings}), 1)
+            self.assertEqual(report["unattributedHistoryMachinePathFindingsShown"], 0)
+            self.assertTrue(all(row["class"] == "machine-path" for row in findings))
+            self.assertNotIn(label, diag.stdout + diag.stderr)
+            self.assertNotIn("synthetic", diag.stdout + diag.stderr)
+            self.assertTrue(all(oid not in regular.stdout + regular.stderr for oid in oids))
+
     def test_range_mode_clean_scan_reports_remote_dst_tip_receipt(self) -> None:
         # The exact receipt shape check-git-push-gate.py's SCAN_CLEAN_RANGE_
         # REGEX matches: mode word "range", a non-empty examined count, and
@@ -2008,22 +2098,76 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                         rf"src=claude, tip={tip}\)\n?$",
                     )
 
-    def test_range_mode_empty_range_reports_zero_and_is_not_creditable(self) -> None:
-        # An empty outgoing selection is uncertainty at the publication gate:
-        # it refuses and can never mint a zero-commit clean receipt.
-        for scanner in SCANNERS:
-            with self.subTest(scanner=scanner.parent.parent.name):
-                with tempfile.TemporaryDirectory() as td:
-                    repo = self._init_range_repo(Path(td))
-                    for destination in ("main", "claude"):
-                        with self.subTest(destination=destination):
-                            rc, out, err = self._run_range(
-                                scanner, repo, "origin", destination
-                            )
-                            self.assertEqual(rc, 2, err)
-                            self.assertEqual(out, "")
-                            self.assertIn("PS-MSG-COVERAGE", err)
-                            self.assertNotIn("publication-safety: clean", err)
+    def test_range_mode_equal_destination_is_not_creditable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            tip = subprocess.run(
+                [_git(), "-C", str(repo), "rev-parse", "refs/heads/main"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            for scanner in (CANONICAL_SCANNER, *SCANNERS):
+                with self.subTest(scanner=scanner):
+                    proc = subprocess.run(
+                        [sys.executable, str(scanner), "--range", "origin", "refs/heads/main",
+                         "--range-source", tip],
+                        cwd=repo, capture_output=True, text=True, encoding="utf-8",
+                    )
+                    self.assertEqual(proc.returncode, 3, proc.stderr)
+                    self.assertIn("up-to-date; nothing to scan", proc.stdout)
+                    self.assertNotIn("receipt=", proc.stdout)
+                    self.assertEqual(proc.stderr, "")
+
+    def test_range_mode_unequal_empty_range_still_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            git = _git()
+            self._commit_file(repo, "next.txt", "different receiver tip")
+            subprocess.run([git, "-C", str(repo), "push", "-q", "origin", "HEAD:refs/heads/main"],
+                           check=True, capture_output=True)
+            rc, out, err = self._run_range(CANONICAL_SCANNER, repo, "origin", "main")
+            self.assertEqual(rc, 2, err)
+            self.assertEqual(out, "")
+            self.assertIn("PS-MSG-COVERAGE reason=empty-selection", err)
+
+    def test_equal_range_reports_final_tip_timeout_as_timeout(self) -> None:
+        scanner = _load_canonical_scanner("scanner_equal_range_deadline")
+        tip = "a" * 40
+        selected = scanner.RangeSelection("origin", "main", "HEAD", tip, (), destination_oid=tip)
+        async def selected_range(*args, **kwargs):
+            return selected
+        def timed_out(*args, **kwargs):
+            raise subprocess.TimeoutExpired("fixture", 0)
+        for budget_already_spent in (False, True):
+            with self.subTest(budget_already_spent=budget_already_spent):
+                options = {} if budget_already_spent else {"tip_resolver": timed_out}
+                with mock.patch.object(scanner, "_range_selection", selected_range), contextlib.ExitStack() as stack:
+                    if budget_already_spent:
+                        stack.enter_context(mock.patch.object(scanner, "_remaining_seconds", timed_out))
+                    outcome = asyncio.run(scanner._scan_range_async("origin", "main", lambda _: [], **options))
+                self.assertEqual(outcome.refusal.failure_id, "PS-MSG-READ-TIMEOUT")
+                stdout, _, exit_code = scanner._format_outcome(outcome)
+                self.assertEqual((stdout, exit_code), ("", 2))
+
+    def test_range_acquisition_verifies_object_bytes_before_indexing(self) -> None:
+        scanner = _load_canonical_scanner("scanner_range_object_identity")
+        async def acquire(fmt, kind):
+            oid = "a" * fmt.hex_length
+            selected = scanner.RangeSelection("origin", "main", "HEAD", oid, (oid,), (oid,), fmt)
+            reader = mock.Mock()
+            reader.read = mock.AsyncMock(return_value=scanner.ObjectReadSuccess(
+                oid, oid, kind, b"ordinary fixture bytes"))
+            index = mock.Mock()
+            index.acquisition_targets.return_value = iter(((oid, kind == "commit"),))
+            result = await scanner._acquire_indexed_history(
+                selected, reader, lambda _: [], scanner.CoverageRecorder((oid,)),
+                time.monotonic() + 5, index,
+            )
+            self.assertEqual(result.reason, "object-content-identity")
+            index.record_acquired.assert_not_called()
+        for fmt in (scanner._SHA1_OBJECT_FORMAT, scanner._SHA256_OBJECT_FORMAT):
+            for kind in ("commit", "tree", "blob"):
+                with self.subTest(object_format=fmt.name, kind=kind):
+                    asyncio.run(acquire(fmt, kind))
 
     def test_range_mode_reads_content_at_tip_not_working_tree(self) -> None:
         # O16, the single most important range-mode content-source property:

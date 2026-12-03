@@ -81,3 +81,53 @@ def test_wrong_review_output_and_read_tool_cannot_become_coordination():
     instance, _ = adapter(client)
     result = asyncio.run(instance.execute(req))
     assert result.status != "completed"
+
+
+@pytest.mark.parametrize("mode", ["fresh-handoff", "native-persistent"])
+def test_selected_child_choice_uses_validated_binding_once(tmp_path, monkeypatch, mode):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from sdk_execution import coordination
+
+    req = request(decision_session_mode=mode)
+    selected = base.claude_selection(tmp_path, auth_mode="claude-direct",
+        instructions=provider_prompt.assemble_external_prompt(b"Decision").decode())
+    expected_assignment = json.loads(req.child_choice_json)["assignment_sha256"]
+    count = []
+    original = coordination.validate_child_choice
+
+    def validated(serialized):
+        count.append(serialized)
+        return original(serialized)
+
+    def reject_reparse(*args, **kwargs):
+        pytest.fail("runtime reparsed child choice after canonical validation")
+
+    monkeypatch.setattr(coordination, "validate_child_choice", validated)
+    monkeypatch.setattr(runtime, "json", SimpleNamespace(loads=reject_reparse))
+    record = runtime.selected_sdk_execution(req, selected)
+    assert count == [req.child_choice_json]
+    assert record["childChoiceSha256"] == sha256(req.child_choice_json.encode()).hexdigest()
+    assert record["childAssignmentSha256"] == expected_assignment
+    assert ("decisionSessionMode" in record) == (mode == "native-persistent")
+    assert ("childDecisionContextSha256" in record) == (mode == "fresh-handoff")
+
+
+def test_child_prompt_validates_one_canonical_projection(monkeypatch):
+    from hashlib import sha256
+    from sdk_execution import coordination
+
+    serialized = choice.choice(proposal_results=[])
+    count = []
+    original = coordination.validate_child_choice
+
+    def validated(text):
+        count.append(text)
+        return original(text)
+
+    monkeypatch.setattr(coordination, "validate_child_choice", validated)
+    prompt = json.loads(coordination.child_coordination_payload("operation", None, serialized))
+    assert count == [serialized]
+    assert prompt["child_choice"] == json.loads(serialized)
+    assert prompt["child_choice_sha256"] == sha256(serialized.encode()).hexdigest()
+    assert "Root admission" in prompt["instruction"]

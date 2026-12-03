@@ -268,8 +268,13 @@ def _decode_base64(value: Any, where: str) -> bytes:
 
 
 def _validate_native_locator(encoding: Any, encoded: Any, where: str) -> bytes:
+    if encoding not in ("windows-utf16le", "posix-bytes"):
+        raise PolicyInputError(where + "-encoding")
+    return _validate_native_locator_bytes(encoding, _decode_base64(encoded, where + "-base64"), where)
+
+
+def _validate_native_locator_bytes(encoding: str, raw: bytes, where: str) -> bytes:
     if encoding == "windows-utf16le":
-        raw = _decode_base64(encoded, where + "-base64")
         if not raw or len(raw) % 2:
             raise PolicyInputError(where + "-path")
         try:
@@ -281,7 +286,6 @@ def _validate_native_locator(encoding: Any, encoded: Any, where: str) -> bytes:
             raise PolicyInputError(where + "-absolute")
         return raw
     if encoding == "posix-bytes":
-        raw = _decode_base64(encoded, where + "-base64")
         if not raw.startswith(b"/") or b"\0" in raw:
             raise PolicyInputError(where + "-absolute")
         return raw
@@ -642,8 +646,8 @@ def _native_path(value: Path | str, *, allow_relative: bool = False) -> dict[str
     else:
         encoding = "posix-bytes"
         raw = os.fsencode(spelling)
-    if not allow_relative and not _validate_native_locator(encoding, base64.b64encode(raw).decode("ascii"), "native-path"):
-        raise PolicyInputError("native-path-absolute")
+    if not allow_relative:
+        _validate_native_locator_bytes(encoding, raw, "native-path")
     return {"pathEncoding": encoding, "pathBase64": base64.b64encode(raw).decode("ascii")}
 
 
