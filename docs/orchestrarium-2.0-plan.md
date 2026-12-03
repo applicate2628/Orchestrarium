@@ -1,6 +1,6 @@
 # Orchestrarium 2.0 product plan
 
-Status: December 2 active queue; November 24 source and receiving checkpoints retained. The earlier audit used
+Status: December 3 active queue; November 24 source and receiving checkpoints retained. The earlier audit used
 main `14a4e74a` and the peeled pre-SDK tag `3d8ac64b`. SDK checkpoint `e8edb957`
 was subsequently published; selected-source qualification at `7f9ad79a` and the
 applicable main corrections retain their own evidence below and in
@@ -46,14 +46,13 @@ historical tests are independent states.
 | G | **Rules, skills, project map.** Shared governance/delivery owners, VAK rules and skill [#75](https://github.com/applicate2628/Orchestrarium/pull/75). | Rules-only delivery can proceed separately where receiving can be verified. | Short invariant-based rules and on-demand guidance, no historical duplicate as authority. Generate the Lead-facing map from real decision output with source/proposed/installed labels. Keep the current HTML a prototype until checked, not a second authority. The VAK path accepts incomplete sets, requires two-sided evidence for material externally sourced or normative conclusions (document anchor and exact supporting passage, page plus clause when paginated; normative and formal claims require the operative official edition). Verify codes, official quoted names and journal status at the relevant date, formulas and cross-document consistency; test artifact and installed client separately. |
 | H | **Integration, tests, release and closeout.** Lead owns composition; QA and independent reviewers own acceptance; the installer and target owner provide receiving evidence, Lead decides closure, and the archivist handles delegated archive mechanics. | Per-slice checks below; do not batch an urgent accepted fix behind unrelated blockers. | Check exact integrated revision and risk-dependent contracts; use normal publication and verify ref/PR readback. Roll out promptly as each target is ready; Wave has priority, not veto power over other independent targets. A genuinely shared registration changes only after all its consumers have exact retained bytes; host-native trust is per machine. Ticket closure uses each ticket's promise: source, publish, install and observed use are separate; never require a wider receiving surface than promised. |
 
-**Current release evidence.** Remote draft heads checked: #70 `c785fbfc`, #71
-`b7049b41`, #72 `8eecef9f`, #73 `bbb4fe69`, #74 `972b73a9`. A matching
+**Current release evidence.** Remote heads checked: #70 `6eba8062`, #71
+`b7049b41`, #72 `8eecef9f`, #73 `bbb4fe69`, #74 `972b73a9`, and #75 `fcf8997a`. A matching
 published candidate is not proof of install. Do not repeat #72's isolated
 missing-status/scope checks without changed inputs; real closes remain separate.
 #70's tested tree `3d514a8b` was recovered intact as local commit `d60735d8`
-on the unchanged draft base; this is not a published update. Existing exact-tree
-tests are reusable; normal publication and actual Wave receiving remain.
-The independently shippable scanner composition is local at `6eba8062` (tree
+on the then-current draft base. Existing exact-tree tests are reusable.
+The independently shippable scanner composition is published at `6eba8062` (tree
 `c0239039`, retained matcher `2543fa2e`). On ASUS the native Windows slice
 passed 113 tests and 162 subchecks, with eight skips. Two cases failed before
 execution because the embedded Python did not have the repository root on its
@@ -63,8 +62,8 @@ all three installed scanner projections match the source. The installed
 native Git callback accepted a clean transfer and refused a synthetic finding
 without changing the local receiver in both SHA-1 and SHA-256. A repeated
 push remained non-creditable. All six installed range checks report an exact
-equal tip as informational (exit 3, no receipt). Next: normal approved
-publication and Wave receiving; neither is proved by the isolated fixture.
+equal tip as informational (exit 3, no receipt). Wave active receiving is
+still separate; the isolated fixture did not update the active runtime.
 
 **Standalone scanner notice correction before shipment.** The isolated V4
 manifest and file hashes match, but the notice document names matcher
@@ -91,9 +90,9 @@ Isolated normal Codex project preview/apply both exited 0. Both SHA-1 and
 SHA-256 native Git callbacks accepted the clean file-only transfer and
 blocked a synthetic finding without altering the receiver; exact equal
 tips returned exit 3/no receipt and no transfer. The corrected package
-supersedes the mismatched development bundle. Next: approved GitHub
-publication and ordinary Wave activation with exact scope; the local
-fixture did not change active hooks or remote refs.
+supersedes the mismatched development bundle. The source is published;
+ordinary Wave activation with exact scope remains. This isolated fixture
+did not change the active hooks.
 
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
