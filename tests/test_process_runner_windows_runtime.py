@@ -228,6 +228,48 @@ def test_windows_environment_block_limit_is_checked_before_launch() -> None:
     assert captured.value.terminal_stage == "request-validation"
 
 
+def test_windows_pipe_preparation_finishes_before_target_resume(tmp_path, monkeypatch):
+    """A failed native pipe transfer settles an unresumed child."""
+    import msvcrt
+
+    runner = _load_runner()
+    api = runner._WindowsKernelV1()
+    created = resumed = failed_transfer = 0
+    create_process = api.k32.CreateProcessW
+    resume_thread = api.k32.ResumeThread
+    convert_handle = msvcrt.open_osfhandle
+
+    def create(*args):
+        nonlocal created
+        result = create_process(*args)
+        created += int(bool(result))
+        return result
+
+    def resume(*args):
+        nonlocal resumed
+        resumed += 1
+        return resume_thread(*args)
+
+    def convert(*args):
+        nonlocal failed_transfer
+        if created and not failed_transfer:
+            failed_transfer += 1
+            raise OSError("injected pipe conversion failure")
+        return convert_handle(*args)
+
+    monkeypatch.setattr(api.k32, "CreateProcessW", create)
+    monkeypatch.setattr(api.k32, "ResumeThread", resume)
+    monkeypatch.setattr(msvcrt, "open_osfhandle", convert)
+    marker = tmp_path / "target-started"
+    result = runner.ProcessRunnerV1(windows_api=api).run(
+        _request(runner, (sys.executable, str(CHILD), "marker", "--marker", str(marker)))
+    )
+    assert (created, failed_transfer, resumed) == (1, 1, 0)
+    assert not marker.exists()
+    assert result.failure_id == "PSV1-ATTRIBUTE-LIST"
+    assert result.resources_closed and result.tree.tree_empty and result.tree.direct_reaped
+
+
 def test_stdout_fd_transfer_failure_closes_taken_descriptor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -298,6 +340,8 @@ def test_resume_thread_one_runs_target(tmp_path: Path) -> None:
         _request(runner, (sys.executable, str(CHILD), "marker", "--marker", str(marker)))
     )
     assert result.outcome == "success"
+    assert result.tree_settlement_first_cause is None
+    assert "treeSettlementFirstCause" not in runner.safe_serialize_result(result)
     assert marker.exists()
 
 
@@ -336,9 +380,27 @@ def test_grandchild_retained_pipe_is_terminated_and_settled(tmp_path: Path) -> N
     started = time.monotonic()
     result = runner.ProcessRunnerV1().run(request)
     assert result.failure_id == "PSV1-TREE-SETTLEMENT"
+    assert result.tree_settlement_first_cause is runner.TreeSettlementCauseV1.READER_DRAIN_DEADLINE
+    assert "treeSettlementFirstCause" not in runner.safe_serialize_result(result)
     assert result.tree.tree_empty is True
     assert result.resources_closed is True
     assert time.monotonic() - started < 8.0
+    # A private caller can project the enum into its terminal record without
+    # treating final cleanup as the first cause or changing the V1 receipt.
+    from dataclasses import asdict
+    from json import dumps, loads
+
+    private_native = asdict(result)
+    first_cause = private_native.pop("tree_settlement_first_cause")
+    terminal = loads(dumps({"native_exit": private_native["target_exit_code"],
+                            "failure_id": private_native["failure_id"],
+                            "tree_settlement_first_cause": first_cause.value,
+                            "resources_closed": private_native["resources_closed"]}))
+    assert terminal == {"native_exit": 0, "failure_id": "PSV1-TREE-SETTLEMENT",
+                        "tree_settlement_first_cause": "reader-drain-deadline",
+                        "resources_closed": True}
+    assert "tree_settlement_first_cause" not in private_native
+
 
 
 def test_concurrent_runs_keep_jobs_capture_and_outcomes_isolated() -> None:
@@ -546,6 +608,7 @@ def test_terminate_failure_is_recorded_without_erasing_primary_failure() -> None
         _request(runner, (sys.executable, str(CHILD), "infinite-writer"), limit=64 * 1024)
     )
     assert result.failure_id == "PSV1-JOB-TERMINATE"
+    assert result.tree_settlement_first_cause is None
     assert result.tree.settlement_state == "AMBIGUOUS"
     assert result.tree.tree_empty is False
     assert result.tree.job_handle_closed is True
@@ -688,6 +751,7 @@ def test_query_failure_denies_tree_empty_success() -> None:
         _request(runner, (sys.executable, str(CHILD), "identity"))
     )
     assert result.failure_id == "PSV1-TREE-SETTLEMENT"
+    assert result.tree_settlement_first_cause is runner.TreeSettlementCauseV1.JOB_CLOSURE_INCOMPLETE
     assert result.tree.tree_empty is False
 
 
@@ -749,3 +813,616 @@ def test_real_broken_stdin_pipe_reports_written_bytes_incomplete() -> None:
     assert result.stdin.complete is False
     assert result.stdin.written_bytes < result.stdin.expected_bytes
     assert result.tree.tree_empty is True
+
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native process exit status")
+def test_signaled_native_exit_259_does_not_poll_as_running() -> None:
+    runner = _load_runner()
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    reads = []
+
+    class Probe:
+        def GetExitCodeProcess(self, *args):
+            ok = native.GetExitCodeProcess(*args)
+            if ok:
+                reads.append(1)
+            return ok
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    request = _request(runner, (sys.executable, "-c", "raise SystemExit(259)"))
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    try:
+        result = owner.run(request)
+        assert result.target_exit_code == 259
+        assert len(reads) <= 2, f"exit status read {len(reads)} times"
+    finally:
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native process signal")
+def test_process_exit_waits_for_readers_without_spinning(monkeypatch) -> None:
+    runner = _load_runner()
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    reader = runner._reader_fd
+    release_reader = threading.Event()
+    exits_while_reader_pending = []
+    timer = threading.Timer(0.35, release_reader.set)
+    timer.daemon = True
+
+    def reader_after_signal(fd, stream, *args):
+        if stream == "stdout":
+            release_reader.wait(3)
+        return reader(fd, stream, *args)
+
+    class Probe:
+        def WaitForSingleObject(self, handle, timeout):
+            result = native.WaitForSingleObject(handle, timeout)
+            if timeout and result == api.WAIT_OBJECT_0 and not release_reader.is_set():
+                exits_while_reader_pending.append(1)
+                if len(exits_while_reader_pending) == 1:
+                    timer.start()
+            return result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    monkeypatch.setattr(runner, "_reader_fd", reader_after_signal)
+    request = _request(runner, (sys.executable, "-c", "print('drained')"))
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    try:
+        result = owner.run(request)
+        assert result.outcome == "success"
+        assert request.capture_sink_binding.bytes_for("stdout").strip() == b"drained"
+        assert 1 <= len(exits_while_reader_pending) <= 20, len(exits_while_reader_pending)
+    finally:
+        timer.cancel()
+        release_reader.set()
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"
+
+
+
+@pytest.mark.parametrize(
+    "mode", ["natural", "cancel", "deadline", "terminate-failed",
+             "owner-before", "owner-after", "owner-after-probe"],
+)
+def test_post_eof_settlement_with_silent_owned_descendant(monkeypatch, mode) -> None:
+    """An empty Job completes normally; an active Job observes request stop."""
+    runner = _load_runner()
+    armed = threading.Event()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    original_query = job_type._active_processes
+    late_owner = mode in {"owner-after", "owner-after-probe"}
+    owner_mode = mode == "owner-before" or late_owner
+    timeout_expected = mode in {"deadline", "owner-after"}
+    lifecycle = None
+
+    def observe_active(self):
+        active = original_query(self)
+        if active and self.poll() is not None:
+            if owner_mode and not armed.is_set():
+                assert lifecycle is not None
+                if late_owner:
+                    while (remaining := request.deadline_monotonic - time.monotonic()) > 0:
+                        time.sleep(remaining)
+                else:
+                    assert time.monotonic() < request.deadline_monotonic
+                lifecycle.request_cancel()
+            armed.set()
+        return active
+
+    monkeypatch.setattr(job_type, "_active_processes", observe_active)
+    delay = 0.5 if mode == "natural" else 30
+    parent = (
+        "import subprocess, sys;"
+        f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({delay})'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+    )
+    request = _request(
+        runner, (sys.executable, "-c", parent),
+        deadline=2.5 if timeout_expected or late_owner else 8.0,
+    )
+    request = runner.dataclasses.replace(
+        request,
+        cancellation_probe=armed.is_set if mode in {"cancel", "terminate-failed", "owner-after-probe"} else None,
+        settle_policy=runner.SettlePolicyV1(5.0 if timeout_expected or late_owner else 2.0),
+    )
+    api = runner._WindowsKernelV1()
+    native = api.k32
+    attempts = []
+
+    class Probe:
+        def TerminateJobObject(self, *args):
+            # Really terminate the owned fixture even when simulating an
+            # inconclusive native result; never leave a child for the host.
+            assert armed.is_set()
+            result = native.TerminateJobObject(*args)
+            attempts.append(result)
+            return 0 if mode == "terminate-failed" else result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    owner = runner.ProcessRunnerV1(windows_api=api)
+    if owner_mode:
+        lifecycle = owner._begin_lifecycle()
+    try:
+        result = owner.run(request, lifecycle=lifecycle)
+        assert armed.is_set(), "never observed a silent live owned process after direct exit"
+        assert result.target_exit_code == 0
+        if mode == "natural":
+            assert not attempts
+            assert result.failure_id is None
+            assert result.outcome == "success"
+            assert result.tree.tree_empty is True
+            assert result.resources_closed
+        elif mode == "terminate-failed":
+            assert attempts and attempts[0]
+            assert result.failure_id == "PSV1-JOB-TERMINATE"
+            assert result.tree.settlement_state == "AMBIGUOUS"
+        else:
+            assert result.tree.tree_empty is True
+            assert result.resources_closed
+            assert attempts and attempts[0]
+            assert result.failure_id == (
+                "PSV1-DEADLINE" if timeout_expected else "PSV1-CANCELLED"
+            )
+            assert result.timed_out is timeout_expected
+            assert result.cancelled is not timeout_expected
+    finally:
+        request.capture_sink_binding.close()
+        closed = owner.close()
+        if mode == "terminate-failed":
+            assert closed.outcome == "failed-unsettled"
+            assert len(closed.unsettled_run_token_sha256) == 1
+        else:
+            assert closed.outcome == "closed"
+
+
+
+@pytest.mark.parametrize("failed_name", ["thread", "job"])
+def test_failed_named_handle_close_keeps_other_evidence(monkeypatch, failed_name) -> None:
+    """An unconfirmed CloseHandle does not make the receipt attest that handle."""
+    runner = _load_runner()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    close_named = job_type._close_handle
+    target = []
+    observed = []
+
+    class API(runner._WindowsKernelV1):
+        def close(self, handle):
+            closed = super().close(handle)
+            if target and handle == target[-1] and not observed:
+                observed.append(closed)
+                return False
+            return closed
+
+    def select_handle(self, name):
+        handle = self._handles[name]
+        if name != failed_name or handle is None or observed:
+            return close_named(self, name)
+        target.append(handle)
+        try:
+            return close_named(self, name)
+        finally:
+            target.pop()
+
+    monkeypatch.setattr(job_type, "_close_handle", select_handle)
+    request = _request(runner, (sys.executable, str(CHILD), "identity"))
+    owner = runner.ProcessRunnerV1(windows_api=API())
+    try:
+        result = owner.run(request)
+        assert observed == [True], "fixture must physically close the injected handle"
+        assert result.outcome == "supervisor-failure"
+        assert not result.resources_closed
+        assert result.tree.primary_thread_closed is (failed_name != "thread")
+        assert result.tree.job_handle_closed is (failed_name != "job")
+    finally:
+        request.capture_sink_binding.close()
+        owner.close()
+
+
+
+def test_final_windows_job_cleanup_reuses_one_absolute_deadline(tmp_path, monkeypatch) -> None:
+    """Time spent collecting direct exit cannot extend the Job cleanup allowance."""
+    runner = _load_runner()
+    job_type = runner._WINDOWS_JOB.WindowsJobProcessV1
+    old_wait = job_type.wait
+    old_settle = job_type.settle
+    marker = tmp_path / "child-entered"
+    observed = {}
+
+    def observe_wait(owner, deadline):
+        if marker.is_file() and owner.pid > 0 and "wait" not in observed:
+            observed["wait"] = deadline
+            time.sleep(0.30)
+        return old_wait(owner, deadline)
+
+    def observe_settle(owner, deadline, **kwargs):
+        if marker.is_file() and owner.pid > 0:
+            observed.setdefault("settle", deadline)
+        return old_settle(owner, deadline, **kwargs)
+
+    monkeypatch.setattr(job_type, "wait", observe_wait)
+    monkeypatch.setattr(job_type, "settle", observe_settle)
+    script = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+    request = _request(runner, (sys.executable, "-c", script))
+    request = runner.dataclasses.replace(request, settle_policy=runner.SettlePolicyV1(0.6))
+    owner = runner.ProcessRunnerV1()
+    try:
+        result = owner.run(request)
+        assert result.outcome == "success" and result.resources_closed
+        assert set(observed) == {"wait", "settle"}
+        assert observed["wait"] == observed["settle"], "final cleanup received a renewed deadline"
+    finally:
+        request.capture_sink_binding.close()
+        assert owner.close().outcome == "closed"
+
+
+
+def test_windows_hook_spool_write_does_not_delay_native_stop(tmp_path) -> None:
+    """The native owner can end the child while an admitted file write is pending."""
+    runner = _load_runner()
+    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    script = tmp_path / "check-hook-health.py"
+    script.write_text(
+        "import time\nprint('controlled', flush=True)\ntime.sleep(4)\n",
+        encoding="utf-8",
+    )
+
+    class GatedSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def write(self, data):
+            entered.set()
+            if not release.wait(7):
+                raise RuntimeError("fixture release guard")
+            return self.raw.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    api = runner._WindowsKernelV1()
+    native = api.k32
+
+    class Probe:
+        def TerminateJobObject(self, handle, code):
+            result = native.TerminateJobObject(handle, code)
+            if result and entered.is_set():
+                stopped.set()
+            return result
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    api.k32 = Probe()
+    exe = Path(sys.executable).resolve()
+    env = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1(windows_api=api) as owner:
+        deadline = time.monotonic() + 2.0
+        request = owner.build_hook_health_request(
+            argv=(str(exe), str(script)), resolved_executable=exe, cwd=str(tmp_path),
+            environment=env, deadline_monotonic=deadline, settle_timeout_seconds=1.0,
+            stdout_spool=GatedSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(1.8), "fixture never entered the admitted spool write"
+                stopped_before_release = stopped.wait(max(0.0, deadline + 0.5 - time.monotonic()))
+            finally:
+                release.set()
+            result = work.result(timeout=6)
+        assert result.failure_id == "PSV1-DEADLINE"
+        assert result.tree.tree_empty is True and result.resources_closed
+        assert stopped_before_release, "native stop waited for unrelated storage completion"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows hook-health output")
+@pytest.mark.parametrize("flush_phase", ["on-time", "reserve", "expired"])
+def test_windows_hook_spool_success_requires_timely_output(tmp_path, flush_phase) -> None:
+    runner = _load_runner()
+    script = tmp_path / "check-hook-health.py"
+    script.write_text("print('controlled', flush=True)\n", encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def flush(self):
+            entered.set()
+            if not release.wait(6.0):
+                raise RuntimeError("fixture release guard")
+            self.raw.flush()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    executable = Path(sys.executable).resolve()
+    environment = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        deadline = time.monotonic() + 3.0
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=environment, deadline_monotonic=deadline,
+            settle_timeout_seconds=0.6, stdout_spool=ControlledSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5), "ordinary flush did not begin before the deadline"
+                if flush_phase != "on-time":
+                    release_at = deadline + (0.8 if flush_phase == "expired" else 0.05)
+                    time.sleep(max(0.0, release_at - time.monotonic()))
+            finally:
+                release.set()
+            result = work.result(timeout=5)
+        assert result.target_exit_code == 0
+        assert result.tree.tree_empty
+        assert result.resources_closed is (flush_phase != "expired")
+        if flush_phase == "expired":
+            assert (result.outcome, result.failure_id, result.timed_out) == (
+                "supervisor-failure", "PSV1-DEADLINE", True,
+            )
+        else:
+            assert (result.outcome, result.failure_id, result.timed_out) == ("success", None, False)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows hook-health output")
+@pytest.mark.parametrize("blocked_operation", ["write", "flush"])
+@pytest.mark.parametrize("observe_only", [False, True], ids=["terminal", "snapshot"])
+def test_windows_hook_spool_deadline_returns_while_io_is_pending(
+    tmp_path, blocked_operation, observe_only, monkeypatch,
+):
+    runner = _load_runner()
+    captures = []
+    capture_class = runner.BoundedCaptureV1
+
+    class ObservedCapture(capture_class):
+        def __init__(self, policy, sink=None):
+            super().__init__(policy, sink)
+            if sink is not None:
+                captures.append(self)
+
+    if observe_only:
+        monkeypatch.setattr(runner, "BoundedCaptureV1", ObservedCapture)
+    script = tmp_path / "check-hook-health.py"
+    script.write_text(
+        "import time\nprint('controlled', flush=True)\n"
+        + ("time.sleep(4)\n" if blocked_operation == "write" else ""),
+        encoding="utf-8",
+    )
+    entered, release, flushed = threading.Event(), threading.Event(), threading.Event()
+    flush_calls = []
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def _stall(self, operation):
+            if operation == blocked_operation:
+                entered.set()
+                if not release.wait(7.0):
+                    raise RuntimeError("fixture release guard")
+
+        def write(self, data):
+            self._stall("write")
+            return self.raw.write(data)
+
+        def flush(self):
+            flush_calls.append(threading.current_thread())
+            self._stall("flush")
+            self.raw.flush()
+            flushed.set()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    executable = Path(sys.executable).resolve()
+    environment = tuple(
+        runner.EnvironmentRowV1(key, os.environ[key])
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    )
+    with (tmp_path / "stdout.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        deadline = time.monotonic() + 3.0
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=environment, deadline_monotonic=deadline,
+            settle_timeout_seconds=0.6, stdout_spool=ControlledSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5), "the controlled regular-file operation did not start"
+                if observe_only:
+                    capture = captures[-1]
+                    assert capture.is_hook_health_spool
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as snapshot_pool:
+                        observation = snapshot_pool.submit(capture.snapshot)
+                        try:
+                            stdout = observation.result(timeout=0.5)["stdout"]
+                            assert stdout.observed_bytes > 0
+                            if blocked_operation == "write":
+                                assert stdout.persisted_bytes == 0
+                                assert stdout.sink_reference is None
+                            else:
+                                assert stdout.persisted_bytes == stdout.observed_bytes
+                        finally:
+                            release.set()
+                    return
+                result = work.result(timeout=max(0.01, deadline + 1.0 - time.monotonic()))
+                assert not raw.closed
+                assert result.failure_id == "PSV1-DEADLINE" and result.timed_out
+                assert result.tree.tree_empty and not result.resources_closed
+                pending = owner.close()
+                assert pending.unsettled_run_token_sha256 == (result.run_token_sha256,)
+            finally:
+                release.set()
+        assert flushed.wait(2.0), "deferred owner did not finish after the fixture released"
+        assert len(flush_calls) == 1
+        assert work.result(timeout=5) is result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ownership")
+@pytest.mark.parametrize(
+    "flush_fails,after_cutoff",
+    [
+        pytest.param(False, False, id="early-cancel"),
+        pytest.param(True, False, id="early-cancel-flush-error"),
+        pytest.param(False, True, id="deadline-before-cancel"),
+    ],
+)
+def test_windows_hook_spool_cancellation_interrupts_wait_not_flush(tmp_path, monkeypatch, flush_fails, after_cutoff):
+    runner = _load_runner()
+    entered, released, cancelled, flushed = (threading.Event() for _ in range(4))
+    request_cancel = runner.RunLifecycleV1.request_cancel
+    cutoff_observed, resume_finalization = threading.Event(), threading.Event()
+    expired_lifecycles = []
+    if after_cutoff:
+        finalize = runner.RunLifecycleV1.finalize_once
+
+        def observe_cutoff(self, deadline, *, deferred_deadline=None):
+            result = finalize(self, deadline, deferred_deadline=deferred_deadline)
+            if deferred_deadline is not None:
+                assert time.monotonic() >= deferred_deadline
+                assert not self.resource_finished_by("capture-sink", deferred_deadline)
+                assert not self.cancelled
+                expired_lifecycles.append(self)
+                cutoff_observed.set()
+                assert resume_finalization.wait(5)
+            return result
+
+        monkeypatch.setattr(runner.RunLifecycleV1, "finalize_once", observe_cutoff)
+
+    def observe(self):
+        request_cancel(self)
+        cancelled.set()
+
+    monkeypatch.setattr(runner.RunLifecycleV1, "request_cancel", observe)
+
+    class HeldSpool:
+        def __init__(self, raw):
+            self.raw = raw
+        def flush(self):
+            entered.set()
+            assert released.wait(15), "fixture release guard"
+            try:
+                if flush_fails:
+                    raise OSError("controlled flush failure")
+                self.raw.flush()
+            finally:
+                flushed.set()
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    script = tmp_path / "check-hook-health.py"
+    script.write_text("print('controlled', flush=True)\n", encoding="utf-8")
+    executable = Path(sys.executable).resolve()
+    env = tuple(runner.EnvironmentRowV1(key, os.environ[key])
+                for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ)
+    with (tmp_path / "output.spool").open("w+b") as raw, runner.ProcessRunnerV1() as owner:
+        request = owner.build_hook_health_request(
+            argv=(str(executable), str(script)), resolved_executable=executable,
+            cwd=str(tmp_path), environment=env, deadline_monotonic=time.monotonic() + 5.0,
+            settle_timeout_seconds=0.5, stdout_spool=HeldSpool(raw), trusted_script=script,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            work = pool.submit(owner.run, request)
+            try:
+                assert entered.wait(2.5)
+                if after_cutoff:
+                    assert cutoff_observed.wait(6)
+                close = pool.submit(owner.close)
+                assert cancelled.wait(1.0)
+                resume_finalization.set()
+                result = work.result(timeout=1.0)
+                if after_cutoff:
+                    assert result.failure_id == "PSV1-DEADLINE" and result.timed_out
+                    assert not result.cancelled
+                    pending = close.result(timeout=2)
+                    assert pending.outcome == "failed-unsettled"
+                    assert pending.unsettled_run_token_sha256 == (result.run_token_sha256,)
+                else:
+                    assert result.failure_id == "PSV1-CANCELLED" and result.cancelled
+                    assert not result.timed_out
+                assert not result.resources_closed
+                assert result.target_exit_code == 0 and result.tree.tree_empty
+                assert not flushed.is_set() and not raw.closed
+            finally:
+                resume_finalization.set()
+                released.set()
+            assert flushed.wait(2.0)
+            if after_cutoff:
+                assert len(expired_lifecycles) == 1
+                assert expired_lifecycles[0].wait_settled(time.monotonic() + 2)
+            closure = owner.close() if after_cutoff else close.result(timeout=7)
+            token = (result.run_token_sha256,)
+            if flush_fails:
+                assert closure.outcome == "failed-unsettled"
+                assert closure.unsettled_run_token_sha256 == token
+            else:
+                assert closure.outcome == "closed"
+                assert closure.settled_run_token_sha256 == token
+                assert not owner.close().settled_run_token_sha256
+        assert work.result() is result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows launch custody")
+@pytest.mark.parametrize("with_receipt", [False, True])
+def test_failed_launch_retains_original_owner_without_retry(monkeypatch, with_receipt):
+    import gc
+    import weakref
+
+    runner = _load_runner()
+    helper = runner._WINDOWS_JOB
+    owner = runner.ProcessRunnerV1()
+    request = _request(runner, (sys.executable, "-c", "pass"))
+    owners = []
+    retries = []
+
+    class Pending:
+        def settle(self, *_args, **_kwargs):
+            retries.append(True)
+            raise AssertionError("uncertain cleanup must not be retried")
+
+    def launch(**_kwargs):
+        pending = Pending()
+        owners.append(weakref.ref(pending))
+        error = helper.WindowsJobError("WJOB-RESUME", "process-resume")
+        error.windows_job_pending_owner = pending
+        if with_receipt:
+            error.windows_job_closure = helper.WindowsJobClosureV1(
+                None, False, False, False, False, ("WJOB-HANDLE-CLOSE",),
+            )
+        raise error
+
+    monkeypatch.setattr(helper.WindowsJobOwnerV1, "launch", staticmethod(launch))
+    try:
+        result = owner.run(request)
+        assert result.failure_id == "PSV1-PROCESS-RESUME"
+        assert not result.resources_closed
+        gc.collect()
+        assert len(owners) == 1 and owners[0]() is not None
+        closed = owner.close()
+        assert closed.outcome == "failed-unsettled"
+        assert len(closed.unsettled_run_token_sha256) == 1
+        assert not retries
+    finally:
+        request.capture_sink_binding.close()

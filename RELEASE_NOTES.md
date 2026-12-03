@@ -43,6 +43,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   reconciliation does not rescan all history for each launch. This does not
   change admission, archival decisions or the recorded history.
 
+- Preserve the first Windows Job launch failure when teardown is incomplete
+  or throws a second error. The runner and publication scanner keep the
+  existing process owner when closure remains uncertain, instead of losing
+  the suspended child or treating unresolved cleanup as success.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
@@ -74,6 +79,29 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   source extent, selected bibliography rules and exact final-artifact visual acceptance. Update
   the existing UI prompt and canonical-body pins; Codex and Claude retain one live source, and
   historical migration witnesses remain unchanged. No model execution or installation is required.
+
+## 2026-12-01
+
+- Installer hook-health output now completes partial stdout writes and reports stalled replay as a failure instead of silently dropping verified bytes.
+  The text-only fallback also decodes UTF-8 across chunk boundaries and rejects incomplete output.
+
+- POSIX hook-health checks preserve the primary failure, close stderr during teardown, and report only typed cleanup facts.
+
+- On Windows, the shared process runner waits for pending output after native exit instead of repeatedly polling an already-signaled process handle. It also preserves exit status 259 without mistaking a completed command for a running process. Existing tree and output cleanup checks still apply. Cancellation and the request deadline are still observed while
+  an owned descendant remains after the direct process and its output streams have finished.
+  A failed Windows handle close no longer appears as confirmed closure for that handle
+  in the supervision result.
+  Post-exit cleanup phases now share one cutoff instead of renewing it between waits.
+  Native termination monitoring no longer waits for disk-backed capture. The runner
+  retains unresolved cleanup and allows only one active close action per owned resource.
+  Interrupted cleanup leaves live reader and writer descriptors with their owning threads.
+
+- On Windows, a hook-health check whose captured output finishes after its execution
+  deadline and settlement reserve no longer reports success when the child exits zero.
+  If storage is still busy, the check returns its deadline failure without closing
+  a file still in use. Its owner disposes of the file once the pending operation ends.
+  A successful Windows check reuses the already-flushed output for replay.
+  Cancelling during its final flush stops the wait without replacing file ownership.
 
 ## 2026-11-30
 

@@ -982,6 +982,21 @@ def _windows_job_argv(argv: list[str] | tuple[str, ...]) -> tuple[str, ...]:
     return (executable, *argv[1:])
 
 
+# A failed close cannot be retried safely. The scanner CLI retains the exact
+# owners until exit, independently of its error conversion paths.
+_WINDOWS_PENDING_LAUNCH_OWNERS: list[object] = []
+
+
+def _launch_windows_scanner_job(**kwargs):
+    try:
+        return WindowsJobOwnerV1.launch(**kwargs)
+    except BaseException as exc:
+        pending = getattr(exc, "windows_job_pending_owner", None)
+        if pending is not None:
+            _WINDOWS_PENDING_LAUNCH_OWNERS.append(pending)
+        raise
+
+
 def _run_windows_owned_process(
     argv: list[str], *, text: bool, timeout: float | None,
     env: dict[str, str] | None,
@@ -989,7 +1004,7 @@ def _run_windows_owned_process(
     if timeout is None or timeout < 0:
         raise ValueError("Windows owned process requires a finite timeout")
     resolved = _windows_job_argv(argv)
-    job = WindowsJobOwnerV1.launch(
+    job = _launch_windows_scanner_job(
         executable=resolved[0], argv=resolved, cwd=os.getcwd(),
         environment=env, stdin="null", stdout="pipe", stderr="pipe",
         coordinator=_WINDOWS_JOB_COORDINATOR,
@@ -1409,7 +1424,7 @@ async def _create_windows_owned_async_process(argv: tuple[str, ...], **kwargs):
             modes[name] = "null"
         else:
             raise ValueError("unsupported owned Job stream policy")
-    job = WindowsJobOwnerV1.launch(
+    job = _launch_windows_scanner_job(
         executable=resolved[0], argv=resolved, cwd=kwargs.get("cwd", os.getcwd()),
         environment=kwargs.get("env"), coordinator=_WINDOWS_JOB_COORDINATOR,
         **modes,
