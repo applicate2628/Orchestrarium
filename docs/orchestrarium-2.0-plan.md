@@ -247,6 +247,12 @@ and did not touch the test home or staging root. The test workspace was
 removed after readback; the user's dirty source checkout was not edited.
 Select an exact supported installer candidate before qualifying the normal
 path. Do not bypass the hold; x86_64 evidence is not ARM64 acceptance.
+On the same Intel Mac, the exact five matcher blobs from `6eba8062`
+passed the locked optimized Cargo suite (five tests, including wire ordering
+across the parallel threshold). The Mach-O x86-64 executable linked only to
+system libraries; no PCRE2 dynamic library was required. Temporary test copies
+were moved to Trash. This does not qualify the macOS installer, full scanner
+or ARM64.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
