@@ -77,6 +77,17 @@ without rewriting the archive or invalidating explicit triage. Positive closure
 and historical custody retain their existing owner; this is not a migration or
 an installed rollout.
 
+**Current Rust scanner comparison.** On retained source `c785fbfc`, the
+Python and packaged Rust matcher produced identical clean output and native
+proof-set digests for SHA-1 and SHA-256: one outgoing commit over 1,024
+published commits and 64 outgoing commits with 2,048 changed files. A
+separate SHA-1 new-ref case, whose pre-push row has no old tip, covered
+all 1,088 selected commits. Local receiver refs were unchanged. The
+comparison exercised the shared scanner with a native-format fixture
+payload, not a registered Git callback. Reuse the parity evidence; the
+unreplicated timings do not establish a speedup. Qualify the ordinary
+callback, interruption/recovery and selected release separately.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
@@ -93,8 +104,8 @@ provider-live proofs are not interchangeable.
 source and isolated projection checks. It conditions the short route on
 preserved behavior and a falsifying check; requires the UX owner for material
 user-facing changes and both owners when architectural guarantees change; and
-verifies user-configurable preferences through their real entry, visible effect
-and persistence boundary. Deterministic route selection and real product UI
+requires acceptance to verify preferences through their real entry, visible
+effect and persistence boundary. Deterministic route selection and real product UI
 acceptance remain separate. An existing example is NablaFrontend
 [`d2cb625a` appearance ownership](https://github.com/applicate2628/NablaFrontend/blob/d2cb625a644e3710e94a0a2599ae2116b5229174/docs/SHARED_APPEARANCE_IMPLEMENTATION.md#L17-L45):
 product Settings should exercise the existing owner and observe saved selection
