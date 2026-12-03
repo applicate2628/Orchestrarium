@@ -204,6 +204,14 @@ policy identity for future native checks; it is not installed invocation,
 native selector qualification or provider execution. Reuse the existing
 immutable descriptor and trust owner for the next native slice.
 
+**Rust reminder executable qualification.** Local receiving commit 8b97ae4d
+builds the single orche-native binary on ASUS using the unchanged Cargo.lock.
+Two release integration tests pass. The executable matches the 1,931-byte
+Python SessionStart oracle on seven inputs, exits with input open and
+output closed, and rejects four invalid selector forms. This qualifies the
+executable only. Package admission and actual client loading remain open;
+existing registration and trust remain unchanged.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
