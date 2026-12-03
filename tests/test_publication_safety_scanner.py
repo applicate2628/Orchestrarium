@@ -81,6 +81,10 @@ def _join(*parts: str) -> str:
     return "".join(parts)
 
 
+def _fixture_object_id(kind: str, data: bytes) -> str:
+    return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
 def _git() -> str | None:
     from shutil import which
     return which("git")
@@ -1042,7 +1046,8 @@ class TestPublicationSafetyScanner(unittest.TestCase):
         response = subprocess.CompletedProcess([], 0, stdout=b"M\0node\0", stderr=b"")
         for blob, expected in ((b"old\r\nnew\n", frozenset({2})),
                                (b"old\x0bmore\nnew\n", None)):
-            with self.subTest(expected=expected), (
+            with (
+                self.subTest(expected=expected),
                 mock.patch.object(module, "_run_git", return_value=response),
                 mock.patch.object(module, "_staged_index_binding", return_value=("100644", "b" * 40, b"node")),
                 mock.patch.object(module, "_staged_post_image", return_value=blob),
@@ -2006,6 +2011,67 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                              report["otherFindingsShown"])
             self.assertIn("machine-path", report["otherFindingClassesShown"])
 
+    def test_history_diagnostics_separates_matching_paths_in_distinct_blobs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            label = "synthetic-report-source.txt"
+            oids = set()
+            for suffix in ("first", "second"):
+                self._commit_file(repo, label, self._synthetic_history_message() + "\n" + suffix)
+                oids.add(subprocess.check_output(
+                    [_git(), "-C", str(repo), "rev-parse", "HEAD:" + label], text=True,
+                ).strip())
+            argv = [sys.executable, str(CANONICAL_SCANNER), "--range", "origin",
+                    "main", "--range-source", "claude"]
+            # Keep receiver discovery on the local Git fixture. Fail even
+            # if an optional Python lookup catches the denial.
+            offline = r"""
+import runpy
+import sys
+
+attempts = []
+
+def guard(event, args):
+    if event not in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
+                     "socket.gethostbyname_ex", "socket.sendto"}:
+        return
+    address = args[1] if event in {"socket.connect", "socket.sendto"} else args[0]
+    host = address[0] if isinstance(address, tuple) else address
+    if host not in {"127.0.0.1", "::1"}:
+        attempts.append(event)
+        raise OSError("test denied non-loopback network access")
+
+sys.addaudithook(guard)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    if attempts:
+        raise SystemExit(29)
+"""
+            env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+            regular = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:]], cwd=repo, env=env, capture_output=True, text=True,
+            )
+            diag = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:], "--history-diagnostics"],
+                cwd=repo, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual((regular.returncode, diag.returncode), (1, 1))
+            report = json.loads(diag.stdout)
+            self.assertFalse(report["publicationAuthority"])
+            self.assertEqual(report["receiverObjectAttribution"]["externalApiVisibility"], "not-checked")
+            findings = report["historyMachinePathObjects"]
+            self.assertEqual({row["blobOid"] for row in findings}, oids)
+            self.assertEqual(len(findings), 2)
+            self.assertEqual({row["line"] for row in findings}, {1})
+            self.assertEqual(len({row["pathSha256"] for row in findings}), 1)
+            self.assertEqual(report["unattributedHistoryMachinePathFindingsShown"], 0)
+            self.assertTrue(all(row["class"] == "machine-path" for row in findings))
+            self.assertNotIn(label, diag.stdout + diag.stderr)
+            self.assertNotIn("synthetic", diag.stdout + diag.stderr)
+            self.assertTrue(all(oid not in regular.stdout + regular.stderr for oid in oids))
+
     def test_range_mode_clean_scan_reports_remote_dst_tip_receipt(self) -> None:
         # The exact receipt shape check-git-push-gate.py's SCAN_CLEAN_RANGE_
         # REGEX matches: mode word "range", a non-empty examined count, and
@@ -2086,6 +2152,84 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                 self.assertEqual(outcome.refusal.failure_id, "PS-MSG-READ-TIMEOUT")
                 stdout, _, exit_code = scanner._format_outcome(outcome)
                 self.assertEqual((stdout, exit_code), ("", 2))
+
+    def test_sustained_scan_warns_once_and_never_revives_stalled_work(self) -> None:
+        scanner = _load_canonical_scanner("scanner_inactivity_advisory")
+        clock = mock.Mock(return_value=10.0)
+        warning = io.StringIO()
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(warning):
+            for tick in (10.75, 11.5, 12.0):
+                clock.return_value = tick
+                self.assertEqual(budget.observe_unit(), tick)
+            clock.return_value = 13.0
+            self.assertIsNone(budget.observe_unit())
+            self.assertEqual(budget.remaining(), 0.0)
+        self.assertEqual(warning.getvalue().count("verified work continues"), 1)
+
+        failed_stderr = mock.Mock()
+        failed_stderr.write.side_effect = OSError("closed")
+        clock.return_value = 10.0
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(failed_stderr):
+            self.assertEqual(budget.observe_unit(), 10.0)
+            clock.return_value = 10.5
+            self.assertEqual(budget.observe_unit(), 10.5)
+            clock.return_value = 11.0
+            self.assertEqual(budget.observe_unit(), 11.0)
+        failed_stderr.write.assert_called_once()
+        self.assertEqual(budget.remaining(), 1.0)
+
+    def test_productive_standalone_range_survives_elapsed_budget(self) -> None:
+        scanner = _load_canonical_scanner("scanner_productive_standalone_range")
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            for number in range(4):
+                self._commit_file(repo, f"new-{number}.txt", f"ordinary text {number}")
+            elapsed = 0.0
+            acquisition_deadline = None
+            original_step = scanner._VerifiedWorkPhase.step
+            original_time_left = scanner._time_left
+            original_budget_init = scanner._ScanInactivity.__init__
+            original_acquisition = scanner._acquire_indexed_history
+
+            def time_left(deadline, clock=None):
+                if deadline is acquisition_deadline and isinstance(deadline, float) and clock is not None:
+                    return original_time_left(deadline, lambda: clock() + elapsed)
+                return original_time_left(deadline, clock)
+
+            def budget_init(budget, initial, interval, **options):
+                original_budget_init(budget, initial, interval,
+                                     clock=lambda: time.monotonic() + elapsed, **options)
+
+            async def acquire(*args, **kwargs):
+                nonlocal acquisition_deadline
+                acquisition_deadline = args[4]
+                try:
+                    return await original_acquisition(*args, **kwargs)
+                finally:
+                    acquisition_deadline = None
+
+            def consume_work(phase):
+                nonlocal elapsed
+                if phase._name == "acquired":
+                    elapsed += 2.0
+                original_step(phase)
+
+            before = Path.cwd()
+            try:
+                os.chdir(repo)
+                with mock.patch.object(scanner._ScanInactivity, "__init__", budget_init), \
+                        mock.patch.object(scanner._VerifiedWorkPhase, "step", consume_work), \
+                        mock.patch.object(scanner, "_acquire_indexed_history", acquire), \
+                        mock.patch.object(scanner, "_time_left", time_left):
+                    outcome = asyncio.run(scanner._scan_range_async(
+                        "origin", "main", lambda _: (), source_revision="HEAD", scan_timeout=5.0,
+                    ))
+            finally:
+                os.chdir(before)
+            self.assertGreater(elapsed, 5.0)
+            self.assertEqual(outcome.kind, "clean", outcome.refusal)
 
     def test_range_acquisition_verifies_object_bytes_before_indexing(self) -> None:
         scanner = _load_canonical_scanner("scanner_range_object_identity")
@@ -3098,14 +3242,26 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
     def test_history_metadata_volume_does_not_stop_individually_valid_commits(self):
         module = _load_canonical_scanner("_scanner_metadata_volume")
-        ids = tuple(f"{index:040x}" for index in range(1, 34))
-        tree = hashlib.sha1(b"tree 0\0").hexdigest()
-        parents = tuple((oid, ids[i + 1:i + 2]) for i, oid in enumerate(ids))
+        tree = _fixture_object_id("tree", b"")
+        message = b"synthetic fixture data\n" * 24_000
+        commits = {}
+        parent_edges = []
+        prior = ()
+        for _ in range(33):
+            prefix = b"tree " + tree.encode("ascii") + b"\n"
+            if prior:
+                prefix += b"parent " + prior[0].encode("ascii") + b"\n"
+            raw = prefix + b"\n" + message
+            oid = _fixture_object_id("commit", raw)
+            commits[oid] = raw
+            parent_edges.append((oid, prior))
+            prior = (oid,)
+        parents = tuple(reversed(parent_edges))
+        ids = tuple(oid for oid, _ in parents)
         selection = module.RangeSelection(
             "origin", "main", "main", ids[0], ids, (*ids, tree),
             expected_parents=parents,
         )
-        message = b"synthetic fixture data\n" * 24_000
         self.assertGreater(len(message) * len(ids), 16 * 1024 * 1024)
         self.assertLess(len(message) + 100, 1024 * 1024)
 
@@ -3113,10 +3269,7 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
             async def read(self, oid, _object_type, *, scan_deadline):
                 if oid == tree:
                     return module.ObjectReadSuccess(oid, oid, "tree", b"")
-                prefix = b"tree " + tree.encode() + b"\n"
-                for parent in dict(parents)[oid]:
-                    prefix += b"parent " + parent.encode() + b"\n"
-                return module.ObjectReadSuccess(oid, oid, "commit", prefix + b"\n" + message)
+                return module.ObjectReadSuccess(oid, oid, "commit", commits[oid])
 
         seen = []
 
@@ -3143,15 +3296,17 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
     def test_history_line_bound_is_checked_once_per_verified_blob(self):
         module = _load_canonical_scanner("_scanner_line_bound_owner")
-        commit, tree = "1" * 40, "2" * 40
         paths = (b"a.txt", b"b.txt")
         for payload, clean in ((b"clean\nlines\n", True), (b"unbroken\n", False)):
             with self.subTest(clean=clean):
-                blob = hashlib.sha1(f"blob {len(payload)}\0".encode() + payload).hexdigest()
+                blob = _fixture_object_id("blob", payload)
                 raw_tree = b"".join(b"100644 " + path + b"\0" + bytes.fromhex(blob)
                                     for path in paths)
+                tree = _fixture_object_id("tree", raw_tree)
+                raw_commit = b"tree " + tree.encode("ascii") + b"\n\nsynthetic"
+                commit = _fixture_object_id("commit", raw_commit)
                 records = {
-                    commit: ("commit", b"tree " + tree.encode() + b"\n\nsynthetic"),
+                    commit: ("commit", raw_commit),
                     tree: ("tree", raw_tree), blob: ("blob", payload),
                 }
                 selection = module.RangeSelection(
@@ -4433,7 +4588,10 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
                 "import pathlib,subprocess,sys;"
                 "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
                 "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-                "pathlib.Path(sys.argv[1]).write_text(str(child.pid),encoding='ascii');"
+                "pid_file=pathlib.Path(sys.argv[1]);"
+                "pending=pid_file.with_suffix('.pending');"
+                "pending.write_text(str(child.pid),encoding='ascii');"
+                "pending.replace(pid_file);"
                 "sys.stdin.buffer.read()"
             )
 

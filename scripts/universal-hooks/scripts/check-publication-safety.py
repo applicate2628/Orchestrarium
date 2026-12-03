@@ -369,7 +369,7 @@ _MAX_PARENT_GRAPH_BYTES = 16 * 1_048_576
 _MAX_FINDINGS = 32
 _READ_CHUNK_BYTES = 64 * 1_024
 def _publication_scan_budget_seconds() -> float:
-    """Explicit, bounded per-process budget; never changes scan coverage."""
+    """Bound time without verified work; never change scan coverage."""
     value = os.environ.get("ORCHE_PUBLICATION_SCAN_SECONDS")
     if value is None:
         return 240.0
@@ -540,6 +540,7 @@ class Finding:
     detector_class: str
     display_locator: str | None = None
     staged_index: int | None = None
+    history_object: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -633,10 +634,11 @@ class CoverageEvent(str, Enum):
 
 class _ScanInactivity:
     """Scanner-owned quiet deadline; expired work cannot revive it."""
-    def __init__(self, initial_deadline: float, interval: float, *, clock=None) -> None:
+    def __init__(self, initial_deadline: float, interval: float, *, clock=None, warn=False) -> None:
         self._deadline = initial_deadline
         self.interval = interval
         self.clock = clock or time.monotonic
+        self._warn_at = initial_deadline if warn else None
 
     def remaining(self) -> float:
         return self._deadline - self.clock()
@@ -646,7 +648,23 @@ class _ScanInactivity:
         if now >= self._deadline:
             return None
         self._deadline = now + self.interval
+        if self._warn_at is not None and now >= self._warn_at:
+            self._warn_at = None
+            try:
+                print("publication-safety: scan is taking longer than usual; verified work continues",
+                      file=sys.stderr)
+            except OSError:
+                pass  # An unavailable advisory channel cannot veto verified work.
         return now
+
+
+def _new_scan_budget(seconds: float, *, warn: bool = False) -> _ScanInactivity:
+    return _ScanInactivity(time.monotonic() + seconds, seconds, warn=warn)
+
+
+def _observe_scan_unit(deadline) -> None:
+    if isinstance(deadline, _ScanInactivity):
+        deadline.observe_unit()
 
 
 class _VerifiedWorkPhase:
@@ -2336,7 +2354,7 @@ def capture_history_review(remote=None, destination=None, *, source_revision=Non
     if Path.cwd().resolve() != root.resolve():
         raise ValueError("history-review-requires-repository-root")
     policy = _load_review_policy_module()
-    deadline = time.monotonic() + _SCAN_DEADLINE_SECONDS
+    deadline = _new_scan_budget(_SCAN_DEADLINE_SECONDS)
     observed, _ = _capture_review_repository(policy, root, deadline)
     if observed["status"] != "captured":
         raise ValueError("history-review-repository-unavailable")
@@ -2344,10 +2362,10 @@ def capture_history_review(remote=None, destination=None, *, source_revision=Non
     finder = _path_finder(Path(__file__))
     if native:
         outcome = _scan_native_push(native_payload, finder, review_capture=capture,
-                                   scan_timeout=_remaining_seconds(deadline))
+                                   work_budget=deadline)
     else:
         outcome = _scan_range(remote, destination, finder, source_revision=source_revision,
-                             review_capture=capture, scan_timeout=_remaining_seconds(deadline))
+                             review_capture=capture, work_budget=deadline)
     again, _ = _capture_review_repository(policy, root, deadline)
     if (outcome.kind not in ("clean", "findings") or outcome.history is None
             or outcome.coverage is None or again != observed):
@@ -2446,6 +2464,7 @@ class ReviewEvaluation:
         self.read = decoded
         self.repository_observation = deepcopy(repository_observation)
         self._origin_outside_repository: bool | None = None
+        self._repository_fingerprint: tuple[dict, str] | None = None
         self.execution = execution
         self.unresolved = 0
         self._analysis: tuple[tuple, dict] | None = None
@@ -2468,6 +2487,18 @@ class ReviewEvaluation:
         ):
             return None
         raise RuntimeError("review-policy-repository")
+
+    def _subject_repository_fingerprint(self, repository: dict) -> str:
+        # The evaluation owns one captured repository snapshot. Compare a
+        # detached copy of its verified string-valued identity fields before
+        # reuse, so in-place drift cannot reuse an old fingerprint.
+        cached = self._repository_fingerprint
+        if cached is None or cached[0] != repository:
+            snapshot = deepcopy(repository)
+            fingerprint = self.policy.H("orchestrarium.publication-review.repository.v1", snapshot)
+            cached = (snapshot, fingerprint)
+            self._repository_fingerprint = cached
+        return cached[1]
 
     def _authority(self, raw: bytes, subject: dict, row: dict, analysis: dict) -> tuple[dict, dict] | None:
         repository = self.repository
@@ -2521,7 +2552,8 @@ class ReviewEvaluation:
                 display_locator=display_locator, staged_index=staged_index)
             self.unresolved += len(findings)
             return findings
-        content_key = (raw_path, blob_oid, git_mode, subject_kind, hashlib.sha256(raw).digest())
+        blob_digest = hashlib.sha256(raw).digest()
+        content_key = (raw_path, blob_oid, git_mode, subject_kind, blob_digest)
         key = (*content_key, machine_path_lines, id(find_machine_paths))
         cached = self._analysis
         if cached is None or cached[0] != key:
@@ -2539,10 +2571,10 @@ class ReviewEvaluation:
             raise RuntimeError("review-evaluation")
         repository = self.repository
         subject = {
-            "repositorySha256": self.policy.H("orchestrarium.publication-review.repository.v1", repository) if repository is not None else "",
+            "repositorySha256": self._subject_repository_fingerprint(repository) if repository is not None else "",
             "mode": mode, "commitOid": commit_oid,
             "rawPathBase64": base64.b64encode(raw_path).decode("ascii"), "blobOid": blob_oid,
-            "blobSha256": hashlib.sha256(raw).hexdigest(), "blobByteCount": len(raw), "gitMode": git_mode,
+            "blobSha256": blob_digest.hex(), "blobByteCount": len(raw), "gitMode": git_mode,
         }
         findings = [replace(finding, display_locator=display_locator, staged_index=staged_index)
                     for finding in analysis["unresolved"]]
@@ -3911,6 +3943,8 @@ async def _read_parent_graph_bounded(
             seen.add(oid)
             parsed.append((oid, parents))
         count += 1
+        if store_row is None:
+            _observe_scan_unit(deadline)
         return None
 
     result = await _read_git_lines_bounded(
@@ -3966,6 +4000,7 @@ async def _read_git_oid_lines_bounded(
         if store_row is None:
             seen.add(oid)
             rows.append(oid)
+            _observe_scan_unit(deadline)
         count += 1
         return None
 
@@ -4010,7 +4045,7 @@ async def _range_selection(
     history_index: "_HistoryIndex | None" = None,
     compact_graph: bool = False,
 ) -> RangeSelection | Refusal:
-    deadline = deadline if deadline is not None else time.monotonic() + _SCAN_DEADLINE_SECONDS
+    deadline = deadline if deadline is not None else _new_scan_budget(_SCAN_DEADLINE_SECONDS)
     native_payload = globals().get("__injected_native_push__")
     if native_payload is not None:
         native = _native_push_request(native_payload)
@@ -4054,9 +4089,7 @@ async def _range_selection(
         return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
     except (OSError, ValueError):
         return _refusal("PS-MSG-RANGE", "destination")
-    loop_deadline = asyncio.get_running_loop().time() + max(
-        0.0, deadline - time.monotonic()
-    )
+    loop_deadline = _loop_scan_deadline(deadline)
     push_destination = await _unique_push_destination(
         request.remote, deadline=loop_deadline
     )
@@ -4091,8 +4124,7 @@ async def _range_selection(
     revisions = _revision_stdin((tip,), exclusions)
     parent_graph = await _read_parent_graph_bounded(
         _range_git_argv("rev-list", "--parents", "--topo-order", "--stdin"),
-        deadline=asyncio.get_running_loop().time()
-        + max(0.0, deadline - time.monotonic()),
+        deadline=loop_deadline,
         object_format=object_format,
         input_bytes=revisions,
     )
@@ -4103,8 +4135,7 @@ async def _range_selection(
         _range_git_argv("rev-list", "--objects", "--no-object-names", "--stdin"),
         count_cap=_MAX_OBJECTS,
         byte_cap=object_format.list_byte_cap(_MAX_OBJECTS),
-        deadline=asyncio.get_running_loop().time()
-        + max(0.0, deadline - time.monotonic()),
+        deadline=loop_deadline,
         object_format=object_format,
         input_bytes=revisions,
     )
@@ -5908,6 +5939,7 @@ async def _acquire_indexed_history(
     review_capture=None,
     matcher=None,
     lexical_acquisition: bool = False,
+    diagnostic_objects: bool = False,
 ) -> tuple[HistoryProof, CoverageProof | _ReceiptCoverage, tuple[Finding, ...]] | Refusal:
     native = isinstance(selection, NativePushSelection)
     tag_targets: dict[str, tuple[str, str]] | _IndexedTagTargets = (
@@ -6236,6 +6268,7 @@ async def _acquire_indexed_history(
     # shared scan budget. No reread adds coverage events or receipt byte counts.
     classified_progress = _VerifiedWorkPhase("classified", enabled=observe_work, budget=scan_deadline)
     cached_blob_oid = None
+    cached_framed_identity = None
     binary = False
     raw = b""
     result = None
@@ -6271,6 +6304,7 @@ async def _acquire_indexed_history(
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
             return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
         if blob_oid != cached_blob_oid:
+            cached_framed_identity = None
             raw = b""  # Release before allocating the next payload.
             result = None
             result = await reader.read(blob_oid, "blob", scan_deadline=scan_deadline)
@@ -6379,6 +6413,23 @@ async def _acquire_indexed_history(
                 max_findings=max(0, _MAX_FINDINGS - len(findings)),
                 machine_path_lines=machine_path_lines,
             )
+        if (diagnostic_objects and not native and any(row.detector_class == "machine-path"
+                                                      and row.failure_id == "PS-FINDING-CONTENT"
+                                                      for row in content_findings)):
+            # Isolated diagnostic identity; cache only for the current payload.
+            if cached_framed_identity is None:
+                framed = hashlib.new(selection.object_format.name)
+                framed.update(f"blob {len(raw)}\0".encode("ascii"))
+                framed.update(raw)
+                cached_framed_identity = framed.hexdigest() == blob_oid
+            if cached_framed_identity:
+                object_context = (blob_oid, hashlib.sha256(path).hexdigest())
+                content_findings = [
+                    replace(row, history_object=object_context)
+                    if row.detector_class == "machine-path" and row.failure_id == "PS-FINDING-CONTENT"
+                    else row
+                    for row in content_findings
+                ]
         _append_findings(findings, content_findings)
         if classify_room and not path_reviewed:
             classified_progress.step()
@@ -6476,8 +6527,9 @@ async def _scan_range_async(
     review_capture=None,
     receipt_coverage: bool = False,
     work_budget: _ScanInactivity | None = None,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
-    wall_deadline = work_budget if work_budget is not None else time.monotonic() + scan_timeout
+    wall_deadline = work_budget if work_budget is not None else _new_scan_budget(scan_timeout)
     request = _range_request(remote, destination, source_revision)
     if isinstance(request, Refusal):
         return ScanOutcome("refusal", "range", refusal=request)
@@ -6493,7 +6545,7 @@ async def _scan_range_async(
             if isinstance(selection, Refusal):
                 return ScanOutcome("refusal", "range", refusal=selection)
             if not selection.expected_oids:
-                if (index is None and not receipt_coverage and work_budget is None
+                if (index is None and not receipt_coverage
                         and selection.destination_oid == selection.tip
                         and _destination_ref(selection.destination).startswith("refs/heads/")
                         and not selection.object_oids and not selection.expected_parents):
@@ -6511,12 +6563,16 @@ async def _scan_range_async(
                         return ScanOutcome("up-to-date", "range", selection=selection)
                     return ScanOutcome("refusal", "range", refusal=drift, selection=selection)
                 return ScanOutcome("refusal", "range", refusal=_refusal("PS-MSG-COVERAGE", "empty-selection"), selection=selection)
-            return await _scan_selected_history_async(
+            outcome = await _scan_selected_history_async(
                 selection, find_machine_paths, wall_deadline=wall_deadline, tip_resolver=tip_resolver,
                 reader_factory=reader_factory, coverage_observer=coverage_observer, coverage_fault=coverage_fault,
                 review_evaluation=review_evaluation, review_capture=review_capture,
-                receipt_coverage=receipt_coverage and index is not None, **options,
+                receipt_coverage=receipt_coverage and index is not None,
+                diagnostic_objects=diagnostic_objects, **options,
             )
+            return _inactivity_checked_outcome(outcome, wall_deadline)
+    except subprocess.TimeoutExpired:
+        return ScanOutcome("refusal", "range", refusal=_refusal("PS-MSG-READ-TIMEOUT", "deadline"))
     except sqlite3.Error:
         return ScanOutcome("refusal", "range", refusal=(
             _refusal("PS-MSG-READ-TIMEOUT", "deadline") if _time_left(wall_deadline) <= 0
@@ -6580,6 +6636,7 @@ async def _scan_selected_history_async(
     review_capture=None,
     history_index: _HistoryIndex | None = None,
     receipt_coverage: bool = False,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
     native = isinstance(selection, NativePushSelection)
     mode = "native-push" if native else "range"
@@ -6630,6 +6687,8 @@ async def _scan_selected_history_async(
                         review_arguments["excluded_tag_targets"] = excluded_tag_targets
                     if review_capture is not None:
                         review_arguments["review_capture"] = review_capture
+                    if diagnostic_objects and not native:
+                        review_arguments["diagnostic_objects"] = True
                     if history_index is not None:
                         review_arguments["history_index"] = history_index
                     if (selection.prior_receiver_roots
@@ -6741,6 +6800,7 @@ def _scan_range(
     scan_timeout: float = _SCAN_DEADLINE_SECONDS,
     receipt_coverage: bool = False,
     work_budget: _ScanInactivity | None = None,
+    diagnostic_objects: bool = False,
 ) -> ScanOutcome:
     try:
         return asyncio.run(_scan_range_async(
@@ -6751,7 +6811,7 @@ def _scan_range(
             tip_resolver=tip_resolver,
             review_evaluation=review_evaluation, review_capture=review_capture,
             scan_timeout=scan_timeout, receipt_coverage=receipt_coverage,
-            work_budget=work_budget,
+            work_budget=work_budget, diagnostic_objects=diagnostic_objects,
         ))
     except KeyboardInterrupt:
         return ScanOutcome(
@@ -6789,7 +6849,7 @@ async def _scan_native_push_async(
             return ScanOutcome("refusal", "native-push", refusal=_refusal("PS-INPUT-REFUSAL", "receiver-scope"))
         request = replace(request, receiver_scope=receiver_scope,
                           selection_sha256=receiver_scope.selection_digest(payload))
-    deadline = work_budget if work_budget is not None else time.monotonic() + scan_timeout
+    deadline = work_budget if work_budget is not None else _new_scan_budget(scan_timeout)
     try:
         root = _repo_root()
         policy = _load_review_policy_module()
@@ -6828,7 +6888,7 @@ async def _scan_native_push_async(
         after, _exchanges = _capture_review_repository(policy, root, deadline)
         if after != before:
             return replace(outcome, kind="refusal", refusal=_refusal("PS-INPUT-REFUSAL", "native-repository-currentness"))
-        return _inactivity_checked_outcome(outcome, work_budget)
+        return _inactivity_checked_outcome(outcome, deadline)
     except subprocess.TimeoutExpired:
         return ScanOutcome("refusal", "native-push", refusal=_refusal("PS-MSG-READ-TIMEOUT", "deadline"))
     except sqlite3.Error:
@@ -7342,7 +7402,7 @@ def _emit_outcome(outcome: ScanOutcome, *, work_budget: _ScanInactivity | None =
 
 def _emit_history_diagnostics(repo_root, remote, destination, source_revision, find_machine_paths) -> int:
     """Report only redacted locations from an identity- and coverage-checked range."""
-    deadline = time.monotonic() + _SCAN_DEADLINE_SECONDS
+    deadline = _new_scan_budget(_SCAN_DEADLINE_SECONDS, warn=True)
     policy = _load_review_policy_module()
     observed, _ = _capture_review_repository(policy, repo_root, deadline)
 
@@ -7355,7 +7415,7 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
         return unqualified()
     outcome = _scan_range(
         remote, destination, find_machine_paths, source_revision=source_revision,
-        scan_timeout=_remaining_seconds(deadline),
+        work_budget=deadline, diagnostic_objects=True,
     )
     if outcome.kind == "refusal":
         return _emit_outcome(outcome)
@@ -7407,6 +7467,21 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
         "commitMessages": rows,
         "reviewPolicy": "not-applied",
         "historyFileFindingUnit": "path-and-blob",
+        "receiverObjectAttribution": {
+            "objectFormat": selection.object_format.name,
+            "rangeBasis": "git-ref-reachability",
+            "externalApiVisibility": "not-checked",
+        },
+        "unattributedHistoryMachinePathFindingsShown": sum(
+            row.failure_id == "PS-FINDING-CONTENT" and row.detector_class == "machine-path"
+            and row.subject_kind == "history-blob" and row.history_object is None
+            for row in outcome.findings
+        ),
+        "historyMachinePathObjects": [
+            {"blobOid": row.history_object[0], "pathSha256": row.history_object[1],
+             "line": row.line, "class": row.detector_class}
+            for row in outcome.findings if row.history_object is not None
+        ],
         "otherFindingsShown": len(outcome.findings) - len(rows),
         "otherFindingClassesShown": dict(sorted(Counter(
             finding.detector_class for finding in outcome.findings
@@ -7429,11 +7504,12 @@ def main(argv: list[str] | None = None) -> int:
         repo_root = _repo_root()
         os.chdir(repo_root)
         find_machine_paths = _path_finder(script)
-        initial_deadline = time.monotonic() + _SCAN_DEADLINE_SECONDS
-        work_budget = (_ScanInactivity(initial_deadline, _SCAN_DEADLINE_SECONDS)
-                       if callable(globals().get("__injected_verified_completion__")) else None)
+        work_budget = _new_scan_budget(
+            _SCAN_DEADLINE_SECONDS,
+            warn=bool(args.range) and not callable(globals().get("__injected_verified_completion__")),
+        )
         if args.native_push:
-            deadline = work_budget if work_budget is not None else initial_deadline
+            deadline = work_budget
             evaluation, exchanges = _prepare_review_evaluation(repo_root, deadline)
             payload = globals().get("__injected_native_push__")
             outcome = _scan_native_push(payload, find_machine_paths,
@@ -7459,7 +7535,7 @@ def main(argv: list[str] | None = None) -> int:
                 return _emit_history_diagnostics(
                     repo_root, remote, dst, args.range_source, find_machine_paths,
                 )
-            review_deadline = work_budget if work_budget is not None else initial_deadline
+            review_deadline = work_budget
             review_evaluation, exchanges = _prepare_review_evaluation(repo_root, review_deadline)
             outcome = _scan_range(
                 remote,

@@ -7,6 +7,12 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Keep history checks running across the old total-duration limit while verified
+  work advances. Standalone range scans warn once without changing the result.
+  A stalled read or incomplete coverage still gives no publication approval.
+
+- Add safe historical blob locators for machine-path findings in local range diagnostics. Distinguish Git reachability from separately observed public API visibility; neither a diagnostic report nor an API response bypasses the native publication check.
+
 - Reduce scanner round trips for verified text by batching native matcher
   requests and reusing the existing bounded Git object transport. Reuse only
   proven clean tree-path checks; keep exact occurrence accounting, findings,
