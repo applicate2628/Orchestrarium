@@ -48,7 +48,8 @@ historical tests are independent states.
 
 **Current release evidence.** Remote heads checked: #70 `6eba8062`, #71
 `8110d567`, #72 `044ac301`, #73 `c8127d61`, #74 `26dcb55b`, #75 `fcf8997a`,
-and #76 `ddfe4981`. A matching published candidate is not proof of install.
+#76 `ddfe4981`, and #77 `998e2bd5`. A matching published candidate is not proof
+of install.
 Independent fast-forwards preserve the narrow scopes: #71 exact skill identity
 handoff, #72 unresolved archive reporting and exact ledger-row indexing, #73
 Windows failed-launch custody, and #74 clear early installer failure diagnostics.
@@ -105,10 +106,13 @@ The isolated fixture changed no active hooks.
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
-HOT SHIP. The local critical-checkpoint candidate `998e2bd5` is a reusable input,
-not published or native acceptance. The standard no-send preview refused at
-native coverage (PGG-SCAN-REFUSAL / PS-MSG-RANGE). Preserve the verified source
-and diagnose the existing coverage owner before any real transfer.
+HOT SHIP. The critical-checkpoint candidate is now in
+[Draft PR 77](https://github.com/applicate2628/Orchestrarium/pull/77)
+at `998e2bd5`. Its first preview selected the wrong checkout; the captured
+Git history read could not find the selected commit there. The correct
+checkout verified the exact object and passed the same ordinary preview
+and both fresh checks on transfer. Native model selection and actual
+reviewer use on the working fleet remain unverified.
 
 **Current workflow qualification.** `b91a4f69` passed all 163 review-state tests
 on ASUS. The structural exhausted-retry candidate `6cfb6e8e` passed 182 tests
