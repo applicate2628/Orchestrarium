@@ -31,6 +31,24 @@ class TestRefusalDiagnostics(unittest.TestCase):
     def setUpClass(cls):
         cls.gate = load_owner()
 
+    def test_unbound_remote_names_the_supported_next_action(self):
+        gate = self.gate
+        envelope = gate.PreflightResult(
+            "DEFER", "PFP-DENY-KNOWN", "RENDER_DENY",
+            failure_id="PGG-REMOTE-EXECUTION-UNBOUND",
+        )
+        with mock.patch.object(gate, "evaluate_heavy") as heavy, contextlib.redirect_stdout(io.StringIO()) as out:
+            gate.compose_gate_result(envelope)
+        heavy.assert_not_called()
+        hook = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(hook["permissionDecision"], "deny")
+        reason = hook["permissionDecisionReason"]
+        self.assertIn("already admitted local terminal on the target machine", reason)
+        self.assertIn("--target-local-push --dry-run", reason)
+        self.assertIn("NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH", reason)
+        self.assertIn("Do not retry through the same remote carrier", reason)
+        self.assertIn("A successful dry-run is not permission to push", reason)
+
     def test_field_orders_and_line_endings(self):
         g = self.gate
         for identifier in g._ScannerRefusalDenied._IDS:
@@ -46,6 +64,30 @@ class TestRefusalDiagnostics(unittest.TestCase):
                         )
                         self.assertEqual(g._format_scanner_refusal(exc),
                             f" Scanner diagnostic: id={identifier}.{guidance}")
+
+    def test_range_refusal_explains_verified_failure_without_exposing_raw_input(self):
+        g = self.gate
+        for reason, remedy in (
+            ("remote-binding", "configured push destination"),
+            ("remote-ref-type", "receiver ref types and peeled tags"),
+            ("object-format", "repository object format"),
+            ("graft-overlay", "ordinary complete Git history"),
+            ("source", "exact local source commit"),
+            ("selection-child", "local Git history read"),
+            ("tag-destination-exists", "tag destination and receiver state"),
+        ):
+            for ordering in (f"phase=selection reason={reason}", f"reason={reason} phase=selection"):
+                with self.subTest(reason=reason, ordering=ordering):
+                    exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                        f"publication-safety: refusing id=PS-MSG-RANGE {ordering}")
+                    self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                    self.assertIn(f"Range reason: {reason}.", g._format_scanner_refusal(exc))
+                    self.assertIn(remedy, g._format_scanner_refusal(exc))
+        for fields in ("phase=selection reason=uncatalogued-private-token",
+                       "phase=reader reason=remote-binding"):
+            exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                f"publication-safety: refusing id=PS-MSG-RANGE {fields}")
+            self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-RANGE.")
 
     def test_redaction_and_unknown_ids(self):
         g = self.gate

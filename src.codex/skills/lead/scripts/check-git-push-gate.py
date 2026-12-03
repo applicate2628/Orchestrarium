@@ -108,6 +108,23 @@ class _ScannerRefusalDenied(PrRouteDenied):
                "subject-count", "tag-bytes", "tree-bytes", "tree-cache-bytes", "tree-cache-count",
                "tree-frontier", "tree-visited", "tree-visits",
            )},
+        **{("PS-MSG-RANGE", reason, "selection"): f" Range reason: {reason}. {remedy}"
+           for reasons, remedy in (
+               (("remote", "remote-binding", "destination-remote", "push-destination"),
+                "Recheck that the named remote resolves to the configured push destination."),
+               (("destination", "destination-ref", "tag-destination-exists", "tag-receiver-currentness"),
+                "Recheck the branch or tag destination and receiver state before retrying."),
+               (("source", "native-primary"),
+                "Confirm the exact local source commit and its requested ref update."),
+               (("native-repository", "object-format"),
+                "Verify the selected repository and its repository object format."),
+               (("graft-overlay",),
+                "Use an admitted checkout with ordinary complete Git history."),
+               (("remote-ref-type",),
+                "Verify receiver ref types and peeled tags against local objects."),
+               (("selection-child",),
+                "Check the local Git history read; incomplete selection cannot qualify publication."),
+           ) for reason in reasons},
         ("PS-MSG-COVERAGE", "empty-selection", "coverage"):
             " The verified range contained no new selected coverage; check the source and receiver binding.",
         ("PS-MSG-READ", "coverage-storage", "reader"):
@@ -3967,7 +3984,15 @@ def compose_gate_result(preflight: PreflightResult) -> int:
         "PGG-LEXICAL-NORMALIZATION": "Use one literal unnormalized push command.",
         "PGG-OPTION-ARITY": "Use complete documented push options.",
         "PGG-PARSE-UNCERTAIN": "Provide an unambiguous command in the actual tool dialect.",
-        "PGG-REMOTE-EXECUTION-UNBOUND": "This remote carrier does not bind preflight evaluation to its actual target host. Preserve the original tool identity; publication remains blocked until a target-local transport is qualified. Device/account fields alone are not proof.",
+        "PGG-REMOTE-EXECUTION-UNBOUND": (
+            "No push was sent. Use an already admitted local terminal on the target machine "
+            "with the installed Orchestrarium gate. Do not retry through the same remote carrier. "
+            "Preview the exact transfer first: python \"PATH_TO_INSTALLED_GATE\" "
+            "--target-local-push --dry-run \"ABSOLUTE_REPOSITORY\" "
+            "NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH. "
+            "Substitute the installed gate path and exact transfer values. "
+            "A successful dry-run is not permission to push."
+        ),
         "PGG-REPOSITORY-REDIRECT": "Use the selected repository without unsupported command-local redirection.",
         "PGG-ENV-PREFIX": "Run the push without an environment-assignment prefix.",
         "PGG-GIT-GLOBAL-OPTION": "Use the supported direct push command form.",

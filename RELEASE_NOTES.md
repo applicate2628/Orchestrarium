@@ -5,6 +5,15 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Explain which publication range check refused and what to verify next.
+  Messages are limited to known scanner reasons and do not grant push permission.
+
+## 2026-12-02
+
+- When an unbound remote publication request is refused, report that no push was sent and show the supported target-local preview. This avoids repeated launches through the same unqualified carrier; the authorization and native scan requirements are unchanged.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.
