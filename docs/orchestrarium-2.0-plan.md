@@ -126,6 +126,16 @@ product Settings should exercise the existing owner and observe saved selection
 and accepted rendering after relaunch. Isolated projections are not installed
 or live Lead acceptance.
 
+**Current shared rules composition.** The staged UI and common readability rules
+are bound to the generated external governance capsule. The exact staged tree
+c1cc844e passed 300 checks, with two Windows projection tests still failing:
+a linked root reported an extended path spelling and a historical projection
+migration attempted to encode a target before acquiring native creator bindings.
+The test and installer files are unchanged in the composition. Compare both
+targeted tests on the parent and staged trees before attributing the failures or
+changing either contract. The installer owns this separate receiving question;
+it is not evidence against the rules and does not authorize installation.
+
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
 observed evidence. For a material visual decision, accept a render or exact
