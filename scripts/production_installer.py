@@ -2022,7 +2022,7 @@ def _installer_failure_text(error: BaseException) -> str:
         def stable(value):
             return value if type(value) is str and value in SLICE_A_FAILURE_IDS else "unavailable"
         contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "health-client-resolution", "inventory", "verify",
-                    "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
+                    "route-selection", "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
                     "copy-close", "scalar-parent-close", "descriptor-read-reset", "scalar-close", "scalar-acquisition",
                     "file-copy", "file-acquisition", "file-close", "construction", "disposal-close", "snapshot-acquisition",
                     "residual-creator", "retention-acquisition", "migration-stage", "capability", "prepared", "projection-set", "security-creation"}
@@ -2110,6 +2110,8 @@ def _installer_failure_text(error: BaseException) -> str:
             context = safe_context(dict.get(attributes, "context"))
             cause = "identity-check-failed" if identity in {"E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY",
                 "E_ROLLBACK_CREATED_IDENTITY_CHANGED", "E_RUNTIME_SUBROOT_ROLLBACK_UNSAFE"} else "operation-failed"
+            if identity == "E_SHARED_HOOK_RUNTIME" and context == "route-selection":
+                cause = "retained-shared-profile"
             original = f"{identity} | context={context} | cause={cause}"
         elif type(error) is _AtomicTransportProjectionStateError:
             phase = dict.get(attributes, "_projection_phase") if type(attributes) is dict else None
@@ -2151,6 +2153,8 @@ def _installer_failure_text(error: BaseException) -> str:
             additions.append("filesystem cannot safely publish a directory without replacing an existing target")
         if typed and identity == "E_HOOK_HEALTH_FAILED" and context == "health-client-resolution":
             additions.append("Make Codex available on PATH or set CODEX_BIN to its executable")
+        if typed and identity == "E_SHARED_HOOK_RUNTIME" and context == "route-selection":
+            additions.append("From a verified retained bundle, preview with --global --shared-hook-runtime --dry-run")
         def render(context):
             try:
                 return _CopySetterDiagnostic.render(context) if type(context) is _CopySetterDiagnostic else "unavailable"
@@ -15271,9 +15275,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 except ValueError as exc:
                     raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "inventory", exc) from exc
             if shared_inventory is not None and not args.shared_hook_runtime:
-                raise ValueError(
-                    "E_SHARED_HOOK_RUNTIME: reuse the retained shared-hook installation"
-                )
+                raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "route-selection")
             if args.shared_hook_runtime:
                 installed_hook_root = _retained_codex_hook_root(root, registration)
                 if shared_inventory is not None:
