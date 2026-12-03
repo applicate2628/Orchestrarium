@@ -162,10 +162,17 @@ request plan, and preserves path order and duplicate-blob semantics. Nineteen
 focused native and text checks passed. In three balanced exact-proof runs
 per size and backend, large Rust measured 4.01 s against 4.44 s Python on
 the same source; before this change, Rust measured 4.54 s. Small medians
-were 0.88 s Rust and 0.81 s Python; investigate the small-run difference
-separately. No live pilot, installed hook change, or benchmark release claim.
-Confirm the small latency cause and the larger-sample advantage before
-selecting the next package; preserve proof, budget and source binding.
+were initially 0.88 s Rust and 0.81 s Python; an expanded 12-pair,
+balanced-order comparison with exact proofs did not reproduce that
+difference (0.910 s Rust, 0.930 s Python; the paired ratios span both sides
+of parity). Do not add a small-range branch based on the initial noise.
+The scanner-only PR70 receiving composition combines this performance
+work with the verified range and diagnostics candidate, refreshes both
+generated hook mirrors, and preserves the informational empty-range result
+without a receipt. Exact staged tree c0239039 is qualifying local native
+callbacks and failure behavior before building the Windows development
+bundle. No working hook was changed. Preserve proof, budget and source
+binding; keep the actual publication and rollout requirements separate.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
