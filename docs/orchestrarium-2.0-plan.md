@@ -148,9 +148,10 @@ migration and 63 neighboring rollback, projection and cleanup cases passed
 Windows supplies the extended spelling. Test-only 61adcf1f verifies the actual
 preimage, referent identity, mandatory migration refusal and unchanged bytes
 instead of requiring the caller's spelling. Four linked and migration tests
-passed on that installer branch. Integrated tree ee9b0fb0 is qualifying the
-seam with regenerated governance separately. This does not change a working
-installation.
+passed on that installer branch. Local composition 875bad07 (tree ee9b0fb0)
+passed all 11 targeted seam tests with regenerated governance, including both
+previously failing cases. The all-scopes UI installation test is running on
+this exact tree in isolation. No working installation has changed.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
