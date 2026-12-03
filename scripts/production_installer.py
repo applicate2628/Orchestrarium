@@ -2014,7 +2014,7 @@ def _installer_failure_text(error: BaseException) -> str:
         attributes = _passive_owner_storage(BaseException, error)
         def stable(value):
             return value if type(value) is str and value in SLICE_A_FAILURE_IDS else "unavailable"
-        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "inventory", "verify",
+        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "health-client-resolution", "inventory", "verify",
                     "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
                     "copy-close", "scalar-parent-close", "descriptor-read-reset", "scalar-close", "scalar-acquisition",
                     "file-copy", "file-acquisition", "file-close", "construction", "disposal-close", "snapshot-acquisition",
@@ -2128,6 +2128,8 @@ def _installer_failure_text(error: BaseException) -> str:
                 additions.append("adoption=" + prefix + "tree-v2:" + adoption[1])
         if typed and attributes is not None and identity == "E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED":
             additions.append("filesystem cannot safely publish a directory without replacing an existing target")
+        if typed and identity == "E_HOOK_HEALTH_FAILED" and context == "health-client-resolution":
+            additions.append("Make Codex available on PATH or set CODEX_BIN to its executable")
         def render(context):
             try:
                 return _CopySetterDiagnostic.render(context) if type(context) is _CopySetterDiagnostic else "unavailable"
@@ -13576,6 +13578,13 @@ def _install_hooks(
         except (OSError, ValueError, SystemExit) as exc:
             raise RuntimeError(f"hook registration failed for {marker}") from exc
 
+    # Resolve this read-only prerequisite before retiring or replacing any hook.
+    codex_command = None
+    if health_module is not None and not preview:
+        try:
+            codex_command = health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
+        except (OSError, ValueError) as exc:
+            raise _InstallFailure("E_HOOK_HEALTH_FAILED", "health-client-resolution", exc) from exc
     selected_by_marker = {spec[0]: spec for spec in selected_specs}
     relocated = set()
     for marker, event, expected_entry in scoped_transitions:
@@ -13622,11 +13631,6 @@ def _install_hooks(
         )
         if proc.returncode:
             raise RuntimeError(f"obsolete hook removal failed for {marker}")
-    codex_command = (
-        health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
-        if health_module is not None and not preview
-        else None
-    )
     if inventory_path is None:
         inventory_path = (
             health_module._codex_inventory_sidecar(registration)
