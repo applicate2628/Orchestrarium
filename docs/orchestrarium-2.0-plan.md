@@ -293,6 +293,16 @@ inventory verification, and the failed candidate left no installed hook.
 Transient projects were moved to Trash. Full current distribution and
 unprivileged receiving with a resolved CLI remain separate.
 
+Intel macOS development notice follow-up ada44b0ca717c063b90cb9ae704f95602f5066dc
+(based on 6eba8062) adds the 15 license texts declared by the exact CPython
+3.15.2 Intel full-build metadata. Both upstream archives and all committed
+notice blobs matched the recorded digests. The existing builder selects only
+its target notice tree on macOS-x64, Windows-x64 and Linux-x64. This is a
+local source result, not an assembled package or a matcher admission.
+Next: Distribution owner qualifies the exact runtime tree and isolated
+non-root receiving on Intel macOS. Qualify the Rust matcher admission
+separately through the shared launcher, preserving the refusal checks.
+
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
 observed evidence. For a material visual decision, accept a render or exact
