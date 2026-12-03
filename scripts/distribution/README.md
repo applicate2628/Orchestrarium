@@ -97,6 +97,24 @@ dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
 
+### Exact Supplier source
+
+For release production, pass `--source REPOSITORY --source-commit FULL_COMMIT_ID`
+to the existing build command. Use the same independently admitted commit, runtime
+evidence and optional native component pins on every host. The existing
+unqualified directory input remains available for development builds.
+
+The Supplier exports that exact commit with Git from the local object database,
+not from the checkout. It retains committed export attributes while excluding
+machine-local checkout, Git configuration, replacement refs and attributes.
+Untracked and dirty files are not release inputs. A missing commit or invalid
+archive stops the operation before bundle creation. A standalone exact source
+archive can be created with `build.py archive-source REPOSITORY FULL_COMMIT_ID
+NEW_TAR_PATH` on ordinary local storage with hard-link support. The output
+path must not exist. Record the exact commit and detached payload seal digest
+together in the release record. Source admission does not admit a runtime or
+native client trust.
+
 ## Detached full-payload seal
 
 After building the completed release and before running its interpreter, emit

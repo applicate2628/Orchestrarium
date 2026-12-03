@@ -17,6 +17,9 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
+import tarfile
+import subprocess
 
 TARGETS = {
     'linux-x64': 'bin/python3', 'linux-arm64': 'bin/python3',
@@ -349,8 +352,57 @@ def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> No
             raise ValueError('Detached payload seal grew during verification')
 
 
+def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
+    """Publish a Git source archive without checkout or host attribute state."""
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+        raise ValueError('Source must be an exact lowercase Git commit ID')
+    repo, output = repo.absolute(), output.absolute()
+    _ordinary_directory_path(repo)
+    _ordinary_directory_path(output.parent)
+    if os.path.lexists(output):
+        raise FileExistsError(output)
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith('GIT_')}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+               GIT_ATTR_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1',
+               GIT_NO_LAZY_FETCH='1')
+    def info(*args: str) -> str:
+        return os.fsdecode(subprocess.check_output(
+            ['git', '-C', str(repo), 'rev-parse', *args], env=env)).rstrip('\r\n')
+    object_format = info('--show-object-format')
+    objects = Path(info('--path-format=absolute', '--git-path', 'objects'))
+    _ordinary_directory_path(objects)
+    with tempfile.TemporaryDirectory(prefix='.orche-source-', dir=output.parent) as temp:
+        staging = Path(temp)
+        git_dir = staging / 'repository'
+        subprocess.run(['git', 'init', '--quiet', '--bare', '--template=',
+                        '--object-format=' + object_format, str(git_dir)],
+                       env=env, check=True)
+        isolated = dict(env, GIT_OBJECT_DIRECTORY=str(objects))
+        command = ['git', '--git-dir=' + str(git_dir), '-c', 'core.autocrlf=false',
+                   '-c', 'core.eol=lf', '-c', 'tar.umask=0002']
+        admit = subprocess.check_output(command + ['cat-file', '-t', commit], env=isolated)
+        if admit.strip() != b'commit':
+            raise ValueError('Source object is not a commit')
+        archive = staging / 'source.tar'
+        with archive.open('xb') as stream:
+            subprocess.run(command + ['archive', '--format=tar', commit], env=isolated,
+                           stdout=stream, check=True)
+        # Link only the completed fresh file. The destination is never overwritten;
+        # the temporary name is removed with the isolated repository.
+        _ordinary_directory_path(output.parent)
+        os.link(archive, output)
+
+
 def _seal_cli(argv: list[str]) -> bool:
     match argv[:1]:
+        case ['archive-source']:
+            parser = argparse.ArgumentParser(prog='build.py archive-source')
+            parser.add_argument('repo', type=Path)
+            parser.add_argument('commit')
+            parser.add_argument('output', type=Path)
+            args = parser.parse_args(argv[1:])
+            archive_committed_source(args.repo, args.commit, args.output)
         case ['seal-payload']:
             parser = argparse.ArgumentParser(prog='build.py seal-payload')
             parser.add_argument('root', type=Path)
@@ -374,6 +426,7 @@ def main() -> None:
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument('--source-commit', help='Build from this exact Git commit, not the checkout')
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--runtime-evidence', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -384,11 +437,24 @@ def main() -> None:
     parser.add_argument('--publication-matcher-notices', type=Path)
     parser.add_argument('--publication-matcher-notices-sha256')
     args = parser.parse_args()
-    build(args.source, args.runtime, args.output, target=args.target, release=args.release,
+    options = dict(target=args.target, release=args.release,
           runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
           publication_matcher_sha256=args.publication_matcher_sha256,
           publication_matcher_notices=args.publication_matcher_notices,
           publication_matcher_notices_sha256=args.publication_matcher_notices_sha256)
+    if args.source_commit is None:
+        build(args.source, args.runtime, args.output, **options)
+        return
+    output_parent = args.output.absolute().parent
+    _ordinary_directory_path(output_parent)
+    with tempfile.TemporaryDirectory(prefix=".orche-build-", dir=output_parent) as stage:
+        stage = Path(stage)
+        archive = stage / "source.tar"
+        source = stage / "source"
+        archive_committed_source(args.source, args.source_commit, archive)
+        with tarfile.open(archive, "r:") as admitted:
+            admitted.extractall(source, filter="data")
+        build(source, args.runtime, args.output, **options)
 
 
 if __name__ == '__main__':
