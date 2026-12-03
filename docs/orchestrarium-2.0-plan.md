@@ -154,6 +154,15 @@ and restore the default or disable it where supported. A hidden command, a
 config-file edit or an API-only test does not prove that the user can do this.
 A missing control for a promised user choice is incomplete delivery.
 
+**Current native skill-selection qualification.** Local `f429c424`
+binds the selected profession skill to its file snapshot and precedence.
+Edits, missing inputs, access failures and a newly preferred candidate
+require a new selection; a change to an unused lower-priority candidate
+does not. The change passed 81 tests and 12 subchecks. Combined source
+`595b50d5` with exact host model/effort observation passed 109 tests
+and 45 subchecks. This verifies a current choice before dispatch, not
+model reading, real host handoff or #71 skill resolver receiving.
+
 **C - quality-first ranking.** Lead supplies the expected result and risk; the
 resolver keeps the real task class, then applies deterministic ranking. Keep
 recommendation, exact supported pairs, authorization and execution distinct.
