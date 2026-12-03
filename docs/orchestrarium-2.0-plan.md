@@ -317,9 +317,25 @@ notice must name the exact executable SHA-256 before writes and on readback.
 Legacy schemas are unchanged; mixed inputs and mismatched notices refuse
 before creating output. ASUS suite: 21 passes plus 52 subtests (two RED
 controls before implementation); evidence SHA-256 f698322a742c442424150c7b57122f6b546a55b47960a49876c53e1f0c42fc7d.
-This does not yet select the V6 scanner and reminder commands in installed
-consumers. Complete those fixed-selector bindings before building a real
-combined distribution.
+Development source ddfe4981fba6f66243589aabd73e460385d640d5 binds both consumers
+through their existing owners. The matcher dispatches a fixed argument vector;
+the reminder still binds the explicitly selected retained release and digest.
+On ASUS, two entry-specific tests initially failed for missing V6 bindings.
+Broad verification produced 137 passes, 2 skips and 105 passed subtests; its one
+failure was a new test expecting one launch across six two-mode scenarios.
+The corrected assertion passed on a focused rerun of all twelve launches.
+On Wave, the locked offline GNU LLVM build compiled the same Rust source.
+Binary SHA-256 43e02fd6ad8e53a4e5e4a2ccfcd844d6532d4287e00d86c5c8ddadde0e44396a
+has no new imports compared with the standalone build; both commands executed
+and unknown commands refused. The next steps are build-specific notices and
+isolated combined package receiving. No active registration has changed.
+
+The standalone scanner candidate 6eba8062 is a fast-forward from the open
+draft PR 70 tip c785fbfc. A read-only check against the actual PR branch found
+no issues across six commits and 29 paths. The remaining transfer must use
+an admitted local execution context and the normal fresh publication checks.
+A verified Git bundle with both candidate refs is retained separately for
+recovery; it is not publication.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
