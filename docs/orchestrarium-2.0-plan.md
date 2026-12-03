@@ -180,6 +180,15 @@ exact approval (e.g. ordinary planning or engineering outside current scoped
 Astra routes), show it as pending, not resolved. Never relabel the task for quota.
 Astra need not run High before xhigh when the initial evidence warrants xhigh.
 
+**Skill-open evidence.** A selected, current skill is not an open. Codex
+[emits its implicit signal before command preparation](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L157-L174).
+The existing #71 probe candidate `bab44569` checks a recorded terminal
+App Server item tied to the selected asset and exact agent thread, turn and
+item. A failed, empty, truncated, unrelated or contradictory read does not
+confirm opening. The full matching terminal output proves returned text,
+not delivery into the model context or application of its instructions.
+The 17 tests and 22 subchecks used fixtures only; no new live run is implied.
+
 **D - bug hunting and review loop.** Read the matching skill before diagnosis.
 Start with a falsifiable violated invariant and the last verified fact. Group
 only findings with a shared demonstrated cause. Fix at that owner, run reported,
