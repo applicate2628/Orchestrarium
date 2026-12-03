@@ -19,6 +19,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -126,48 +127,49 @@ def _disk_archive_slug_pairs(archive_dir: Path) -> list[tuple[str, str]]:
 
 # ---------------------------------------------------------------------------
 # Read-only git helpers. Every call is an argument vector (no shell=True, no
-# string interpolation of repository content into a command line) and every
-# failure mode (git absent, not a repo, path missing from a given tree) fails
-# open to an empty result -- never an exception the caller must anticipate.
+# string interpolation of repository content into a command line) and read failures do not
+# escape to the periodic checker. A timeout also records the affected evidence
+# scope so it cannot be mistaken for an observed absence.
 # ---------------------------------------------------------------------------
 
 GIT_TIMEOUT_SECONDS = 15
 
 
-def _run_git(root: Path, args: list[str], *, stdin_text: str | None = None) -> tuple[int, str]:
+def _run_git(root: Path, args: list[str], timeouts: set[str], scope: str) -> tuple[int, str]:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
-            input=stdin_text,
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired:
+        timeouts.add(scope)
+        return 1, ""
     except Exception:
         return 1, ""
     return result.returncode, result.stdout
 
 
-def _git_is_repo(root: Path | None) -> bool:
-    if root is None:
-        return False
-    code, out = _run_git(root, ["rev-parse", "--is-inside-work-tree"])
+def _git_is_repo(root: Path, timeouts: set[str]) -> bool:
+    code, out = _run_git(root, ["rev-parse", "--is-inside-work-tree"], timeouts, "repository")
     return code == 0 and out.strip() == "true"
 
 
-def _git_head_dirnames(root: Path, tree_path: str) -> list[str]:
+def _git_head_dirnames(root: Path, tree_path: str, timeouts: set[str], scope: str) -> list[str]:
     """Immediate directory names under `tree_path` in HEAD's tree, or [] when
     the path does not exist in HEAD, there is no HEAD (no commits yet), or git
     is unavailable. This is the deliberate fail-open shape: when `work-items/`
     has no tree in HEAD, this returns [] and every invariant below collapses to
-    its disk-only leg, which is expected rather than an error."""
-    code, out = _run_git(root, ["ls-tree", "-d", "--name-only", f"HEAD:{tree_path}"])
+    its disk-only leg, which is expected rather than an error. A timeout is
+    tracked separately for the affected scope."""
+    code, out = _run_git(root, ["ls-tree", "-d", "--name-only", f"HEAD:{tree_path}"], timeouts, scope)
     if code != 0:
         return []
     return [ln.strip() for ln in out.splitlines() if ln.strip()]
 
 
-def _git_archive_slug_pairs(root: Path) -> list[tuple[str, str]]:
+def _git_archive_slug_pairs(root: Path, timeouts: set[str]) -> list[tuple[str, str]]:
     """Git-HEAD equivalent of `_disk_archive_slug_pairs` above -- same
     three-layout coverage (canonical month directory, flat/mis-filed,
     non-month category directory), unconditional on whether the intermediate
@@ -175,9 +177,9 @@ def _git_archive_slug_pairs(root: Path) -> list[tuple[str, str]]:
     the month-only check silently dropped a non-month-filed archived slug
     from both SEN-0's epic detection and SEN-1's dual-state detection)."""
     pairs: list[tuple[str, str]] = []
-    for child in _git_head_dirnames(root, "work-items/archive"):
+    for child in _git_head_dirnames(root, "work-items/archive", timeouts, "archive"):
         pairs.append((child, f"HEAD:work-items/archive/{child}"))
-        for slug in _git_head_dirnames(root, f"work-items/archive/{child}"):
+        for slug in _git_head_dirnames(root, f"work-items/archive/{child}", timeouts, "archive"):
             pairs.append((slug, f"HEAD:work-items/archive/{child}/{slug}"))
     return pairs
 
@@ -211,8 +213,10 @@ def build_context(
     **_unused: object,
 ) -> dict:
     """Build one shared context for periodic checker diagnostics."""
+    timeouts: set[str] = set()
     ctx: dict = {
         "cwd": cwd,
+        "git_timeouts": timeouts,
         "active_dir": None,
         "archive_dir": None,
         "epics_dir": None,
@@ -234,12 +238,12 @@ def build_context(
     ctx["root"] = root
 
     head_contributed = False
-    is_repo = _git_is_repo(root)
+    is_repo = _git_is_repo(root, timeouts)
 
     disk_active = _disk_dir_names(active_dir)
     head_active: set[str] = set()
     if is_repo:
-        head_active = set(_git_head_dirnames(root, "work-items/active"))
+        head_active = set(_git_head_dirnames(root, "work-items/active", timeouts, "active"))
         if head_active:
             head_contributed = True
     ctx["active_slugs"] = disk_active | head_active
@@ -248,13 +252,13 @@ def build_context(
     for slug, rel in _disk_archive_slug_pairs(archive_dir):
         archive_slug_paths.setdefault(slug, []).append(rel)
     if is_repo:
-        head_pairs = _git_archive_slug_pairs(root)
+        head_pairs = _git_archive_slug_pairs(root, timeouts)
         if head_pairs:
             head_contributed = True
         for slug, rel in head_pairs:
             archive_slug_paths.setdefault(slug, []).append(rel)
     ctx["archive_slug_paths"] = archive_slug_paths
-    ctx["legs"] = "both" if head_contributed else "disk"
+    ctx["legs"] = ("both" if head_contributed else "disk") + ("; incomplete Git coverage" if timeouts else "")
     return ctx
 
 
@@ -378,7 +382,7 @@ def _epic_slugs(epics_dir: Path) -> list[str]:
     return sorted(slugs)
 
 
-def _detect_orphans(active_dir: Path) -> list[tuple[str, str]]:
+def _detect_orphans(active_dir: Path, read_active_status: Callable[[Path], str]) -> list[tuple[str, str]]:
     orphans: list[tuple[str, str]] = []
     try:
         items = sorted(p for p in active_dir.iterdir() if p.is_dir())
@@ -392,7 +396,7 @@ def _detect_orphans(active_dir: Path) -> list[tuple[str, str]]:
         if has_closure:
             orphans.append((item.name, "closure.md is present in an active item; verify accepted outcome, terminal evidence, obligations and the admitted lifecycle transition"))
             continue
-        text = ctx.get("read_active_status", _read_status)(item)
+        text = read_active_status(item)
         if text and DONE_STATE_LINE_REGEX.search(text):
             orphans.append((item.name, "status text claims completion while the item is physically active; reconcile the actual outcome and transition with the lifecycle owner"))
     return orphans
@@ -400,6 +404,7 @@ def _detect_orphans(active_dir: Path) -> list[tuple[str, str]]:
 
 def _detect_epic_orphans(ctx: dict) -> list[tuple[str, str]]:
     orphans: list[tuple[str, str]] = []
+    archive_timed_out = bool({"repository", "archive"} & ctx.get("git_timeouts", set()))
     active_dir = ctx.get("active_dir")
     epics_dir = ctx.get("epics_dir")
     if active_dir is None or epics_dir is None:
@@ -440,7 +445,10 @@ def _detect_epic_orphans(ctx: dict) -> list[tuple[str, str]]:
         )
         if location_state == "active" and status == "active" and all_children_have_archive_observations:
             orphans.append((epic.stem, "listed children have archive observations; verify unique current locations and the substantive epic goal before closure"))
-        elif location_state == "archived" and status == "closed" and not all_children_have_archive_observations:
+        elif (
+            location_state == "archived" and status == "closed"
+            and not all_children_have_archive_observations and not archive_timed_out
+        ):
             orphans.append((epic.stem, "archived epic has unresolved current child observations; preserve the archive and reconcile history or an explicitly admitted successor"))
     return orphans
 
@@ -475,7 +483,7 @@ def _sen0_evaluate(ctx: dict) -> Finding | None:
     active_dir = ctx.get("active_dir")
     if active_dir is None:
         return None
-    item_orphans = _detect_orphans(active_dir)
+    item_orphans = _detect_orphans(active_dir, ctx.get("read_active_status", _read_status))
     epic_orphans = _detect_epic_orphans(ctx)
     if not item_orphans and not epic_orphans:
         return None
@@ -533,7 +541,26 @@ def _sen1_evaluate(ctx: dict) -> Finding | None:
     return Finding("SEN-1", RESOLVE, message)
 
 
+def _git_timeout_notice(ctx: dict) -> Finding | None:
+    scopes = ctx.get("git_timeouts")
+    if not scopes:
+        return None
+    return Finding(
+        "SEN-GIT-TIMEOUT",
+        NOTICE,
+        "Git timed out; work-item location coverage is incomplete "
+        f"({', '.join(sorted(scopes))}). Available observations still apply.",
+    )
+
+
 REGISTRY: tuple[dict, ...] = (
+    {
+        "id": "SEN-GIT-TIMEOUT",
+        "event": "PeriodicCheck",
+        "scope": "optional Git location coverage",
+        "evaluate": _git_timeout_notice,
+        "exemptions": "none",
+    },
     {
         "id": "SEN-0",
         "event": "PeriodicCheck",

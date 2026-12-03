@@ -60,6 +60,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   work advances. Standalone range scans warn once without changing the result.
   A stalled read or incomplete coverage still gives no publication approval.
 
+- Distinguish a Git timeout from an absent work-item location in the periodic
+  checker. Report incomplete coverage without blocking, retain positive findings
+  from the available evidence, and do not infer an archived epic has missing
+  child observations from the timed-out scope.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
