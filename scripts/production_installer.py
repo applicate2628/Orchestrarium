@@ -2105,7 +2105,10 @@ def _installer_failure_text(error: BaseException) -> str:
                 "E_ROLLBACK_CREATED_IDENTITY_CHANGED", "E_RUNTIME_SUBROOT_ROLLBACK_UNSAFE"} else "operation-failed"
             original = f"{identity} | context={context} | cause={cause}"
         elif type(error) is _AtomicTransportProjectionStateError:
-            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=atomic-projection-state"
+            phase = dict.get(attributes, "_projection_phase") if type(attributes) is dict else None
+            cause = ("projection-" + phase if type(phase) is str and phase in {"preflight", "committed"}
+                     else "atomic-projection-state")
+            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=" + cause
         else:
             cause = "filesystem-operation-failed" if isinstance(error, OSError) else (
                 "validation-failed" if isinstance(error, ValueError) else "operation-failed")
@@ -2210,10 +2213,17 @@ def _installer_failure_text(error: BaseException) -> str:
 
 
 class _AtomicTransportProjectionStateError(ValueError):
-    """An existing Claude transport is not an admitted atomic projection."""
+    """This atomic transport operation did not establish projection parity."""
 
-    def __init__(self) -> None:
-        super().__init__("E_TRANSPORT_PROJECTION_PARITY: atomic projection state")
+    _MESSAGES = {
+        "state": "atomic projection state",
+        "preflight": "source or staged projection failed verification",
+        "committed": "committed projection failed verification",
+    }
+
+    def __init__(self, phase: str = "state") -> None:
+        super().__init__("E_TRANSPORT_PROJECTION_PARITY: " + self._MESSAGES[phase])
+        self._projection_phase = phase
 
 
 @dataclass(frozen=True)
@@ -8099,10 +8109,7 @@ def _stage_claude_transport_projection(
         )
         manifest_payload = manifest_path.read_bytes()
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("preflight") from exc
 
     manifest_target = projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST
     witness_paths = tuple(projection_root / name for name in TRANSPORT_PROJECTION_FILES) + (
@@ -8262,17 +8269,17 @@ def _validate_committed_transport_projection(
 
     for name, payload in stage.files:
         if _projection_file_state(canonical_transport_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: canonical commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
         if _projection_file_state(projection_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
     manifest_path = Path(root) / "shared" / TRANSPORT_PROJECTION_MANIFEST
     if _projection_file_state(manifest_path, stage.manifest_payload) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     if _projection_file_state(
         projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST,
         stage.manifest_payload,
     ) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     try:
         _projection_validator(Path(root)).validate_projection_manifest(
             manifest_path,
@@ -8280,10 +8287,7 @@ def _validate_committed_transport_projection(
             (("canonical", canonical_transport_root), ("claude-host", projection_root)),
         )
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("committed") from exc
 
 
 def _stage_tree_manifest(
