@@ -47,9 +47,13 @@ historical tests are independent states.
 | H | **Integration, tests, release and closeout.** Lead owns composition; QA and independent reviewers own acceptance; the installer and target owner provide receiving evidence, Lead decides closure, and the archivist handles delegated archive mechanics. | Per-slice checks below; do not batch an urgent accepted fix behind unrelated blockers. | Check exact integrated revision and risk-dependent contracts; use normal publication and verify ref/PR readback. Roll out promptly as each target is ready; Wave has priority, not veto power over other independent targets. A genuinely shared registration changes only after all its consumers have exact retained bytes; host-native trust is per machine. Ticket closure uses each ticket's promise: source, publish, install and observed use are separate; never require a wider receiving surface than promised. |
 
 **Current release evidence.** Remote heads checked: #70 `6eba8062`, #71
-`b7049b41`, #72 `8eecef9f`, #73 `bbb4fe69`, #74 `972b73a9`, and #75 `fcf8997a`. A matching
-published candidate is not proof of install. Do not repeat #72's isolated
-missing-status/scope checks without changed inputs; real closes remain separate.
+`8110d567`, #72 `044ac301`, #73 `c8127d61`, #74 `26dcb55b`, #75 `fcf8997a`,
+and #76 `ddfe4981`. A matching published candidate is not proof of install.
+Independent fast-forwards preserve the narrow scopes: #71 exact skill identity
+handoff, #72 unresolved archive reporting and exact ledger-row indexing, #73
+Windows failed-launch custody, and #74 clear early installer failure diagnostics.
+Do not replay unchanged source or isolated receiving checks; installed rollout
+and actual work-item closure remain separate.
 #70's tested tree `3d514a8b` was recovered intact as local commit `d60735d8`
 on the then-current draft base. Existing exact-tree tests are reusable.
 The independently shippable scanner composition is published at `6eba8062` (tree
@@ -102,7 +106,9 @@ The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
 HOT SHIP. The local critical-checkpoint candidate `998e2bd5` is a reusable input,
-not published or native acceptance.
+not published or native acceptance. The standard no-send preview refused at
+native coverage (PGG-SCAN-REFUSAL / PS-MSG-RANGE). Preserve the verified source
+and diagnose the existing coverage owner before any real transfer.
 
 **Current workflow qualification.** `b91a4f69` passed all 163 review-state tests
 on ASUS. The structural exhausted-retry candidate `6cfb6e8e` passed 182 tests
@@ -340,7 +346,11 @@ reported an equal tip without a receipt, and refused a synthetic finding
 without changing the receiver (SHA-1 and SHA-256 local fixtures). Evidence
 SHA-256 547e9b616ac16489e5d9e22f78ace88b9622336d2998d589baf4567b24acd040.
 The exact development source is in [Draft PR 76](https://github.com/applicate2628/Orchestrarium/pull/76),
-stacked on PR 70. Native reminder registration and independent review remain
+stacked on PR 70. The normal installer preview against an isolated linked
+registration rendered 12 owned rows, including the fixed native reminder
+command under SessionStart; rendered inventory SHA-256
+f0d29625b93ac0c52c7ed698141a09bbcd3814f8f4e38807ed5a7c0e28d36ed4.
+Live registration, native client firing and independent review remain
 separate; no active registration changed.
 
 [Draft PR 70](https://github.com/applicate2628/Orchestrarium/pull/70) now points
