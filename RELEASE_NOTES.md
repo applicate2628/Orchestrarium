@@ -53,6 +53,9 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   report how to make it available before changing any hook registration. These
   diagnostics preserve the existing refusal and rollback behavior.
 
+- Explain which publication range check refused and what to verify next.
+  Messages are limited to known scanner reasons and do not grant push permission.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
@@ -86,6 +89,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   historical migration witnesses remain unchanged. No model execution or installation is required.
 
 - Route high-impact Codex diagnosis, plan, standalone audit and delivery checkpoints to independent Astra High review and assign an Astra author for new scientific or algorithmic formulation, with Extra High available directly for evidenced high complexity or consequential dissent. The existing selector reports an unavailable or unauthorized review without silently downgrading; ordinary routes and the user's Lead model are unchanged.
+
+- When an unbound remote publication request is refused, report that no push was sent and show the supported target-local preview. This avoids repeated launches through the same unqualified carrier; the authorization and native scan requirements are unchanged.
 
 ## 2026-12-01
 
