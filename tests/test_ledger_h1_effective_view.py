@@ -3001,3 +3001,33 @@ def test_accounted_known_pair_retains_audit_and_allows_current_close(tmp_path, m
     assert remaining.view is not None and remaining.observation.activation_state == "active"
     remaining_errors = module.validate_work_item(other, strict_revise=False)
     assert not any("WI-LEDGER-COMPAT-ACTIVATION-INCOMPLETE" in value for value in remaining_errors)
+
+
+def test_original_admission_rows_associate_exact_ordinal_and_body_in_one_pass():
+    module = load_validator()
+    physical = [b"same\r\n", b"same\n", b"different\n"] * 30
+
+    def row(ordinal, line):
+        digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
+        return module.RuntimeLedgerRowV1({}, ordinal, digest, digest, digest,
+                                        "raw", module._NO_LEDGER_AUTHORITY)
+
+    expected = [row(i, line) for i, line in enumerate(physical, 1)]
+    unrelated = row(2, b"unmatched")
+    supplied = [*reversed(expected), unrelated]
+
+    class OnePass:
+        def __init__(self):
+            self.started = False
+
+        def __iter__(self):
+            assert not self.started, "history rows were scanned again"
+            self.started = True
+            return iter(supplied)
+
+    actual = module._associate_admission_preimage_rows(physical, OnePass())
+    assert len(actual) == len(expected)
+    assert all(a is b for a, b in zip(actual, expected, strict=True))
+    for invalid in (expected[1:], [*expected, expected[0]]):
+        with pytest.raises(ValueError, match="WI-LEDGER-HISTORY-BINDING"):
+            module._associate_admission_preimage_rows(physical, invalid)
