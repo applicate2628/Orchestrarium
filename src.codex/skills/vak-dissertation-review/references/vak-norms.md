@@ -2,9 +2,11 @@
 
 Treat this file as a map of authorities to consult, not as the authoritative text. Use the work's
 single applicability profile from `SKILL.md`. For each normative finding, record the issuing
-authority, official source, the act's identifier **and official title as a pair**, exact clause,
-edition, effective dates, relevant application date, work/degree type and scientific specialty,
-including any separately authorized council regime.
+authority, official source, the act's identifier **and official title as a pair**, edition,
+effective dates, relevant application date, work/degree type and scientific specialty, including
+any separately authorized council regime. For every governing passage, use the locator requirements
+in proof under every note (`verification-discipline.md`, section 1): official published page plus clause
+or section if paginated; exact clause or section and official link if genuinely unpaginated.
 
 First identify the current official edition and amendments, then establish the edition applicable
 to the case and its temporal/transitional scope. A current edition does not automatically govern
@@ -34,12 +36,12 @@ matrix to reconcile all applicable requirements of its established governing act
 publications and nested quotas, documents, submission route/deadlines and DOI requirements where
 prescribed. Keep council duties, physical-copy requirements and submission conditions separate
 from defects of the scientific text. A text-only review does not acquire a full submission audit.
-For each row retain its exact clause/source, applicable branch and outcome: met, not met, partial
+For each row retain its verified normative locator, applicable branch and outcome: met, not met, partial
 or insufficient evidence; reconcile those mutually exclusive outcomes with the declared number
 of checks for that procedure. Record any unresolved applicability or completeness of the norm search.
 
 For every time-limit or no-limit conclusion, identify the act/edition, person or role, work/object,
-starting event/date, exact clause and accessible primary source. Do not confuse an opponent's
+starting event/date and accessible primary source with its verified normative locator. Do not confuse an opponent's
 activity period, the candidate's publication age, a submission deadline, document validity or a
 journal-profile date. Apply exceptions only to their established subject and rule branch. If no
 restriction was found, name the acts, editions and clauses inspected and limit the conclusion to

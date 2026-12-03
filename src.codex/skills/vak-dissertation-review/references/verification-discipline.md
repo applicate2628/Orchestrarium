@@ -18,9 +18,11 @@ A proposed finding needs a traceable claim and all evidence on which its conclus
 
 - Identify the reviewed document and version, and the exact location of the claim or object:
   printed/physical page, formula, table, figure, section or another stable local anchor (§8).
-- For **each** supporting source, identify its edition/version and the exact relevant page,
-  clause, section or other stable location, as well as its identifier/link. An unpaginated source
-  can use a clause or section; never invent a page number.
+- For **each** supporting source, identify its edition/version, identifier/link and exact
+  relevant passage by a stable location. For an authoritative paginated normative source, give
+  both the published page and the exact clause or section. For a genuinely unpaginated normative
+  source, give the exact clause or section and the official link. Do not invent a page or declare
+  the dependent conclusion verified when a required locator cannot be verified.
 - For a comparison within one document, retain both locations and verify the corresponding
   quantity, claim and conditions. A matching number alone does not establish correspondence.
 - Tie an instrumental result to its method, inputs and source locations; a render, calculation

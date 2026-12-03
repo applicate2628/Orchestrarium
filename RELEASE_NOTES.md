@@ -7,6 +7,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Route every agreed VAK file output to its own final-file checks, without requiring DOCX assembly
+  for PDF, workbook or HTML alone. Preserve offline sources in a full submission package when in
+  scope, and require the published page and exact clause or section for paginated official norms.
+  Report unresolved evidence and partial delivery without overstating acceptance.
+
 - Complete the VAK review's requested-package acceptance rules: reconcile every agreed requirement
   with exact evidence and coverage, count publication eligibility by procedure, corpus and quota,
   and inspect all requested language/bibliographic records. Present current reader-facing results

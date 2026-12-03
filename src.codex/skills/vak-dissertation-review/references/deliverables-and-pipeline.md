@@ -114,10 +114,11 @@ Each cost a debugging cycle and generalizes:
 
 ## Build & verify
 
-For the reference generator route, produce the base DOCX, convert any placeholders to the requested
-editable equations, and apply its table-border pass. A different selected toolchain can implement
-these steps directly. Keep candidates in the working area until the final-artifact checks below
-are complete; deliver the requested final DOCX/PDF set, not an intermediate build.
+Use a build route appropriate to each agreed output. For a requested DOCX, the reference generator
+produces a base DOCX, converts any placeholders to the requested editable equations, and applies
+its table-border pass; another toolchain can implement those steps directly. For PDF, XLSX or HTML
+alone, verify that format without requiring a DOCX. Keep candidates in the working area; deliver
+the exact agreed final files or identify the checks that still prevent their acceptance.
 
 **Verify the build — do not skip:**
 
@@ -162,6 +163,10 @@ are complete; deliver the requested final DOCX/PDF set, not an intermediate buil
   requires it.
 
 ## Portable sources and navigation (when requested)
+
+For an agreed full submission package, include the portable offline source set. Also apply this section if
+portable sources are specifically requested. A single-format or explicitly partial request does not imply
+an offline source set; verify only the agreed outputs and their applicable navigation.
 
 - Supply the complete available and transferable applicable current/historical acts, including
   submission rules when in scope. Use the source manifest (`verification-discipline.md` §12) for edition/date, clause,

@@ -59,7 +59,11 @@ when mapping results; do not merge them because a label or numerical value is si
 
 ## What you produce
 
-Return the requested advisory findings with severity labels and proof under every note. The following **6-document** set is a reference for a full VAK package, not a mandatory count. Adapt names and split to the input profile; omit outputs for absent targets or inapplicable criteria. Use the document-build pipeline only when DOCX output is requested:
+For any agreed file output, read
+`references/deliverables-and-pipeline.md` for the selected format and scope. Advisory text alone
+does not require a document build.
+
+Return the requested advisory findings with severity labels and proof under every note. The following **6-document** set is a reference for a full VAK package, not a mandatory count. Adapt names and split to the input profile; omit outputs for absent targets or inapplicable criteria:
 
 1. **Замечания к диссертации** — formulas (render-checked), numbers, figures/tables, structure,
    references, numbering.
@@ -115,13 +119,14 @@ These exist because each was learned by getting it wrong once. Full detail + the
    verify it.
 4. **Boundary review-loop.** Use an available, authorized independent reviewer; leave independently
    unverified findings provisional and retain the exact source anchors.
-5. **Assemble** the DOCX only when requested, via the generator pipeline (`references/deliverables-and-pipeline.md`):
-   reuse the selected DOCX toolchain and edit its actual source of truth; keep requested equations
-   editable without imposing a specific generator or equation engine.
-6. **Verify any requested document build.** Tie checks to the exact final artifacts. Inspect every
-   page of a newly generated report; for local revisions, reuse accepted unchanged-page evidence
-   only under the conditions in `references/deliverables-and-pipeline.md`. Inspect changed pages,
-   layout consequences and requested editable equations; factual closure follows the verification rules.
+5. **Prepare the agreed file outputs.** Run DOCX assembly only for a requested DOCX; reuse the
+   selected toolchain and its source of truth, keeping requested equations editable. Do not add a
+   DOCX requirement for PDF, XLSX or HTML output alone.
+6. **Verify the exact final deliverables against their applicable format checks** in
+   `references/deliverables-and-pipeline.md`, including readback and navigation where applicable.
+   Inspect every page of a newly generated report; reuse unchanged-page evidence for a local revision
+   only under that reference's conditions. Pending artifact acceptance does not close or invalidate
+   an independent scientific check; factual closure follows the verification rules.
 7. **Reconcile and report.** State what was covered, what stays out of scope (see below), and keep
    the tone advisory. When the current task has `work-items/active/<slug>/`, persist only the
    canonical VAK artifact there and return concise result/provenance for the root
