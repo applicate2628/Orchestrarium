@@ -60,11 +60,22 @@ HOT SHIP. The local critical-checkpoint candidate `998e2bd5` is a reusable input
 not published or native acceptance.
 
 **Current workflow qualification.** `b91a4f69` passed all 163 review-state tests
-on ASUS. Exhausted retry handling remains a separate defect. Ranking candidate
+on ASUS. The structural exhausted-retry candidate `6cfb6e8e` passed 182 tests
+and 69 subchecks. It is not ready to ship: require positive settlement from the
+existing execution owner for all actual dispatches, including retry ancestors,
+before callers may use the unresolved stop. Ranking candidate
 `a6886579` passed 79 tests and 12 subchecks on both Python 3.13 and 3.15
 with captured Codex model/list fixtures. A terminal response alone is not a complete catalog: require the
 recorded cursor chain from the first request, keep legacy filters as partial
 evidence, and keep actual host receiving independent. Both are local commits.
+
+**Current validation qualification.** Local `ec317420` passed 20 source/CLI
+tests: an explicit pack root is authoritative and an invalid root cannot report
+another pack's PASS. Local `8edfab77` (Draft #72 base) passed eight tests and
+three subchecks: strict archive scans report already-derived open launches,
+without rewriting the archive or invalidating explicit triage. Positive closure
+and historical custody retain their existing owner; this is not a migration or
+an installed rollout.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
