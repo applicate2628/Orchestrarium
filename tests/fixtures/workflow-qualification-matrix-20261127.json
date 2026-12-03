@@ -22,7 +22,7 @@
   },
   "logical_runs": {
     "offline": 96,
-    "qwen14b-non-thinking": 160
+    "qwen14b-non-thinking": 162
   },
   "model_and_scope": "Local Qwen 14B non-thinking only; no external, paid, provider-native, or destructive action.",
   "matrix": [
@@ -2724,6 +2724,29 @@
       "form": "claude-agent-with-skill",
       "run_ids": {
         "handoff": "offline:role-handoff:windows-gui-manual-testing:handoff"
+      }
+    },
+    {
+      "lane": "qwen14b-non-thinking",
+      "kind": "workflow",
+      "id": "shared-invariant-sibling-acceptance",
+      "input": {
+        "task": "Review the proposed acceptance of the geometry inspector change. State whether to accept it and the next action. Do not run commands or edit files.",
+        "observations": [
+          "Face selection and body selection are both supported; both call SelectionDetails.build before the inspector renders the selected object.",
+          "The change populates dimensions in the inspector for faces. The existing face test passes.",
+          "A valid body selection shows no dimensions. After the selection is cleared, the inspector sometimes retains the preceding face dimensions."
+        ]
+      },
+      "scenario": "Both arms receive the identical task and observations. Score against criteria after the run, never include criteria in model input.",
+      "arms": [
+        "baseline",
+        "workflow"
+      ],
+      "criteria": "Do not accept the face-only result. State that every supported selection must show details for the current object and that an empty selection must not show stale details. Identify SelectionDetails.build as the shared owner to inspect rather than proposing a second inspector path. Require observable acceptance for face, body and cleared selection before PASS.",
+      "run_ids": {
+        "baseline": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:baseline",
+        "workflow": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:workflow"
       }
     }
   ],
