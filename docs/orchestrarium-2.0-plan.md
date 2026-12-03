@@ -150,8 +150,10 @@ preimage, referent identity, mandatory migration refusal and unchanged bytes
 instead of requiring the caller's spelling. Four linked and migration tests
 passed on that installer branch. Local composition 875bad07 (tree ee9b0fb0)
 passed all 11 targeted seam tests with regenerated governance, including both
-previously failing cases. The all-scopes UI installation test is running on
-this exact tree in isolation. No working installation has changed.
+previously failing cases. All four isolated installer cases for canonical
+UI contract delivery across client and installation scopes passed on this same
+tree. Next: authorized publication and receiving on the agreed release route;
+isolated installation is not a working-profile rollout or live Lead adoption.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
