@@ -31,6 +31,11 @@ def _publication_matcher_record(target: str, digest: object) -> dict:
     return {'path': PUBLICATION_MATCHER_PATH, 'sha256': digest}
 
 
+def _direct_regular_file(info) -> bool:
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def _ordinary_native_member(path: Path):
     # The release directory owner excludes competing writers. Observe ordinary
     # paths directly rather than following a static link/reparse substitution.
@@ -40,8 +45,7 @@ def _ordinary_native_member(path: Path):
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError('Publication matcher parent is not an ordinary directory')
     info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+    if not _direct_regular_file(info):
         raise ValueError('Publication matcher is not a direct ordinary file')
     return info
 
