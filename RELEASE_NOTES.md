@@ -5,6 +5,22 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Report unresolved effective launches during the strict work-item archive scan, consistent with Goal receiving. Previously unadmitted historical rows, settled launches, triage scope and archived bytes remain unchanged.
+
+- Index the exact original ledger rows used in custody recovery, so repeated
+  reconciliation does not rescan all history for each launch. This does not
+  change admission, archival decisions or the recorded history.
+
+## 2026-11-25
+
+- Keep explicitly reviewed legacy package files and expanded package trees intact during ordinary work-item close. Reuse the existing evidence ledger to verify exact package contents without treating them as live links; changed or unreviewed material and real neighboring links retain ordinary checks.
+
+- Read explicitly marked Unicode diagnostic text during work-item link checks. Keep its original byte order and marker; malformed content and strict metadata remain subject to the existing refusals.
+
+- Preview recovery of old active task records without editing them. The report identifies unambiguous fields, damaged or conflicting values, and missing evidence so one broken record does not delay reconciliation of others. Apply recovery with an explicitly reviewed staged status and its preview digest; keep original bytes and existing history. New tracking, when explicitly admitted, starts now rather than recreating past results.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.

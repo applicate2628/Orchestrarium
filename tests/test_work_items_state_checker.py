@@ -1673,6 +1673,38 @@ def raw_v2_archived_review_events(item_name: str) -> tuple[dict, dict]:
     return target, closer
 
 
+def test_default_archive_scan_reports_open_effective_launch_without_writing(tmp_path: Path) -> None:
+    _checker, owner, roots, _goal, _write_goal, close_member = _goal_fixture(tmp_path)
+    close_member("A", "a")
+    close_member("A", "g")
+    root = roots["A"]
+    item = owner.resolve_category(root, "work-item:a")
+    ledger = item / "agent-runs.jsonl"
+    common = ledger_event(schemaVersion=2, workItem=item.name, role="qa-engineer",
+                          lane="implementation", effort="high", artifact="outcome.md", gate="none")
+    launch = {**common, "runId": "archived-open-launch", "eventKind": "launch", "status": "running"}
+    launched = (json.dumps(launch) + "\n").encode()
+    ledger.write_bytes(launched)
+    before = owner.observe_readme(root)
+    errors, reviews, launches = load_validator_module().validate_archived_ledger_obligations(item)
+    assert not errors and not reviews and [event["runId"] for event in launches] == [launch["runId"]]
+    result = run_checker(root)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "open launch obligation survived archival: archived-open-launch" in result.stdout
+    assert ledger.read_bytes() == launched and owner.observe_readme(root) == before
+    # Explicit triage still reports skipped archive coverage instead of inventing a pass.
+    triage = run_checker(root, "--active-only")
+    assert triage.returncode == 0 and "open launch obligation" not in triage.stdout
+    terminal = {**common, "runId": "archived-matched-terminal", "eventKind": "terminal",
+                "launchRunId": launch["runId"], "status": "completed"}
+    pair = launched + (json.dumps(terminal) + "\n").encode()
+    ledger.write_bytes(pair)
+    closed = run_checker(root)
+    assert closed.returncode == 0, closed.stdout + closed.stderr
+    assert "open launch obligation" not in closed.stdout
+    assert ledger.read_bytes() == pair and owner.observe_readme(root) == before
+
+
 def test_default_archive_scan_uses_logical_owner_not_retained_ledger_basename(tmp_path: Path) -> None:
     checker, owner, roots, goal, write_goal, close_member = _goal_fixture(tmp_path)
     close_member("A", "a")
@@ -2043,6 +2075,22 @@ def test_active_failure_summary_reports_only_selected_scope(tmp_path: Path) -> N
         assert result.returncode == 1, result.stdout + result.stderr
         assert f"RESULT: FAIL (1 failures {scope})" in result.stdout
 
+
+
+def test_triage_summary_reports_skipped_archive_obligation_scan(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    (empty / "work-items" / "active").mkdir(parents=True)
+    valid = tmp_path / "valid"
+    write_valid_item(valid)
+    invalid = tmp_path / "invalid"
+    (write_valid_item(invalid) / "agent-runs.jsonl").unlink()
+
+    for root, expected_exit in ((empty, 0), (valid, 0), (invalid, 1)):
+        result = run_checker(root, "--no-strict-revise")
+        assert result.returncode == expected_exit, result.stdout + result.stderr
+        assert "archive obligation scan skipped" in result.stdout
+        assert "archive scan clean" not in result.stdout
+        assert "across active+archived work-items" not in result.stdout
 
 
 def test_active_only_summary_preserves_global_archive_lifecycle_failures(tmp_path: Path) -> None:
@@ -2494,3 +2542,120 @@ def test_checker_aliases_validate_base_transfer_receipt(tmp_path: Path) -> None:
             assert "FAIL obligation transfer ownership" in checked.stdout
     finally:
         receipt_path.write_bytes(original)
+
+
+class TestActiveStatusAuditFailure(unittest.TestCase):
+    def assert_missing_is_reported(self, result, output):
+        self.assertEqual(result, 1, output)
+        self.assertIn("WI-CATEGORY-STATUS-MISSING", output)
+        self.assertIn("a-missing", output)
+        self.assertIn("PASS z-neighbor", output)
+        self.assertIn("RESULT: FAIL", output)
+
+    def test_status_absent_at_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "work-items/active/a-missing").mkdir(parents=True)
+            write_valid_item(root, "z-neighbor")
+            result = run_checker(root)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assert_missing_is_reported(result.returncode, result.stdout)
+
+    def test_status_disappears_on_category_read(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            status = write_valid_item(root, "a-missing") / "status.md"
+            write_valid_item(root, "z-neighbor")
+            checker = load_checker_module()
+            lifecycle = checker.load_lifecycle_owner()
+            capture = lifecycle._capture_file_snapshot
+            removed = []
+
+            def read(path, *args, **kwargs):
+                if path == status and not removed:
+                    path.unlink()
+                    removed.append(path)
+                return capture(path, *args, **kwargs)
+
+            output = StringIO()
+            with (patch.object(checker, "load_lifecycle_owner", return_value=lifecycle),
+                  patch.object(lifecycle, "_capture_file_snapshot", read), redirect_stdout(output)):
+                result = checker.main(["--root", str(root), "--active-only"])
+            self.assertEqual(removed, [status])
+            self.assert_missing_is_reported(result, output.getvalue())
+
+    def test_category_read_refuses_status_over_existing_metadata_limit(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            status = write_valid_item(root, "a-missing") / "status.md"
+            status.write_text("Task: Benign status metadata test.\n", encoding="utf-8")
+            lifecycle = load_checker_module().load_lifecycle_owner()
+            with (patch.object(lifecycle, "LEDGER_LOCATION_PROOF_BYTE_CAP", 8),
+                  patch.object(lifecycle, "_parse_fields", side_effect=AssertionError("must not parse refused input")),
+                  self.assertRaises(lifecycle.LifecycleError) as failed):
+                lifecycle.audit_categories(root)
+            self.assertEqual(failed.exception.failure_id, "WI-CATEGORY-STATUS-INVALID")
+            self.assertIn("bounded owned regular file", str(failed.exception.__cause__))
+
+    def test_board_rejects_over_bound_status_without_parsing_and_visits_neighbor(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            status = write_valid_item(root, "a-over-budget") / "status.md"
+            neighbor = write_valid_item(root, "z-neighbor") / "status.md"
+            cap = 4096
+            self.assertLess(neighbor.stat().st_size, cap)
+            marker = "Benign over-budget metadata"
+            status.write_text(marker + "\n" + "ordinary metadata\n" * 240, encoding="utf-8")
+            self.assertGreater(status.stat().st_size, cap)
+            checker = load_checker_module()
+            lifecycle = checker.load_lifecycle_owner()
+            validator = checker.load_validator()
+
+            def without_marker(parse):
+                def guarded(text, *args, **kwargs):
+                    self.assertNotIn(marker, text)
+                    return parse(text, *args, **kwargs)
+                return guarded
+
+            output = StringIO()
+            with (patch.object(checker, "load_lifecycle_owner", return_value=lifecycle),
+                  patch.object(checker, "load_validator", return_value=validator),
+                  patch.object(validator, "load_lifecycle_owner", return_value=lifecycle),
+                  patch.object(lifecycle, "LEDGER_LOCATION_PROOF_BYTE_CAP", cap),
+                  patch.object(lifecycle, "_parse_fields", without_marker(lifecycle._parse_fields)),
+                  patch.object(validator, "staged_status_fields", without_marker(validator.staged_status_fields)),
+                  patch.object(validator, "is_quick_fix_status", without_marker(validator.is_quick_fix_status)),
+                  redirect_stdout(output)):
+                result = checker.main(["--root", str(root), "--active-only"])
+
+            report = output.getvalue()
+            self.assertEqual(result, 1, report)
+            self.assertIn("WI-CATEGORY-STATUS-INVALID", report)
+            self.assertIn("FAIL a-over-budget", report)
+            self.assertIn("a-over-budget -- Next action: (status.md unreadable)", report)
+            self.assertIn("PASS z-neighbor", report)
+            self.assertIn("RESULT: FAIL", report)
+
+    def test_validator_uses_one_owned_status_acquisition(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            item = write_valid_item(root, "a-current")
+            checker = load_checker_module()
+            validator = checker.load_validator()
+            lifecycle = validator.load_lifecycle_owner()
+            with (patch.object(validator, "load_lifecycle_owner", return_value=lifecycle),
+                  patch.object(lifecycle, "capture_board_status", wraps=lifecycle.capture_board_status) as capture):
+                self.assertEqual(validator.validate_work_item(item), [])
+            capture.assert_called_once_with(item)
