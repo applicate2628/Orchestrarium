@@ -9,6 +9,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 - Report unresolved effective launches during the strict work-item archive scan, consistent with Goal receiving. Previously unadmitted historical rows, settled launches, triage scope and archived bytes remain unchanged.
 
+- Index the exact original ledger rows used in custody recovery, so repeated
+  reconciliation does not rescan all history for each launch. This does not
+  change admission, archival decisions or the recorded history.
+
 ## 2026-11-25
 
 - Keep explicitly reviewed legacy package files and expanded package trees intact during ordinary work-item close. Reuse the existing evidence ledger to verify exact package contents without treating them as live links; changed or unreviewed material and real neighboring links retain ordinary checks.
