@@ -5,6 +5,17 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Explain whether a client projection failed before staging or while verifying
+  the committed projection. If the required Codex executable cannot be resolved,
+  report how to make it available before changing any hook registration. These
+  diagnostics preserve the existing refusal and rollback behavior.
+
+## 2026-11-28
+
+- Fix the first Windows installer migration of a supported legacy Claude Code skill link. The installer can now read the already admitted link target before creating a new filesystem object; unsupported or changed targets still refuse, and preview still leaves the link untouched.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.
