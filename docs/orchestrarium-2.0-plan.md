@@ -102,6 +102,16 @@ scratch directory was empty, and a fresh scan reproduced the prior proof
 without changing receiver refs. This qualifies a fresh retry at that
 boundary, not paused-state resume or real Git callback cancellation.
 
+**Current SHA-256 Git callback qualification.** The actual Git pre-push
+callback on c785fbfc, using two disposable SHA-256 file-transport repositories,
+accepted the clean update and refused a synthetic annotated-tag finding; the
+refusal left receiver refs empty. Both outcomes passed with source/Python
+execution and with the exact retained runtime, whose declared Rust matcher
+digest starts 2543fa2e. Gate, runner, scanner and matcher wiring bytes matched
+the retained package. This is a local fixture result, not a callback registered
+in a working repository or permission to publish. Keep the installed ordinary
+receiving and release checks separate.
+
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
 each event; the two events differ. All six processes exited with their input
