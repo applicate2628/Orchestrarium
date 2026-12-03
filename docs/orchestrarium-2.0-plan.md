@@ -102,6 +102,15 @@ scratch directory was empty, and a fresh scan reproduced the prior proof
 without changing receiver refs. This qualifies a fresh retry at that
 boundary, not paused-state resume or real Git callback cancellation.
 
+**Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
+canonical and both client Python projections emit the same exact payload for
+each event; the two events differ. All six processes exited with their input
+pipes still open on malformed data. SessionStart remains the usage reminder;
+UserPromptSubmit remains the turn anchor. The receipt records hashes of the exact bytes and
+policy identity for future native checks; it is not installed invocation,
+native selector qualification or provider execution. Reuse the existing
+immutable descriptor and trust owner for the next native slice.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
@@ -135,10 +144,13 @@ Both failures also reproduced on the unchanged parent, independently of the
 rules. Local installer fix 3605cf71 initializes the shared native ABI without
 creating a node before encoding the projection target. Its isolated cold
 migration and 63 neighboring rollback, projection and cleanup cases passed
-(one platform case skipped). The linked-root spelling case is separate;
-verify target identity and whether the spelling is contractual before changing
-the assertion or the producer. Compose and qualify the installer fix separately
-before claiming Windows receiving. These are source results, not installation.
+(one platform case skipped). The linked-root spelling case is separate:
+Windows supplies the extended spelling. Test-only 61adcf1f verifies the actual
+preimage, referent identity, mandatory migration refusal and unchanged bytes
+instead of requiring the caller's spelling. Four linked and migration tests
+passed on that installer branch. Integrated tree ee9b0fb0 is qualifying the
+seam with regenerated governance separately. This does not change a working
+installation.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
