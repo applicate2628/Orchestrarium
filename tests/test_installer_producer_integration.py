@@ -1884,6 +1884,55 @@ class ProducerIntegrationTests(unittest.TestCase):
         self.assertEqual(b"{", storage.read_bytes())
         self.assert_clean()
 
+    def test_ordinary_inventory_destination_refusal_precedes_any_registration_publication(self):
+        specs, selected, storage, inventory, original, _foreign = self.hook_fixture()
+        unrelated = inventory.with_name("operator-inventory.json")
+        transaction = self.transaction([storage, inventory])
+        with self.hook_support(specs), patch.object(
+            PI, "_publish_hook_data", wraps=PI._publish_hook_data
+        ) as write_registration:
+            with self.assertRaises(I._HookHealthFailure) as caught:
+                with transaction:
+                    PI._install_hooks(self.source, "codex", selected, self.source, "target", unrelated,
+                                      transaction=transaction, mutable_owner=self.owner(transaction))
+        self.assertEqual("E_HOOK_INVENTORY_TARGET_INVALID", caught.exception.stable_id)
+        self.assertFalse(write_registration.called, "registration briefly exposed an unpublishable successor")
+        self.assertEqual(original, storage.read_bytes())
+        self.assertFalse(unrelated.exists())
+        self.assert_clean()
+
+    def test_linked_inventory_destination_refusal_precedes_any_registration_publication(self):
+        specs, selected, storage, inventory, original, _foreign = self.hook_fixture(linked=True)
+        unrelated = inventory.with_name("operator-inventory.json")
+        link_identity = PI._CreateOnlyMutablePath._identity(selected)
+        transaction = self.transaction([storage, inventory, selected], link_objects=(selected,))
+        with self.hook_support(specs), patch.object(
+            PI, "_publish_hook_data", wraps=PI._publish_hook_data
+        ) as write_registration:
+            with self.assertRaises(I._HookHealthFailure) as caught:
+                with transaction:
+                    PI._install_hooks(self.source, "codex", selected, self.source, "target", unrelated,
+                                      transaction=transaction, mutable_owner=self.owner(transaction))
+        self.assertEqual("E_HOOK_INVENTORY_TARGET_INVALID", caught.exception.stable_id)
+        self.assertFalse(write_registration.called)
+        self.assertEqual(link_identity, PI._CreateOnlyMutablePath._identity(selected))
+        self.assertEqual(original, storage.read_bytes())
+        self.assertFalse(unrelated.exists())
+        self.assert_clean()
+
+    def test_first_hook_install_defers_file_authority_until_registration_exists(self):
+        specs, selected, storage, inventory, _original, _foreign = self.hook_fixture()
+        storage.unlink()
+        transaction = self.transaction([storage, inventory])
+        with self.hook_support(specs):
+            with transaction:
+                PI._install_hooks(self.source, "codex", selected, self.source, "target", inventory,
+                                  transaction=transaction, mutable_owner=self.owner(transaction))
+                transaction.commit()
+        self.assertTrue(storage.is_file())
+        self.assertTrue(inventory.is_file())
+        self.assert_clean()
+
     def test_inventory_foreign_creation_is_not_adopted_from_plan(self):
         specs, selected, storage, inventory, original, _foreign = self.hook_fixture()
         original_plan = I.plan_codex_inventory

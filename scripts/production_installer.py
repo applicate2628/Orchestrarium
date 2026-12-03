@@ -13593,6 +13593,12 @@ def _install_hooks(
             ["--script-path", str(installed_checker_root / directory / f"{marker}.py"), "--tool-matcher", matcher],
         ))
     health_module = _hook_health_module(root) if provider == "codex" else None
+    # A first install owns an absent registration until its first write.
+    # An existing target (ordinary or linked) already has enough evidence to
+    # refuse an invalid sidecar now; hooks-only has checked the whole pair.
+    if owned and health_module is not None and not hooks_only and namespace[2] is not None:
+        require_namespace()
+        health_module._inventory_authority(registration, inventory_path, for_write=True)
     managed_targets = {marker: {str(script)} for marker, script, _event, _matcher in selected_specs}
     legacy_witnesses = {}
     legacy_root = registration.parent if provider == "codex" else None
