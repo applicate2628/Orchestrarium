@@ -240,6 +240,17 @@ build, retain, normal and refused execution, and rollback separately from
 the unchanged V4-only scanner route. Do not activate the reminder as a
 replacement for the matcher.
 
+ASUS prototype 41272af8feef30b68d12ec6afc3b7d0d28af625a exposes both commands
+in one Rust executable with the existing pinned dependencies, scheduler and
+wire implementation shared with the legacy build. The locked release suite
+passed 21 tests (two need operator-provided fixtures). The binary matched the
+current matcher byte-for-byte on eight serial/default controls, including
+malformed framing and batches across the 4,096-row threshold, and emitted
+the exact reminder payload. Wire evidence SHA-256
+304ab09b71446ca2af2b65ba4b0a69c1bdc5d9fbc7dc2ece8c24160cad8388ba.
+This is local executable proof, not combined package admission. Preserve the
+current standalone installer and scanner release while closing that seam.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
