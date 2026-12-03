@@ -251,6 +251,20 @@ the exact reminder payload. Wire evidence SHA-256
 This is local executable proof, not combined package admission. Preserve the
 current standalone installer and scanner release while closing that seam.
 
+Follow-up fdfd90bf4db84035650b3a1208e49ab7bfb87c4a runs the same wire tests through both
+entry points, in serial and default scheduling, with separate unified
+invalid-selector coverage (24 unified and five legacy passes). The deployed
+scanner resolver currently recognizes V4 but refuses the V5 development
+reminder envelope before execution; this is not a Python fallback or an
+accepted scanner replacement. Read-only control SHA-256 4751df2d0e2e0ae71402a52e048ae88d869ecdc5da75a3229d7a47b7351fc42f.
+The combined envelope must bind one executable and its notice set, and each
+consumer must issue a fixed selector via its existing launch owner. Do not
+encode an arbitrary executable or argument list in the manifest. Preserve
+V4 legacy invocation and V5 development isolation; refuse unknown or mixed
+claims before writes or launch. Test altered digest, wrong capability or
+selector, and duplicate fields alongside both positive consumers and the
+normal installer retention path.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
