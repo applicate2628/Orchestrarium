@@ -299,6 +299,13 @@ Intel macOS development notice follow-up ada44b0ca717c063b90cb9ae704f95602f5066d
 notice blobs matched the recorded digests. The existing builder selects only
 its target notice tree on macOS-x64, Windows-x64 and Linux-x64. This is a
 local source result, not an assembled package or a matcher admission.
+The authenticated stock Intel install-only archive has 1,802 members and an
+x86-64 Mach-O interpreter. Its site-packages is populated by README.txt, pip
+and pip-26.3.dist-info, with three pip launchers. It is not a stdlib-only
+input. Prepare a separate stdlib-only projection, accounting for every excluded
+file and comparing preserved members byte-for-byte. Keep the upstream archive
+intact and retain the existing builder rejection of the unprojected tree.
+Native execution is still unverified for this archive.
 Next: Distribution owner qualifies the exact runtime tree and isolated
 non-root receiving on Intel macOS. Qualify the Rust matcher admission
 separately through the shared launcher, preserving the refusal checks.
