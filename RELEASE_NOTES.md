@@ -5,6 +5,17 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Distinguish functional checks, capture, and actual visual judgment in the existing QA record. Taking a screenshot does not establish visual acceptance or require a new reviewer launch.
+
+- Add an on-demand architecture glossary for SOLID and seven related design principles. The review questions clarify how to apply existing rules without adding gates or mandatory layers.
+
+- Bug investigations now treat the reported case as the starting point for checking the full supported defect class. Record credible neighboring defects and route distinct causes separately, so a narrow report neither hides findings nor authorizes unrelated edits.
+
+- Clarify the existing general-case rule: identify the invariant before picking a design or fix, find its owner, and verify both the reported and sibling scenarios. The same guarantee uses one mechanism even when inputs or settings differ. Use the existing acceptance record to distinguish a passing example from proof that the wider behavior is covered. Verify the guarantee at the affected consumer boundary during interruption and replacement when applicable; successful recovery does not prove continuity. Apply the same evidence rule through existing diagnosis, planning, test and QA handoffs, including admitted quick fixes, with no additional artifact or stage.
+- Require reader-facing progress and evidence summaries to describe the actual work before using an internal task code. Keep locators that help the reader verify the result, but do not make a code carry the explanation.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.

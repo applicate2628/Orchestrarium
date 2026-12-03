@@ -162,6 +162,9 @@ GENERAL_CASE_TEETH = [
     "correctness over development speed",
     "other modes probably do not hit it",
     "generalize later",
+    "affected consumer boundary",
+    "refusal, failure, interruption and mechanism replacement",
+    "successful recovery does not establish that the guarantee held during failure",
 ]
 
 TEXTUAL_REVISION_TEETH = [
