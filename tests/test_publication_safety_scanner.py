@@ -81,6 +81,10 @@ def _join(*parts: str) -> str:
     return "".join(parts)
 
 
+def _fixture_object_id(kind: str, data: bytes) -> str:
+    return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
 def _git() -> str | None:
     from shutil import which
     return which("git")
@@ -1042,7 +1046,8 @@ class TestPublicationSafetyScanner(unittest.TestCase):
         response = subprocess.CompletedProcess([], 0, stdout=b"M\0node\0", stderr=b"")
         for blob, expected in ((b"old\r\nnew\n", frozenset({2})),
                                (b"old\x0bmore\nnew\n", None)):
-            with self.subTest(expected=expected), (
+            with (
+                self.subTest(expected=expected),
                 mock.patch.object(module, "_run_git", return_value=response),
                 mock.patch.object(module, "_staged_index_binding", return_value=("100644", "b" * 40, b"node")),
                 mock.patch.object(module, "_staged_post_image", return_value=blob),
@@ -3237,14 +3242,26 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
     def test_history_metadata_volume_does_not_stop_individually_valid_commits(self):
         module = _load_canonical_scanner("_scanner_metadata_volume")
-        ids = tuple(f"{index:040x}" for index in range(1, 34))
-        tree = hashlib.sha1(b"tree 0\0").hexdigest()
-        parents = tuple((oid, ids[i + 1:i + 2]) for i, oid in enumerate(ids))
+        tree = _fixture_object_id("tree", b"")
+        message = b"synthetic fixture data\n" * 24_000
+        commits = {}
+        parent_edges = []
+        prior = ()
+        for _ in range(33):
+            prefix = b"tree " + tree.encode("ascii") + b"\n"
+            if prior:
+                prefix += b"parent " + prior[0].encode("ascii") + b"\n"
+            raw = prefix + b"\n" + message
+            oid = _fixture_object_id("commit", raw)
+            commits[oid] = raw
+            parent_edges.append((oid, prior))
+            prior = (oid,)
+        parents = tuple(reversed(parent_edges))
+        ids = tuple(oid for oid, _ in parents)
         selection = module.RangeSelection(
             "origin", "main", "main", ids[0], ids, (*ids, tree),
             expected_parents=parents,
         )
-        message = b"synthetic fixture data\n" * 24_000
         self.assertGreater(len(message) * len(ids), 16 * 1024 * 1024)
         self.assertLess(len(message) + 100, 1024 * 1024)
 
@@ -3252,10 +3269,7 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
             async def read(self, oid, _object_type, *, scan_deadline):
                 if oid == tree:
                     return module.ObjectReadSuccess(oid, oid, "tree", b"")
-                prefix = b"tree " + tree.encode() + b"\n"
-                for parent in dict(parents)[oid]:
-                    prefix += b"parent " + parent.encode() + b"\n"
-                return module.ObjectReadSuccess(oid, oid, "commit", prefix + b"\n" + message)
+                return module.ObjectReadSuccess(oid, oid, "commit", commits[oid])
 
         seen = []
 
@@ -3282,15 +3296,17 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
     def test_history_line_bound_is_checked_once_per_verified_blob(self):
         module = _load_canonical_scanner("_scanner_line_bound_owner")
-        commit, tree = "1" * 40, "2" * 40
         paths = (b"a.txt", b"b.txt")
         for payload, clean in ((b"clean\nlines\n", True), (b"unbroken\n", False)):
             with self.subTest(clean=clean):
-                blob = hashlib.sha1(f"blob {len(payload)}\0".encode() + payload).hexdigest()
+                blob = _fixture_object_id("blob", payload)
                 raw_tree = b"".join(b"100644 " + path + b"\0" + bytes.fromhex(blob)
                                     for path in paths)
+                tree = _fixture_object_id("tree", raw_tree)
+                raw_commit = b"tree " + tree.encode("ascii") + b"\n\nsynthetic"
+                commit = _fixture_object_id("commit", raw_commit)
                 records = {
-                    commit: ("commit", b"tree " + tree.encode() + b"\n\nsynthetic"),
+                    commit: ("commit", raw_commit),
                     tree: ("tree", raw_tree), blob: ("blob", payload),
                 }
                 selection = module.RangeSelection(
@@ -4572,7 +4588,10 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
                 "import pathlib,subprocess,sys;"
                 "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
                 "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-                "pathlib.Path(sys.argv[1]).write_text(str(child.pid),encoding='ascii');"
+                "pid_file=pathlib.Path(sys.argv[1]);"
+                "pending=pid_file.with_suffix('.pending');"
+                "pending.write_text(str(child.pid),encoding='ascii');"
+                "pending.replace(pid_file);"
                 "sys.stdin.buffer.read()"
             )
 
