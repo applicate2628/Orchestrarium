@@ -82,10 +82,18 @@ fc00e165 binds exact sources, Cargo compiler/link records, static PCRE2 and
 PE imports. The independently reconstructed 81-source notice document
 bcc4a975 names f61b1714 and was read back. It uses verified locked crate
 archives, PCRE2 10.46 and Unicode 16.0.0 texts, embedded SLJIT license, and
-installed Rust/Clang64 notices. No isolated package has been assembled with
-this artifact yet. Next: use the unchanged 6eba8062 installer/scan source and
-independently qualified runtime, then rerun the normal retain and native
-Git callback checks on the new package, including refusal and equal tip.
+installed Rust/Clang64 notices. Wave assembled and retained the corrected
+package with the same 685 application files as the previously qualified
+6eba8062 composition and unchanged runtime evidence, replacing only the
+matcher and matching notices. The retained manifest digest is
+9ad0a10ab978bed49809a6a36b9f7f3124c3a9f44aaa9de9fecb44e03a1d010f.
+Isolated normal Codex project preview/apply both exited 0. Both SHA-1 and
+SHA-256 native Git callbacks accepted the clean file-only transfer and
+blocked a synthetic finding without altering the receiver; exact equal
+tips returned exit 3/no receipt and no transfer. The corrected package
+supersedes the mismatched development bundle. Next: approved GitHub
+publication and ordinary Wave activation with exact scope; the local
+fixture did not change active hooks or remote refs.
 
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
