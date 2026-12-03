@@ -89,6 +89,18 @@ consumer defers only that shared registration change; independent local updates
 continue. SDK source, retained package, isolated install, native local and
 provider-live proofs are not interchangeable.
 
+**Current UI workflow qualification.** Local source `85a3297c` passed 20
+source and isolated projection checks. It conditions the short route on
+preserved behavior and a falsifying check; requires the UX owner for material
+user-facing changes and both owners when architectural guarantees change; and
+verifies user-configurable preferences through their real entry, visible effect
+and persistence boundary. Deterministic route selection and real product UI
+acceptance remain separate. An existing example is NablaFrontend
+[`d2cb625a` appearance ownership](https://github.com/applicate2628/NablaFrontend/blob/d2cb625a644e3710e94a0a2599ae2116b5229174/docs/SHARED_APPEARANCE_IMPLEMENTATION.md#L17-L45):
+product Settings should exercise the existing owner and observe saved selection
+and accepted rendering after relaunch. Isolated projections are not installed
+or live Lead acceptance.
+
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
 observed evidence. For a material visual decision, accept a render or exact
