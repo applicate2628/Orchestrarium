@@ -204,3 +204,60 @@ def test_tree_path_cache_reuses_only_proven_clean_text_and_keeps_occurrence_iden
     findings[:] = []
     scan(b"nested/" + marker + b".txt", to_id)
     assert len(findings) == 1 and findings[0].locator == saved[1].locator
+
+
+def test_buffered_classifier_reuses_a_drained_git_reader_and_exact_path_order(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("production Windows buffered Git reader")
+
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q", "--object-format=sha256"], check=True)
+    a, b = (
+        subprocess.check_output(["git", "hash-object", "-w", "--stdin"], input=raw).decode().strip()
+        for raw in (b"a data\n", b"b data\n")
+    )
+    scanner = runpy.run_path(str(SCANNER))
+    path_pairs = [(f"item-{index:03d}".encode(), a) for index in range(65)]
+    path_pairs += [(b"item-065", b), (b"item-066", b), (b"item-067", a)]
+
+    async def verify():
+        reader = scanner["_AsyncGitObjectReader"](buffered=True)
+        assert await reader.start() is None
+        history = scanner["_HistoryProcesses"](reader, lambda: pytest.fail("reader must not restart"))
+        plans = []
+        plan = reader.plan_acquisition
+
+        def observe(items):
+            targets = tuple(items)
+            plans.append(targets)
+            plan(targets)
+
+        monkeypatch.setattr(reader, "plan_acquisition", observe)
+        try:
+            reader.plan_acquisition(((a, "blob"), (b, "blob")))
+            assert (await reader.read(a, "blob")).raw == b"a data\n"
+            with pytest.raises(ValueError, match="buffered acquisition"):
+                reader.finish_acquisition()  # Must not drop the pending second reply.
+            assert (await reader.read(b, "blob")).raw == b"b data\n"
+            observed = []
+            previous = None
+            for path, blob in scanner["_buffered_blob_paths"](iter(path_pairs), history):
+                if blob != previous:
+                    r = await history.read(blob, "blob")
+                    assert r.returned_oid == blob
+                    assert r.raw == (b"a data\n" if blob == a else b"b data\n")
+                    previous = blob
+                observed.append((path, blob))
+            assert observed == path_pairs
+            assert plans == [((a, "blob"), (b, "blob")), ((a, "blob"),),
+                             ((b, "blob"), (a, "blob"))]
+            assert (await reader.read(b, "blob")).raw == b"b data\n"
+        finally:
+            assert await scanner["_finalize_reader"](reader) is None
+            # Verify the exact child independently of the pipe settlement record.
+            assert await asyncio.wait_for(reader.process.wait(), 3) is not None
+
+    asyncio.run(verify())

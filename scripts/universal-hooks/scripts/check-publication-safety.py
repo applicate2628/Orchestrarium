@@ -4372,6 +4372,9 @@ class _ReaderFinalizerResult:
     cleanup_errors: tuple[str, ...]
 
 
+_GIT_CONTENT_BATCH = 64
+
+
 class _AsyncGitObjectReader:
     """One owned asynchronous `git cat-file --batch-command` session.
 
@@ -4481,6 +4484,17 @@ class _AsyncGitObjectReader:
             raise ValueError("buffered acquisition state")
         self._planned_acquisition = iter(targets)
 
+    def finish_acquisition(self) -> None:
+        if not self.buffered or self._pending_contents:
+            raise ValueError("buffered acquisition still has pending replies")
+        if self._planned_acquisition is None:
+            return
+        remaining = next(self._planned_acquisition, None)
+        if remaining is not None:
+            self._planned_acquisition = chain((remaining,), self._planned_acquisition)
+            raise ValueError("buffered acquisition still has unissued requests")
+        self._planned_acquisition = None
+
     async def _write_contents(self, oid, expected_type, process, deadline) -> bool:
         if not self.buffered:
             prefix = b"contents " if self._command_mode else b""
@@ -4489,7 +4503,7 @@ class _AsyncGitObjectReader:
             return True
         if not self._pending_contents:
             # A queue size is a transport choice, not a scan-size limit.
-            batch = tuple(islice(self._planned_acquisition, 64)) if self._planned_acquisition is not None else ()
+            batch = tuple(islice(self._planned_acquisition, _GIT_CONTENT_BATCH)) if self._planned_acquisition is not None else ()
             if not batch:
                 self._planned_acquisition = None
                 batch = ((oid, expected_type),)
@@ -5581,6 +5595,12 @@ class _HistoryProcesses:
     def plan_acquisition(self, targets) -> None:
         self._reader.plan_acquisition(targets)
 
+    def finish_acquisition(self) -> None:
+        try:
+            self._reader.finish_acquisition()
+        except ValueError as exc:
+            raise _HistoryProcessRefusal(_refusal("PS-MSG-COVERAGE", "buffered-read-plan")) from exc
+
     async def read(self, oid, expected_type, *, scan_deadline=None):
         if self._serial:
             await self._close_matcher()
@@ -5799,6 +5819,28 @@ async def _unpublished_machine_path_lines(
     except (OSError, ValueError, subprocess.SubprocessError):
         pass  # The still-unproved lines keep their original disposition.
     return frozenset(matching)
+
+
+def _buffered_blob_paths(rows, reader):
+    if not isinstance(reader, _HistoryProcesses) or not reader.buffered_acquisition:
+        yield from rows
+        return
+    # Re-arm only after previous transport batches are completely consumed.
+    # Bound path records, not distinct OIDs: tee() over duplicate OIDs could
+    # otherwise retain an arbitrarily long run of paths in its look-ahead.
+    reader.finish_acquisition()
+    previous = None
+    for window in iter(lambda: tuple(islice(rows, _GIT_CONTENT_BATCH)), ()):
+        targets = []
+        for _, blob in window:
+            if blob != previous:
+                targets.append((blob, "blob"))
+                previous = blob
+        if targets:
+            reader.plan_acquisition(targets)
+        yield from window
+        if targets:
+            reader.finish_acquisition()
 
 
 async def _acquire_indexed_history(
@@ -6174,7 +6216,7 @@ async def _acquire_indexed_history(
         pending_bytes = 0
 
     index.prepare_path_queries()
-    for path, blob_oid in index.path_pairs():
+    for path, blob_oid in _buffered_blob_paths(index.path_pairs(), reader):
         if path != previous_path:
             previous_path = path
             prior_blobs.clear()
