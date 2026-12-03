@@ -147,10 +147,18 @@ Rayon fan-out reduced this to five exchanges. In four nonexclusive trials
 per configuration, medians were 6.39 s Python, 6.50 s for the narrower
 window with Rust, 6.22 s for the wide window with Rayon, and 6.40 s for
 the wide window forced serial. These results do not establish a robust
-full-scan lead. Qualify the exact wide source separately and profile Git
-acquisition/traversal/classification before choosing a maintained library
-or adding concurrency. Prefer measured existing workers over more
-processes; preserve exact proof, consent, budget and source binding.
+full-scan lead. Exact local batching source 98d94fe3 passed 17 focused
+native callback and lexical cases. Profiling then located 70,720 path
+lexical checks for only 2,113 distinct paths; tree parsing itself used
+about 0.10 s. Local 6463c31f reuses only already proven clean path
+classification, with a bounded per-scan cache. It preserves occurrence
+accounting, positive locators and review capture, and passed 13 focused
+tests, five subchecks, and eight actual local SHA-1/SHA-256 callbacks.
+On three paired large-fixture iterations, Rust fell from 7.04 to 4.64 s;
+Python with the same shared fix measured 4.49 s. All exact proofs matched.
+Do not pass this as a general Rust lead. The next measured seam is verified
+blob rereading; try the existing bounded Git request owner before adding a
+second object database. Preserve proof, consent, budget and source binding.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
