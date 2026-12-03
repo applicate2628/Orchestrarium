@@ -1673,6 +1673,38 @@ def raw_v2_archived_review_events(item_name: str) -> tuple[dict, dict]:
     return target, closer
 
 
+def test_default_archive_scan_reports_open_effective_launch_without_writing(tmp_path: Path) -> None:
+    _checker, owner, roots, _goal, _write_goal, close_member = _goal_fixture(tmp_path)
+    close_member("A", "a")
+    close_member("A", "g")
+    root = roots["A"]
+    item = owner.resolve_category(root, "work-item:a")
+    ledger = item / "agent-runs.jsonl"
+    common = ledger_event(schemaVersion=2, workItem=item.name, role="qa-engineer",
+                          lane="implementation", effort="high", artifact="outcome.md", gate="none")
+    launch = {**common, "runId": "archived-open-launch", "eventKind": "launch", "status": "running"}
+    launched = (json.dumps(launch) + "\n").encode()
+    ledger.write_bytes(launched)
+    before = owner.observe_readme(root)
+    errors, reviews, launches = load_validator_module().validate_archived_ledger_obligations(item)
+    assert not errors and not reviews and [event["runId"] for event in launches] == [launch["runId"]]
+    result = run_checker(root)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "open launch obligation survived archival: archived-open-launch" in result.stdout
+    assert ledger.read_bytes() == launched and owner.observe_readme(root) == before
+    # Explicit triage still reports skipped archive coverage instead of inventing a pass.
+    triage = run_checker(root, "--active-only")
+    assert triage.returncode == 0 and "open launch obligation" not in triage.stdout
+    terminal = {**common, "runId": "archived-matched-terminal", "eventKind": "terminal",
+                "launchRunId": launch["runId"], "status": "completed"}
+    pair = launched + (json.dumps(terminal) + "\n").encode()
+    ledger.write_bytes(pair)
+    closed = run_checker(root)
+    assert closed.returncode == 0, closed.stdout + closed.stderr
+    assert "open launch obligation" not in closed.stdout
+    assert ledger.read_bytes() == pair and owner.observe_readme(root) == before
+
+
 def test_default_archive_scan_uses_logical_owner_not_retained_ledger_basename(tmp_path: Path) -> None:
     checker, owner, roots, goal, write_goal, close_member = _goal_fixture(tmp_path)
     close_member("A", "a")

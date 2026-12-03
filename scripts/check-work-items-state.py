@@ -531,11 +531,11 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
                 ledger = item / "agent-runs.jsonl"
                 if not lifecycle._ledger_location_lexically_exists(ledger):
                     continue
-                arch_errors, open_revise, _open_launches = validator.validate_archived_ledger_obligations(
+                arch_errors, open_revise, open_launches = validator.validate_archived_ledger_obligations(
                     item, telemetry=telemetry, ledger_resource_budget=ledger_resource_budget,
                     transition_resource_budget=transition_resource_budget,
                 )
-                if open_revise or arch_errors:
+                if open_revise or open_launches or arch_errors:
                     failed += 1
                     print(f"FAIL {item.name} (ARCHIVED):")
                     for error in arch_errors:
@@ -544,6 +544,11 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
                         print(
                             f"  - open REVISE obligation survived archival: {event.get('runId')} "
                             f"(lane={event.get('lane')!r}) — archival does not discharge a review verdict"
+                        )
+                    for event in open_launches:
+                        print(
+                            f"  - open launch obligation survived archival: {event.get('runId')} "
+                            f"(lane={event.get('lane')!r}); archival does not settle an execution"
                         )
             inventory.verify()
         except (lifecycle.LifecycleError, OSError, AttributeError, IndexError, RuntimeError) as exc:

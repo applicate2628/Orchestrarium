@@ -5,6 +5,10 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Report unresolved effective launches during the strict work-item archive scan, consistent with Goal receiving. Previously unadmitted historical rows, settled launches, triage scope and archived bytes remain unchanged.
+
 ## 2026-11-25
 
 - Keep explicitly reviewed legacy package files and expanded package trees intact during ordinary work-item close. Reuse the existing evidence ledger to verify exact package contents without treating them as live links; changed or unreviewed material and real neighboring links retain ordinary checks.
