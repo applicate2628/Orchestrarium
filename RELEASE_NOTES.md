@@ -56,6 +56,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 - Explain which publication range check refused and what to verify next.
   Messages are limited to known scanner reasons and do not grant push permission.
 
+- Keep history checks running across the old total-duration limit while verified
+  work advances. Standalone range scans warn once without changing the result.
+  A stalled read or incomplete coverage still gives no publication approval.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,

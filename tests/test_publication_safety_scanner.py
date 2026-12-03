@@ -2148,6 +2148,84 @@ finally:
                 stdout, _, exit_code = scanner._format_outcome(outcome)
                 self.assertEqual((stdout, exit_code), ("", 2))
 
+    def test_sustained_scan_warns_once_and_never_revives_stalled_work(self) -> None:
+        scanner = _load_canonical_scanner("scanner_inactivity_advisory")
+        clock = mock.Mock(return_value=10.0)
+        warning = io.StringIO()
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(warning):
+            for tick in (10.75, 11.5, 12.0):
+                clock.return_value = tick
+                self.assertEqual(budget.observe_unit(), tick)
+            clock.return_value = 13.0
+            self.assertIsNone(budget.observe_unit())
+            self.assertEqual(budget.remaining(), 0.0)
+        self.assertEqual(warning.getvalue().count("verified work continues"), 1)
+
+        failed_stderr = mock.Mock()
+        failed_stderr.write.side_effect = OSError("closed")
+        clock.return_value = 10.0
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(failed_stderr):
+            self.assertEqual(budget.observe_unit(), 10.0)
+            clock.return_value = 10.5
+            self.assertEqual(budget.observe_unit(), 10.5)
+            clock.return_value = 11.0
+            self.assertEqual(budget.observe_unit(), 11.0)
+        failed_stderr.write.assert_called_once()
+        self.assertEqual(budget.remaining(), 1.0)
+
+    def test_productive_standalone_range_survives_elapsed_budget(self) -> None:
+        scanner = _load_canonical_scanner("scanner_productive_standalone_range")
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            for number in range(4):
+                self._commit_file(repo, f"new-{number}.txt", f"ordinary text {number}")
+            elapsed = 0.0
+            acquisition_deadline = None
+            original_step = scanner._VerifiedWorkPhase.step
+            original_time_left = scanner._time_left
+            original_budget_init = scanner._ScanInactivity.__init__
+            original_acquisition = scanner._acquire_indexed_history
+
+            def time_left(deadline, clock=None):
+                if deadline is acquisition_deadline and isinstance(deadline, float) and clock is not None:
+                    return original_time_left(deadline, lambda: clock() + elapsed)
+                return original_time_left(deadline, clock)
+
+            def budget_init(budget, initial, interval, **options):
+                original_budget_init(budget, initial, interval,
+                                     clock=lambda: time.monotonic() + elapsed, **options)
+
+            async def acquire(*args, **kwargs):
+                nonlocal acquisition_deadline
+                acquisition_deadline = args[4]
+                try:
+                    return await original_acquisition(*args, **kwargs)
+                finally:
+                    acquisition_deadline = None
+
+            def consume_work(phase):
+                nonlocal elapsed
+                if phase._name == "acquired":
+                    elapsed += 2.0
+                original_step(phase)
+
+            before = Path.cwd()
+            try:
+                os.chdir(repo)
+                with mock.patch.object(scanner._ScanInactivity, "__init__", budget_init), \
+                        mock.patch.object(scanner._VerifiedWorkPhase, "step", consume_work), \
+                        mock.patch.object(scanner, "_acquire_indexed_history", acquire), \
+                        mock.patch.object(scanner, "_time_left", time_left):
+                    outcome = asyncio.run(scanner._scan_range_async(
+                        "origin", "main", lambda _: (), source_revision="HEAD", scan_timeout=5.0,
+                    ))
+            finally:
+                os.chdir(before)
+            self.assertGreater(elapsed, 5.0)
+            self.assertEqual(outcome.kind, "clean", outcome.refusal)
+
     def test_range_acquisition_verifies_object_bytes_before_indexing(self) -> None:
         scanner = _load_canonical_scanner("scanner_range_object_identity")
         async def acquire(fmt, kind):
