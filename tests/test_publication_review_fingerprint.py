@@ -64,3 +64,28 @@ def test_same_snapshot_hashes_once_but_drift_and_failure_cannot_use_stale_identi
     assert observed[2][1:3] != observed[1][1:3]
     assert observed[2][2] == hashlib.sha256(b"new raw").hexdigest()
     assert evaluation.unresolved == 3
+
+def test_fingerprint_key_is_exact_snapshot_used_for_digest_even_during_mutation():
+    scanner = runpy.run_path(str(Path(__file__).resolve().parents[1]
+                                / "scripts/universal-hooks/scripts/check-publication-safety.py"))
+    read = SimpleNamespace(snapshot={}, snapshot_id="fixture", usable_records=({},))
+    identity = {"nested": {"value": "before"}}
+
+    def hash_and_mutate(_domain, snapshot):
+        digest = "repo-" + snapshot["nested"]["value"]
+        identity["nested"]["value"] = "after"
+        return digest
+
+    fingerprint = Mock(side_effect=hash_and_mutate)
+    evaluation = scanner["ReviewEvaluation"](
+        policy_module=SimpleNamespace(decode_policy_snapshot=lambda _: read, H=fingerprint),
+        policy_read=read,
+        repository_observation={"status": "captured", "repository": identity, "diagnostic": "none"},
+        execution="standalone-v1",
+    )
+    # Leave constructor ownership intact and explicitly fault the caller's
+    # live argument while the canonical hash is being computed.
+    assert evaluation._subject_repository_fingerprint(identity) == "repo-before"
+    assert evaluation._subject_repository_fingerprint(identity) == "repo-after"
+    assert evaluation._subject_repository_fingerprint(identity) == "repo-after"
+    assert fingerprint.call_count == 2

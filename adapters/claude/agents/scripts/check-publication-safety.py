@@ -2494,8 +2494,9 @@ class ReviewEvaluation:
         # reuse, so in-place drift cannot reuse an old fingerprint.
         cached = self._repository_fingerprint
         if cached is None or cached[0] != repository:
-            fingerprint = self.policy.H("orchestrarium.publication-review.repository.v1", repository)
-            cached = (deepcopy(repository), fingerprint)
+            snapshot = deepcopy(repository)
+            fingerprint = self.policy.H("orchestrarium.publication-review.repository.v1", snapshot)
+            cached = (snapshot, fingerprint)
             self._repository_fingerprint = cached
         return cached[1]
 
