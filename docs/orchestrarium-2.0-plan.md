@@ -105,6 +105,9 @@ and historical custody retain their existing owner; this is not a migration or
 an installed rollout. The older missing-status patch is superseded here:
 the active category already uses shared status capture and carries absent
 and disappearing status regressions. Do not cherry-pick the old patch.
+The local 1229c3de composition with ledger lookup c157f873 passes 13 Windows
+checks: archive open launches, absent or invalid active status, and exact
+historical-row custody. No live receiving or publication is implied.
 
 **Current installer projection diagnostics.** Local `7822691b` on Draft
 #74 identifies transport-projection preflight and committed verification
@@ -217,6 +220,9 @@ Cargo may hard-link its build output and the package must reject aliases.
 The retained installer owner previews 12 stock predecessor registrations and
 refuses an incorrect reminder digest without changing the fixture registration
 or inventory. Public activation and actual client loading remain open.
+Local 4ec0049b fixes the shared artifact refusal label (19 distribution tests).
+Aliased files are still refused; the retained preview above predates this
+message-only change.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
