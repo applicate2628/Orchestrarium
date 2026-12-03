@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from copy import deepcopy
 from enum import Enum
 from functools import lru_cache
 import hashlib
-from itertools import chain, zip_longest
+from itertools import chain, groupby, islice, tee, zip_longest
 import importlib.util
 import json
 import math
@@ -461,8 +461,8 @@ class RangeSelection:
     destination: str
     source: str
     tip: str
-    expected_oids: tuple[str, ...]
-    object_oids: tuple[str, ...] = ()
+    expected_oids: tuple[str, ...] | _SealedRangeCommits
+    object_oids: tuple[str, ...] | _IndexedObjectSelection = ()
     object_format: GitObjectFormat = _SHA1_OBJECT_FORMAT
     destination_oid: str | None = None
     expected_parents: tuple[tuple[str, tuple[str, ...]], ...] = ()
@@ -551,6 +551,20 @@ class Refusal:
 
 def _refusal(failure_id: str, reason: str, *, phase: str | None = None) -> Refusal:
     return Refusal(failure_id, phase or _REFUSAL_PHASES.get(failure_id, "input"), reason)
+
+
+def _with_initial_refusal(finalization: Refusal, prior: Refusal | None) -> Refusal:
+    """Keep cleanup authoritative; expose only the first closed diagnostic ID."""
+    if finalization.failure_id != "PS-MSG-REAP" or prior is None:
+        return finalization
+    initial_id = prior.failure_id
+    if initial_id == "PS-MSG-REAP":
+        _, separator, first = prior.reason.rpartition("-after-")
+        if separator and first.upper() in _SCANNER_REFUSAL_IDS:
+            initial_id = first.upper()
+    if initial_id not in _SCANNER_REFUSAL_IDS or initial_id == "PS-MSG-REAP":
+        return finalization
+    return replace(finalization, reason=f"{finalization.reason}-after-{initial_id.lower()}")
 
 
 def _review_failure_reason(exc: BaseException) -> str | None:
@@ -684,7 +698,7 @@ class CoverageRecorder:
 
     def __init__(
         self,
-        expected_oids: Iterable[str] | _IndexedObjectSelection,
+        expected_oids: Iterable[str] | _IndexedObjectSelection | _SealedRangeCommits,
         observer: Callable[[CoverageEvent, str], None] | None = None,
         fault_port: "CoverageFaultPort | None" = None,
         *,
@@ -695,6 +709,10 @@ class CoverageRecorder:
         if isinstance(expected_oids, _IndexedObjectSelection):
             if history_index is None or receipt_coverage != "objects":
                 raise ValueError("indexed object selection requires compact native coverage")
+            self.expected_oids = expected_oids
+        elif isinstance(expected_oids, _SealedRangeCommits):
+            if history_index is None or receipt_coverage != "commits":
+                raise ValueError("indexed commit selection requires compact coverage")
             self.expected_oids = expected_oids
         else:
             self.expected_oids = tuple(expected_oids)
@@ -883,6 +901,11 @@ class _SealedRows:
 
 
 @dataclass(frozen=True)
+class _SealedRangeCommits(_SealedRows):
+    order: str
+
+
+@dataclass(frozen=True)
 class _SealedOids(_SealedRows):
     singleton: str | None
 
@@ -975,6 +998,8 @@ def _run_windows_owned_process(
     chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
     read_errors: list[BaseException] = []
     settled = False
+    cleanup_deadline: float | None = None
+    primary: BaseException | None = None
     try:
         for name in ("stdout", "stderr"):
             fd = getattr(job, f"take_{name}_fd")()
@@ -1019,15 +1044,35 @@ def _run_windows_owned_process(
         if expired:
             raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr)
         return subprocess.CompletedProcess(argv, exit_code, stdout, stderr)
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
+        if cleanup_deadline is None:
+            cleanup_deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
+        cleanup_failed = False
         if not settled:
-            closure = job.close()
-            if not closure.complete:
-                raise RuntimeError("owned Job did not settle")
+            try:
+                cleanup_failed = not job.settle(cleanup_deadline, terminate=True).complete
+            except Exception:
+                cleanup_failed = True
+        # An incomplete Job or one failed close cannot skip the other owners.
         for stream in streams:
-            stream.close()
+            try:
+                stream.close()
+            except Exception:
+                cleanup_failed = True
         for worker in workers:
-            worker.join(_PROCESS_TREE_CLEANUP_SECONDS)
+            try:
+                worker.join(max(0.0, cleanup_deadline - time.monotonic()))
+                if worker.is_alive():
+                    cleanup_failed = True
+            except Exception:
+                cleanup_failed = True
+        if cleanup_failed:
+            if primary is None:
+                raise RuntimeError("owned Job cleanup incomplete")
+            primary.add_note("owned Job cleanup incomplete")
 
 
 def _run_owned_process(
@@ -1151,7 +1196,10 @@ class _AsyncioDirectProcessObservation:
         self._task = asyncio.create_task(self._observe())
 
     async def _observe(self) -> int:
-        returncode = await self._process.wait()
+        # asyncio owns waitpid. Its Process.wait() can also wait for pipe
+        # disconnection, which the process-group owner may need to cause.
+        while (returncode := self._process.returncode) is None:
+            await asyncio.sleep(0.01)
         self._returncode = returncode
         self._terminal.set()
         return returncode
@@ -1330,8 +1378,9 @@ class _WindowsOwnedAsyncProcess:
     def kill(self) -> None:
         self.terminate()
 
-    async def close_io(self) -> bool:
-        deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
+    async def close_io(self, deadline: float | None = None) -> bool:
+        if deadline is None:
+            deadline = time.monotonic() + _PROCESS_TREE_CLEANUP_SECONDS
         closed = True
         if self.stdin is not None:
             self.stdin.close()
@@ -1539,7 +1588,7 @@ async def _settle_owned_async_process(
                     if not await _drain_owned_async_reader(reader, cleanup_deadline):
                         drained = False
             finally:
-                io_closed = await process.close_io() if close_io else True
+                io_closed = await process.close_io(cleanup_deadline) if close_io else True
             return bool(
                 closure is not None and closure.complete
                 and closure.direct_exit_code == process.returncode
@@ -1547,13 +1596,12 @@ async def _settle_owned_async_process(
             )
 
         finish_task = asyncio.create_task(finish_io())
-        cancelled: asyncio.CancelledError | None = None
-        while True:
-            try:
-                complete = await asyncio.shield(finish_task)
-                break
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+        try:
+            complete, cancelled = await _await_owned_task(finish_task)
+        except asyncio.CancelledError:
+            if finish_task.cancelled():
+                return False
+            raise
         if cancelled is not None:
             raise cancelled
         return complete
@@ -2843,22 +2891,50 @@ async def _binary_content_hits_with_matcher(
     return findings
 
 
+# This window bounds retained inputs; it is not a limit on an accepted scan.
+# Give small rows enough room to reach the retained matcher fan-out threshold.
+_TEXT_OWNER_WINDOW_BYTES = 256 * 1024
+_TEXT_OWNER_WINDOW_PATHS = 512
+
+
+async def _ordered_text_owner_findings(
+    owners, find_machine_paths, matcher, deadline, *, max_findings=None,
+):
+    """Match bounded frames and keep path policy and display order at each owner."""
+    kind = "history-blob"
+    findings = [[] for _ in owners]
+    rows = (
+        (owner, *row)
+        for owner, (raw, path, _) in enumerate(owners)
+        for row in _selected_text_lines(raw.decode("utf-8", "replace"), path, kind)
+    )
+    room = max_findings
+    for batch in _matcher_batches(rows):
+        captures = await matcher.match(
+            tuple((row[-1], False) for row in batch),
+            _deadline_snapshot(deadline, asyncio.get_running_loop().time),
+        )
+        for owner, group in groupby(zip(batch, captures, strict=True), key=lambda item: item[0][0]):
+            _, path, machine_path_lines = owners[owner]
+            selected = _text_findings(
+                ((*row[1:], matches) for row, matches in group),
+                path, find_machine_paths, kind, room, machine_path_lines,
+            )
+            findings[owner].extend(selected)
+            if room is not None:
+                room -= len(selected)
+    return findings
+
+
 async def _text_content_hits_with_matcher(
     raw, path, find_machine_paths, matcher, deadline, *, max_findings=None, machine_path_lines=None,
 ):
-    kind = 'history-blob'
-    rows = _selected_text_lines(raw.decode('utf-8', 'replace'), path, kind)
-    findings = []
-    for batch in _matcher_batches(rows):
-        captures = await matcher.match(
-            tuple((line, False) for _, _, line in batch), _deadline_snapshot(deadline, asyncio.get_running_loop().time),
-        )
-        room = None if max_findings is None else max(0, max_findings - len(findings))
-        findings.extend(_text_findings(
-            ((*row, matches) for row, matches in zip(batch, captures, strict=True)),
-            path, find_machine_paths, kind, room, machine_path_lines,
-        ))
+    findings, = await _ordered_text_owner_findings(
+        [(raw, path, machine_path_lines)], find_machine_paths, matcher, deadline,
+        max_findings=max_findings,
+    )
     return findings
+
 
 
 _STAGED_HUNK_HEADER = re.compile(
@@ -2905,9 +2981,9 @@ def _parse_staged_entries(raw: bytes) -> tuple[StagedEntry, ...]:
                 raise RuntimeError("malformed staged rename/copy status")
             source_path = take_path()
             destination_path = take_path()
-        elif code in {"A", "M"} and len(status) == 1:
+        elif code in {"A", "M", "T"} and len(status) == 1:
             destination_path = take_path()
-        elif code in {"T", "U", "X", "B"}:
+        elif code in {"U", "X", "B"}:
             raise RuntimeError("unsupported staged status")
         else:
             raise RuntimeError("malformed staged name-status output")
@@ -3015,6 +3091,10 @@ def _staged_added_line_numbers(old_oid: str, new_oid: str) -> frozenset[int]:
     return frozenset(added)
 
 
+def _git_text_line_count(raw: bytes) -> int:
+    return raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
+
+
 def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None = None) -> tuple[
     list[str],
     dict[str, bytes],
@@ -3046,7 +3126,8 @@ def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None 
         raw = _staged_post_image(new_oid)
         blobs[path] = raw
         code = entry.status[0]
-        if code in {"A", "C"}:
+        if code in {"A", "C", "T"}:
+            # A retyped entry has no same-kind blob baseline (e.g. a gitlink).
             machine_path_lines[path] = None
             continue
         old_path = entry.source_path if code == "R" else path
@@ -3059,10 +3140,12 @@ def _tracked_files(*, review_bindings: dict[str, tuple[str, str, bytes]] | None 
             machine_path_lines[path] = frozenset()
             continue
         selected = _staged_added_line_numbers(old_oid, new_oid)
-        line_count = len(raw.decode("utf-8", "replace").splitlines())
-        if any(line_number > line_count for line_number in selected):
+        git_line_count = _git_text_line_count(raw)
+        if any(line_number > git_line_count for line_number in selected):
             raise RuntimeError("staged line outside post-image")
-        machine_path_lines[path] = selected
+        text_line_count = len(raw.decode("utf-8", "replace").splitlines())
+        # Without identical coordinates, a Git hunk cannot narrow text findings.
+        machine_path_lines[path] = selected if git_line_count == text_line_count else None
     return paths, blobs, machine_path_lines
 
 
@@ -3321,11 +3404,8 @@ async def _settle_selection_input(task, deadline: float) -> bool:
     return task.done()
 
 
-def _selection_reap_refusal(prior: Refusal | None, has_input: bool) -> Refusal:
-    reason = "selection-child"
-    if has_input and prior is not None:
-        reason += f"-after-{prior.failure_id}-{prior.phase}-{prior.reason}"
-    return _refusal("PS-MSG-REAP", reason)
+def _selection_reap_refusal(prior: Refusal | None) -> Refusal:
+    return _with_initial_refusal(_refusal("PS-MSG-REAP", "selection-child"), prior)
 
 
 async def _read_git_lines_bounded(
@@ -3450,7 +3530,7 @@ async def _read_git_lines_bounded(
 
     settled, cancelled = await _await_owned_task(asyncio.create_task(finish_selection()))
     if not settled:
-        return _selection_reap_refusal(refusal, input_task is not None)
+        return _selection_reap_refusal(refusal)
     if cancelled is not None and refusal is None:
         refusal = _refusal("PS-MSG-READ", "cancelled")
     if refusal is not None:
@@ -4163,8 +4243,8 @@ async def _native_push_selection(
     object_progress = _VerifiedWorkPhase("objects", budget=deadline)
     objects = await _read_git_oid_lines_bounded(
         _range_git_argv("rev-list", "--objects", "--no-object-names", "--stdin"),
-        count_cap=None if exclusions else _MAX_OBJECTS,
-        byte_cap=None if exclusions else request.object_format.list_byte_cap(_MAX_OBJECTS),
+        count_cap=None if compact_graph or exclusions else _MAX_OBJECTS,
+        byte_cap=None if compact_graph or exclusions else request.object_format.list_byte_cap(_MAX_OBJECTS),
         deadline=loop_deadline, object_format=request.object_format, input_bytes=revisions,
         store_row=object_progress.observed(index.add_selected_object),
     )
@@ -4174,7 +4254,7 @@ async def _native_push_selection(
     receiver = await _subtract_receiver_object_intersection(index, exclusions, request.object_format, deadline)
     if isinstance(receiver, Refusal):
         return receiver
-    if not index.object_selection_within_limit():
+    if not compact_graph and not index.object_selection_within_limit():
         return _refusal("PS-MSG-LIMIT", "count")
     if not index.selected_commits_covered():
         return _refusal("PS-MSG-COVERAGE", "commit-object-set")
@@ -4230,8 +4310,8 @@ async def _native_commit_range_selection(
             return graph
         selected_objects = await _read_git_oid_lines_bounded(
             _range_git_argv("rev-list", "--objects", "--no-object-names", "--stdin"),
-            count_cap=None if prior_roots else _MAX_OBJECTS,
-            byte_cap=None if prior_roots else object_format.list_byte_cap(_MAX_OBJECTS),
+            count_cap=None if compact_graph or prior_roots else _MAX_OBJECTS,
+            byte_cap=None if compact_graph or prior_roots else object_format.list_byte_cap(_MAX_OBJECTS),
             deadline=loop_deadline, object_format=object_format, input_bytes=revisions,
             store_row=lambda oid: index.add_selected_object(oid, stream=stream),
         )
@@ -4242,14 +4322,16 @@ async def _native_commit_range_selection(
     receiver = await _subtract_receiver_object_intersection(index, prior_roots, object_format, deadline)
     if isinstance(receiver, Refusal):
         return receiver
-    if not index.object_selection_within_limit():
+    if not compact_graph and not index.object_selection_within_limit():
         return _refusal("PS-MSG-LIMIT", "count")
     if not index.selected_commits_covered():
         return _refusal("PS-MSG-COVERAGE", "commit-object-set")
     parents = () if compact_graph else tuple(index.selected_commits())
-    commits = tuple(index.selected_commit_ids()) if compact_graph else tuple(oid for oid, _ in parents)
+    commits = index.bind_range_commit_selection() if compact_graph else tuple(oid for oid, _ in parents)
+    objects = (index.bind_object_selection(sorted_ids=True) if compact_graph
+               else tuple(index.selected_objects(sorted_ids=True)))
     return RangeSelection(primary.remote, primary.destination, primary.source,
-        primary.source, commits, tuple(index.selected_objects(sorted_ids=True)),
+        primary.source, commits, objects,
         object_format, expected_parents=parents, indexed_parent_graph=compact_graph,
         prior_receiver_roots=prior_roots)
 
@@ -4333,6 +4415,9 @@ class _ReaderFinalizerResult:
     cleanup_errors: tuple[str, ...]
 
 
+_GIT_CONTENT_BATCH = 64
+
+
 class _AsyncGitObjectReader:
     """One owned asynchronous `git cat-file --batch-command` session.
 
@@ -4346,9 +4431,16 @@ class _AsyncGitObjectReader:
         argv: tuple[str, ...] | None = None,
         request_timeout: float | None = None,
         settle_timeout: float = OBJECT_REAP_ATTEMPT_SECONDS,
+        buffered: bool = False,
     ) -> None:
+        if buffered and argv is not None:
+            raise ValueError("buffered object acquisition requires the built-in command")
         self._command_mode = argv is None
-        self._argv = _range_git_argv("cat-file", "--batch-command") if argv is None else argv
+        self.buffered = buffered
+        flags = ("--batch-command", "--buffer") if buffered else ("--batch-command",)
+        self._argv = _range_git_argv("cat-file", *flags) if argv is None else argv
+        self._planned_acquisition = None
+        self._pending_contents = deque()
         self._request_timeout = request_timeout
         self._settle_timeout = settle_timeout
         self._process: asyncio.subprocess.Process | None = None
@@ -4430,6 +4522,40 @@ class _AsyncGitObjectReader:
             raise asyncio.TimeoutError
         return await asyncio.wait_for(awaitable, timeout=remaining)
 
+    def plan_acquisition(self, targets) -> None:
+        if not self.buffered or self._planned_acquisition is not None or self._pending_contents:
+            raise ValueError("buffered acquisition state")
+        self._planned_acquisition = iter(targets)
+
+    def finish_acquisition(self) -> None:
+        if not self.buffered or self._pending_contents:
+            raise ValueError("buffered acquisition still has pending replies")
+        if self._planned_acquisition is None:
+            return
+        remaining = next(self._planned_acquisition, None)
+        if remaining is not None:
+            self._planned_acquisition = chain((remaining,), self._planned_acquisition)
+            raise ValueError("buffered acquisition still has unissued requests")
+        self._planned_acquisition = None
+
+    async def _write_contents(self, oid, expected_type, process, deadline) -> bool:
+        if not self.buffered:
+            prefix = b"contents " if self._command_mode else b""
+            process.stdin.write(prefix + oid.encode("ascii") + b"\n")
+            await self._within(process.stdin.drain(), deadline)
+            return True
+        if not self._pending_contents:
+            # A queue size is a transport choice, not a scan-size limit.
+            batch = tuple(islice(self._planned_acquisition, _GIT_CONTENT_BATCH)) if self._planned_acquisition is not None else ()
+            if not batch:
+                self._planned_acquisition = None
+                batch = ((oid, expected_type),)
+            self._pending_contents.extend(batch)
+            wire = b"".join(b"contents " + key.encode("ascii") + b"\n" for key, _ in batch)
+            process.stdin.write(wire + b"flush\n")
+            await self._within(process.stdin.drain(), deadline)
+        return self._pending_contents.popleft() == (oid, expected_type)
+
     async def read(
         self,
         oid: str,
@@ -4448,8 +4574,9 @@ class _AsyncGitObjectReader:
             return _refusal("PS-MSG-READ", "reader-state")
         try:
             deadline = self._request_deadline(scan_deadline)
-            process.stdin.write((b"contents " if self._command_mode else b"") + oid.encode("ascii") + b"\n")
-            await self._within(process.stdin.drain(), deadline)
+            if not await self._write_contents(oid, expected_type, process, deadline):
+                self._poisoned = True
+                return _refusal("PS-MSG-COVERAGE", "object-set")
             header = await self._within(process.stdout.readline(), deadline)
             if not header.endswith(b"\n"):
                 self._poisoned = True
@@ -4575,29 +4702,25 @@ class _AsyncGitObjectReader:
         self._attempts_used += 1
         self._state = ReaderState.FINALIZING
         deadline = loop.time() + self._settle_timeout
+        io_deadline = time.monotonic() + self._settle_timeout
         errors: list[str] = []
         child_identity = f"pid:{process.pid}"
-        stdin = TransportObservation(
-            "not-owned" if process.stdin is None else "owned",
-            "absent" if process.stdin is None else "unobserved",
-            process.stdin is None,
-            None,
-            loop.time(),
-        )
         writer = process.stdin
-        if writer is not None:
+
+        async def finish_stdin() -> TransportObservation:
+            if writer is None:
+                return TransportObservation("not-owned", "absent", True, None, loop.time())
             try:
                 writer.close()
                 await self._within(writer.wait_closed(), deadline)
-                stdin = TransportObservation("owned", "input-closed", True, None, loop.time())
             except Exception:
-                closing = bool(getattr(writer, "is_closing", lambda: False)())
                 errors.append("stdin-close")
-                stdin = TransportObservation(
-                    "owned", "input-closed" if closing else "unobserved", closing,
-                    "stdin-close", loop.time(),
-                )
+                return TransportObservation("owned", "unobserved", False, "stdin-close", loop.time())
+            return TransportObservation("owned", "input-closed", True, None, loop.time())
 
+        # A buffered input close can depend on the child exiting. Initiate
+        # both at once, then join all observations before claiming cleanup.
+        stdin_task = asyncio.create_task(finish_stdin())
         stdout = TransportObservation(
             "not-owned" if process.stdout is None else "owned",
             "absent" if process.stdout is None else "unobserved",
@@ -4610,13 +4733,17 @@ class _AsyncGitObjectReader:
             if process.stdout is not None
             else None
         )
-        terminal = await _settle_owned_async_process(
-            process,
-            self._process_group_owner,
-            self._direct_observation,
-            self._settle_timeout,
-            close_io=os.name != "nt",
-        )
+        try:
+            terminal = await _settle_owned_async_process(
+                process,
+                self._process_group_owner,
+                self._direct_observation,
+                max(0.0, deadline - loop.time()),
+                close_io=False,
+            )
+        except Exception:
+            terminal = False
+        stdin = await stdin_task
         if not terminal:
             errors.append("group-settle")
         child = ChildObservation(
@@ -4650,7 +4777,7 @@ class _AsyncGitObjectReader:
                     "owned", "unobserved", False, "stdout-drain", loop.time()
                 )
         if isinstance(process, _WindowsOwnedAsyncProcess):
-            if not await process.close_io():
+            if not await process.close_io(io_deadline):
                 errors.append("pipe-close")
         if child.terminal_observed and stdin.observed and stdout.observed:
             return _ReaderFinalizerResult(None, child, stdin, stdout, tuple(errors))
@@ -4827,6 +4954,36 @@ def _append_findings(target: list[Finding], rows: Iterable[Finding]) -> None:
         target.extend(list(rows)[:remaining])
 
 
+
+def _scan_tree_path(
+    path: bytes, tree_oid: str, find_machine_paths, findings: list[Finding],
+    review_capture, clean_paths: OrderedDict[bytes, None],
+) -> None:
+    # The scope owner still records every tree/path pair. Only clean lexical
+    # results can be reused: tree identity affects finding locators, and review
+    # capture has per-occurrence effects. A truncated display proves nothing.
+    if review_capture is None and path in clean_paths:
+        clean_paths.move_to_end(path)
+        return
+    kind = "tree-path"
+    decoded_path = path.decode("utf-8", "surrogateescape")
+    names = _filename_findings(decoded_path, kind)
+    _append_findings(findings, names)
+    if review_capture is not None:
+        review_capture.metadata(decoded_path, kind, find_machine_paths)
+        if names:
+            review_capture.unsupported.add("filename-finding")
+    room = max(0, _MAX_FINDINGS - len(findings))
+    contents = _content_hits(
+        decoded_path, tree_oid, find_machine_paths, subject_kind=kind, max_findings=room,
+    )
+    _append_findings(findings, contents)
+    if review_capture is None and room and not (names or contents):
+        clean_paths[path] = None
+        if len(clean_paths) > 4096:
+            clean_paths.popitem(last=False)
+
+
 def _subject_set_digest(subjects: Iterable[tuple[str, bytes, str]]) -> str:
     rows = (
         _length_frame(commit.encode("ascii"))
@@ -4852,6 +5009,8 @@ def _confirm_tip(
 ) -> Refusal | None:
     try:
         final_tip = resolver(timeout).lower()
+    except subprocess.TimeoutExpired:
+        return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
     except Exception:
         return _refusal("PS-MSG-TIP-CHANGED", "destination")
     if final_tip != initial_tip:
@@ -4905,7 +5064,7 @@ def _finalize_range_outcome(
         return ScanOutcome(
             "refusal",
             pending.mode,
-            refusal=finalization,
+            refusal=_with_initial_refusal(finalization, pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
@@ -4916,14 +5075,14 @@ def _finalize_range_outcome(
             return pending
         return ScanOutcome(
             "refusal", pending.mode,
-            refusal=_refusal("PS-MSG-REAP", "certificate"),
+            refusal=_with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
     if not certificate.complete:
         return ScanOutcome(
             "refusal", pending.mode,
-            refusal=_refusal("PS-MSG-REAP", "certificate"),
+            refusal=_with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending.refusal),
             selection=pending.selection,
             native_selection=pending.native_selection,
         )
@@ -5217,15 +5376,23 @@ class _HistoryIndex:
             return ()
         return _SealedRows(count, _commit_set_digest(self.selected_commit_ids()))
 
+    def bind_range_commit_selection(self) -> _SealedRangeCommits | tuple[()]:
+        selected = self.bind_commit_selection()
+        if not selected:
+            return ()
+        return _SealedRangeCommits(
+            len(selected), selected.digest, _ordered_receipt_selection_digest(self.selected_commit_ids()),
+        )
+
     def selected_objects(self, *, sorted_ids=False):
         order = "oid" if sorted_ids else "sequence"
         return (oid for (oid,) in self.db.execute(f"SELECT oid FROM selected_object ORDER BY {order}"))
 
-    def bind_object_selection(self) -> _IndexedObjectSelection | tuple[()]:
+    def bind_object_selection(self, *, sorted_ids=False) -> _IndexedObjectSelection | tuple[()]:
         count, = self.db.execute("SELECT COUNT(*) FROM selected_object").fetchone()
         if not count:
             return ()
-        return _IndexedObjectSelection(count, _ordered_receipt_selection_digest(self.selected_objects()))
+        return _IndexedObjectSelection(count, _ordered_receipt_selection_digest(self.selected_objects(sorted_ids=sorted_ids)))
 
     def acquisition_targets(self, *, lexical: bool = False) -> Iterable[tuple[str, bool]]:
         order = "o.oid" if lexical else "o.sequence"
@@ -5299,7 +5466,7 @@ class _HistoryIndex:
         ))
 
     def seal_receipt_coverage(
-        self, expected: tuple[str, ...] | _IndexedObjectSelection, *, commits: bool = False,
+        self, expected: tuple[str, ...] | _IndexedObjectSelection | _SealedRangeCommits, *, commits: bool = False,
     ) -> _ReceiptCoverage | Refusal:
         def invalid():
             return _refusal("PS-MSG-COVERAGE", "multiplicity")
@@ -5310,6 +5477,10 @@ class _HistoryIndex:
 
         if isinstance(expected, _IndexedObjectSelection):
             if commits or self.bind_object_selection() != expected:
+                return invalid()
+            ordered_digest = expected.order
+        elif isinstance(expected, _SealedRangeCommits):
+            if not commits or self.bind_range_commit_selection() != expected:
                 return invalid()
             ordered_digest = expected.order
         else:
@@ -5326,7 +5497,7 @@ class _HistoryIndex:
                 return invalid()
         return _ReceiptCoverage(
             len(expected),
-            _commit_set_digest(expected) if commits else _digest_frames(
+            (expected.digest if isinstance(expected, _SealedRangeCommits) else _commit_set_digest(expected)) if commits else _digest_frames(
                 b"object-set", (oid.lower().encode("ascii") for oid in selected("oid")),
             ),
             _coverage_digest(self.coverage_events(CoverageEvent.SCANNED)),
@@ -5462,6 +5633,19 @@ class _HistoryProcesses:
             await self._close_matcher()
             await self._pause_reader()
 
+    @property
+    def buffered_acquisition(self) -> bool:
+        return not self._serial and isinstance(self._reader, _AsyncGitObjectReader) and self._reader.buffered
+
+    def plan_acquisition(self, targets) -> None:
+        self._reader.plan_acquisition(targets)
+
+    def finish_acquisition(self) -> None:
+        try:
+            self._reader.finish_acquisition()
+        except ValueError as exc:
+            raise _HistoryProcessRefusal(_refusal("PS-MSG-COVERAGE", "buffered-read-plan")) from exc
+
     async def read(self, oid, expected_type, *, scan_deadline=None):
         if self._serial:
             await self._close_matcher()
@@ -5591,7 +5775,7 @@ def _verified_published_blob_lines(proof_git, oid: str, object_format) -> list[s
     if digest.hexdigest() != oid:
         return None
     lines = data.decode("utf-8").splitlines()
-    if len(lines) != data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")):
+    if len(lines) != _git_text_line_count(data):
         return None
     return lines
 
@@ -5620,6 +5804,7 @@ def _published_path_blob_history(proof_git, root: str, path: bytes, literal_path
 
 async def _unpublished_machine_path_lines(
     selection, path, raw, git_mode, find_machine_paths, deadline, prior_blobs, processes,
+    *, before_suspend=None,
 ):
     """Narrow machine-path findings only with exact same-path receiver evidence.
 
@@ -5640,11 +5825,13 @@ async def _unpublished_machine_path_lines(
     if not matching:
         return frozenset()
     current = text.splitlines()
-    if len(current) != raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n")):
+    if len(current) != _git_text_line_count(raw):
         return None  # Git and the text classifier must agree on line boundaries.
     wanted = Counter(current[number - 1] for number in matching)
     # The proof owns its own Git processes. Reap the content/matcher owner
     # first; the next object read lazily starts another bounded reader.
+    if before_suspend is not None:
+        await before_suspend()
     await processes.suspend()
     now = asyncio.get_running_loop().time
     # This optional proof must not use the primary object reader or consume
@@ -5677,6 +5864,35 @@ async def _unpublished_machine_path_lines(
     except (OSError, ValueError, subprocess.SubprocessError):
         pass  # The still-unproved lines keep their original disposition.
     return frozenset(matching)
+
+
+def _git_object_content_oid(result: ObjectReadSuccess, object_format: GitObjectFormat) -> str:
+    digest = hashlib.new(object_format.name)
+    digest.update(f"{result.object_type} {len(result.raw)}\0".encode("ascii"))
+    digest.update(result.raw)
+    return digest.hexdigest()
+
+
+def _buffered_blob_paths(rows, reader):
+    if not isinstance(reader, _HistoryProcesses) or not reader.buffered_acquisition:
+        yield from rows
+        return
+    # Re-arm only after previous transport batches are completely consumed.
+    # Bound path records, not distinct OIDs: tee() over duplicate OIDs could
+    # otherwise retain an arbitrarily long run of paths in its look-ahead.
+    reader.finish_acquisition()
+    previous = None
+    for window in iter(lambda: tuple(islice(rows, _GIT_CONTENT_BATCH)), ()):
+        targets = []
+        for _, blob in window:
+            if blob != previous:
+                targets.append((blob, "blob"))
+                previous = blob
+        if targets:
+            reader.plan_acquisition(targets)
+        yield from window
+        if targets:
+            reader.finish_acquisition()
 
 
 async def _acquire_indexed_history(
@@ -5732,13 +5948,49 @@ async def _acquire_indexed_history(
 
     targets = index.acquisition_targets(lexical=lexical_acquisition)
     indexed_objects = isinstance(selection.object_oids, _IndexedObjectSelection)
-    if indexed_objects and (lexical_acquisition or not native):
+    if indexed_objects and lexical_acquisition == native:
+        return _refusal("PS-MSG-COVERAGE", "object-set")
+    if lexical_acquisition and indexed_objects and index.bind_object_selection(sorted_ids=True) != selection.object_oids:
         return _refusal("PS-MSG-COVERAGE", "object-set")
     ordered_targets = ((target[0], target) for target in targets) if indexed_objects else (
         zip_longest(selection.object_oids, targets)
     )
+    if indexed_objects and isinstance(reader, _HistoryProcesses) and reader.buffered_acquisition:
+        ordered_targets, read_ahead = tee(ordered_targets)
+        reader.plan_acquisition(
+            (oid, "commit" if target[1] else None) for oid, target in read_ahead
+        )
     observe_work = native or isinstance(scan_deadline, _ScanInactivity)
     acquisition_progress = _VerifiedWorkPhase("acquired", enabled=observe_work, budget=scan_deadline)
+    grouped_metadata = (native and sys.platform == "win32" and indexed_objects and matcher is not None
+                        and review_capture is None and review_evaluation is None
+                        and len(selection.object_oids) >= 4096)
+    commit_metadata = []
+    commit_chars = 0
+
+    async def verify_commit_metadata():
+        nonlocal commit_chars
+        if not commit_metadata:
+            return
+        rows = ((oid, kind, n, start, line)
+                for oid, subject_rows in commit_metadata
+                for kind, text in subject_rows
+                for n, start, line in _selected_text_lines(text, oid, kind))
+        for batch in _matcher_batches(rows):
+            captures = await matcher.match(
+                [(line, False) for _, _, _, _, line in batch],
+                _deadline_snapshot(scan_deadline, asyncio.get_running_loop().time),
+            )
+            for (oid, kind, n, start, line), raw in zip(batch, captures, strict=True):
+                _append_findings(findings, _text_findings(
+                    ((n, start, line, raw),), oid, find_machine_paths,
+                    kind, max(0, _MAX_FINDINGS - len(findings)),
+                ))
+        for oid, _ in commit_metadata:
+            coverage_recorder.record(CoverageEvent.SCANNED, oid)
+        commit_metadata.clear()
+        commit_chars = 0
+
     for ordinal, (oid, target) in enumerate(ordered_targets):
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
             return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
@@ -5754,11 +6006,9 @@ async def _acquire_indexed_history(
             return result
         if result.returned_oid != oid:
             return _refusal("PS-MSG-COVERAGE", "object-identity")
+        if _git_object_content_oid(result, selection.object_format) != oid:
+            return _refusal("PS-MSG-COVERAGE", "object-content-identity")
         if native:
-            actual_oid = hashlib.new(selection.object_format.name,
-                                     f"{result.object_type} {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest()
-            if actual_oid != oid:
-                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             coverage_recorder.record(CoverageEvent.ACQUIRED, oid)
         if not index.record_acquired(oid, result.object_type, ordinal):
             return _refusal("PS-MSG-COVERAGE", "object-set")
@@ -5776,29 +6026,35 @@ async def _acquire_indexed_history(
                 if line_refusal is not None:
                     return line_refusal
                 header_text = header.decode("utf-8", "replace")
-                _append_findings(findings, _content_hits(
-                    header_text, oid, find_machine_paths,
-                    subject_kind="commit-header", max_findings=max(0, _MAX_FINDINGS - len(findings)),
-                ))
+                if not grouped_metadata:
+                    _append_findings(findings, _content_hits(
+                        header_text, oid, find_machine_paths,
+                        subject_kind="commit-header", max_findings=max(0, _MAX_FINDINGS - len(findings)),
+                    ))
             if review_capture is not None:
                 review_capture.metadata(record.message.text, "commit-message", find_machine_paths)
                 if native:
                     review_capture.metadata(header_text, "commit-header", find_machine_paths)
-            _append_findings(findings, _content_hits(
-                record.message.text,
-                oid,
-                find_machine_paths,
-                subject_kind="commit-message",
-                max_findings=max(0, _MAX_FINDINGS - len(findings)),
-            ))
-            coverage_recorder.record(CoverageEvent.SCANNED, oid)
-            # Content is scanned synchronously; only topology survives this object.
+            if grouped_metadata:
+                subjects = (("commit-header", header_text), ("commit-message", record.message.text))
+                commit_metadata.append((oid, subjects))
+                commit_chars += sum(len(text) for _, text in subjects)
+                if len(commit_metadata) >= 1024 or commit_chars >= 2 * 1024 * 1024:
+                    await verify_commit_metadata()
+            else:
+                _append_findings(findings, _content_hits(
+                    record.message.text, oid, find_machine_paths, subject_kind="commit-message",
+                    max_findings=max(0, _MAX_FINDINGS - len(findings)),
+                ))
+                coverage_recorder.record(CoverageEvent.SCANNED, oid)
+            # Keep topology independently of the bounded lexical metadata group.
             if not index.record_commit_root(oid, record.root_tree, record.parents):
                 return _refusal("PS-MSG-COVERAGE", "commit-set")
             del record
             if native:
                 del header, header_text
         elif native and result.object_type == "tag":
+            await verify_commit_metadata()
             target = _decode_tag_target(result.raw, selection.object_format)
             if isinstance(target, Refusal):
                 return target
@@ -5825,12 +6081,9 @@ async def _acquire_indexed_history(
         elif result.object_type == "tree":
             retain_tree(oid, result.raw)
         elif result.object_type == "blob":
-            if not native and hashlib.new(selection.object_format.name,
-                                          f"blob {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid:
-                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             # Only the raw receipt path retains the full list of blob IDs.
-            # The compact native receipt seals the exact SQLite-backed set.
-            if not coverage_recorder.compact_native_receipt and index.blob_count >= _MAX_BLOBS:
+            # Compact receipts seal the exact SQLite-backed set instead.
+            if not indexed_objects and index.blob_count >= _MAX_BLOBS:
                 return _refusal("PS-MSG-LIMIT", "blob-count")
             # The line bound is a property of the verified bytes, not their paths.
             # Every path reuses only data whose identity is checked again.
@@ -5847,9 +6100,10 @@ async def _acquire_indexed_history(
             return _refusal("PS-MSG-FRAME", "object-type")
         result = None  # Release the previous blob before the next reader allocation.
         acquisition_progress.step()
+    await verify_commit_metadata()
     acquisition_progress.finish()
 
-    expected_objects = index.selected_objects() if indexed_objects else selection.object_oids
+    expected_objects = index.selected_objects(sorted_ids=lexical_acquisition) if indexed_objects else selection.object_oids
     if any(a != b for a, b in zip_longest(index.acquired_oids(), expected_objects)):
         return _refusal("PS-MSG-COVERAGE", "object-set")
     commit_problem = index.commit_coverage_problem(
@@ -5883,8 +6137,7 @@ async def _acquire_indexed_history(
             if isinstance(result, Refusal):
                 return result
             if (result.returned_oid != oid or result.object_type != "tree"
-                    or hashlib.new(selection.object_format.name,
-                                   f"tree {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid):
+                    or _git_object_content_oid(result, selection.object_format) != oid):
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             raw = result.raw
         # Parse at first traversal, not during acquisition, so errors are not
@@ -5913,8 +6166,9 @@ async def _acquire_indexed_history(
             elif kind == "blob":
                 direct_blobs.append((root, b"", selected))
     traversal_progress = _VerifiedWorkPhase("traversed", enabled=observe_work, budget=scan_deadline)
-    compact_frontier = coverage_recorder.compact_native_receipt
+    compact_frontier = indexed_objects
     stack = _PendingTrees(index.db) if compact_frontier else []
+    clean_tree_paths: OrderedDict[bytes, None] = OrderedDict()
     for commit_oid, root_tree in chain(commit_roots, direct_trees):
         guard = _tree_traversal_guard(
             deadline=scan_deadline,
@@ -5950,17 +6204,8 @@ async def _acquire_indexed_history(
                     return _refusal("PS-MSG-LIMIT", "path-bytes")
                 if (native and (unpublished_tree or index.had_receiver_tree_candidate(tree_oid))
                         and index.add_metadata(tree_oid, path)):
-                    decoded_path = path.decode("utf-8", "surrogateescape")
-                    filename_findings = _filename_findings(decoded_path, "tree-path")
-                    _append_findings(findings, filename_findings)
-                    if review_capture is not None:
-                        review_capture.metadata(decoded_path, "tree-path", find_machine_paths)
-                        if filename_findings:
-                            review_capture.unsupported.add("filename-finding")
-                    _append_findings(findings, _content_hits(
-                        decoded_path, tree_oid, find_machine_paths, subject_kind="tree-path",
-                        max_findings=max(0, _MAX_FINDINGS - len(findings)),
-                    ))
+                    _scan_tree_path(path, tree_oid, find_machine_paths, findings,
+                                    review_capture, clean_tree_paths)
                 if entry.kind == "tree":
                     guard = _tree_traversal_guard(
                         deadline=scan_deadline,
@@ -5985,8 +6230,8 @@ async def _acquire_indexed_history(
     if not index.blob_coverage_complete():
         return _refusal("PS-MSG-COVERAGE", "blob-subjects")
 
-    # Preserve path-first finding/review order. A single payload cache bounds
-    # retained memory independently of the cumulative admitted blob volume.
+    # Keep path-first finding/review order. Retain one current payload and a
+    # bounded window of already verified plain text operands, never history size.
     # Rereads are at most the number of distinct blob/path pairs and share the
     # shared scan budget. No reread adds coverage events or receipt byte counts.
     classified_progress = _VerifiedWorkPhase("classified", enabled=observe_work, budget=scan_deadline)
@@ -5997,13 +6242,31 @@ async def _acquire_indexed_history(
     scanned_paths = 0
     previous_path = None
     prior_blobs = {}
+    batch_text = native and matcher is not None and review_capture is None and review_evaluation is None
+    pending_text = []
+    pending_bytes = 0
+
+    async def flush_text():
+        nonlocal pending_bytes
+        if not pending_text:
+            return
+        by_owner = await _ordered_text_owner_findings(
+            pending_text, find_machine_paths, matcher, scan_deadline,
+            max_findings=max(0, _MAX_FINDINGS - len(findings)),
+        )
+        for found in by_owner:
+            if len(findings) < _MAX_FINDINGS:
+                _append_findings(findings, found)
+                classified_progress.step()
+        pending_text.clear()
+        pending_bytes = 0
+
     index.prepare_path_queries()
-    for path, blob_oid in index.path_pairs():
+    for path, blob_oid in _buffered_blob_paths(index.path_pairs(), reader):
         if path != previous_path:
             previous_path = path
             prior_blobs.clear()
         scanned_paths += 1
-        classify_room = len(findings) < _MAX_FINDINGS
         path_reviewed = False
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
             return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
@@ -6012,20 +6275,24 @@ async def _acquire_indexed_history(
             result = None
             result = await reader.read(blob_oid, "blob", scan_deadline=scan_deadline)
             if isinstance(result, Refusal):
+                await flush_text()
                 return result
             blob_record = index.blob_record(blob_oid)
             if blob_record is None:
+                await flush_text()
                 return _refusal("PS-MSG-COVERAGE", "blob-subjects")
             size, content_digest, binary = blob_record
             if (result.returned_oid != blob_oid or result.object_type != "blob"
                     or len(result.raw) != size
                     or hashlib.sha256(result.raw).digest() != content_digest):
+                await flush_text()
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             if native:
                 digest = hashlib.new(selection.object_format.name)
                 digest.update(f"blob {size}\0".encode("ascii"))
                 digest.update(result.raw)
                 if digest.hexdigest() != blob_oid:
+                    await flush_text()
                     return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             raw = result.raw
             result = None
@@ -6038,7 +6305,20 @@ async def _acquire_indexed_history(
                 machine_path_lines = await _unpublished_machine_path_lines(
                     selection, path, raw, next(iter(modes)), find_machine_paths,
                     scan_deadline, prior_blobs, reader,
+                    before_suspend=flush_text if pending_text else None,
                 )
+        if batch_text and not binary and len(raw) <= _TEXT_OWNER_WINDOW_BYTES:
+            if pending_bytes + len(raw) > _TEXT_OWNER_WINDOW_BYTES:
+                await flush_text()
+            pending_text.append((raw, decoded_path, machine_path_lines))
+            pending_bytes += len(raw)
+            if len(pending_text) >= _TEXT_OWNER_WINDOW_PATHS:
+                await flush_text()
+            continue
+
+        if pending_text:
+            await flush_text()
+        classify_room = len(findings) < _MAX_FINDINGS
         if not native:
             _append_findings(findings, _filename_findings(decoded_path, "history-blob"))
         if review_capture is not None:
@@ -6102,6 +6382,8 @@ async def _acquire_indexed_history(
         _append_findings(findings, content_findings)
         if classify_room and not path_reviewed:
             classified_progress.step()
+    if pending_text:
+        await flush_text()
     classified_progress.finish()
 
     if native:
@@ -6124,6 +6406,15 @@ async def _acquire_indexed_history(
                 or len(canonical_tags) != len(tag_targets)):
             return _refusal("PS-MSG-COVERAGE", "history-index")
         object_digest, blob_digest = canonical_objects.digest, canonical_blobs.digest
+    elif indexed_objects:
+        if native or tag_targets:
+            return _refusal("PS-MSG-COVERAGE", "object-set")
+        canonical_objects = _seal_sorted_oids(b"object-set", index.selected_objects(sorted_ids=True))
+        canonical_blobs = _seal_sorted_oids(b"blob-set", index.recorded_blob_ids())
+        if len(canonical_objects) != len(selection.object_oids) or len(canonical_blobs) != index.blob_count:
+            return _refusal("PS-MSG-COVERAGE", "history-index")
+        canonical_tags = ()
+        object_digest, blob_digest = canonical_objects.digest, canonical_blobs.digest
     else:
         if isinstance(tag_targets, _IndexedTagTargets):
             return _refusal("PS-MSG-COVERAGE", "tag-set")
@@ -6133,7 +6424,13 @@ async def _acquire_indexed_history(
         object_digest = _oid_set_digest(b"object-set", canonical_objects)
         blob_digest = _oid_set_digest(b"blob-set", canonical_blobs)
     commit_ids = selection.expected_oids
-    if isinstance(commit_ids, _SealedRows):
+    if isinstance(commit_ids, _SealedRangeCommits):
+        if (native or not isinstance(coverage, _ReceiptCoverage)
+                or (coverage.expected_count, coverage.selection_set, coverage.selection_order)
+                != (len(commit_ids), commit_ids.digest, commit_ids.order)):
+            return _refusal("PS-MSG-COVERAGE", "commit-set")
+        commit_digest = commit_ids.digest
+    elif isinstance(commit_ids, _SealedRows):
         if (not native or not isinstance(coverage, _ReceiptCoverage)
                 or not selection.indexed_parent_graph
                 or index.bind_commit_selection() != commit_ids):
@@ -6196,6 +6493,23 @@ async def _scan_range_async(
             if isinstance(selection, Refusal):
                 return ScanOutcome("refusal", "range", refusal=selection)
             if not selection.expected_oids:
+                if (index is None and not receipt_coverage and work_budget is None
+                        and selection.destination_oid == selection.tip
+                        and _destination_ref(selection.destination).startswith("refs/heads/")
+                        and not selection.object_oids and not selection.expected_parents):
+                    resolver = tip_resolver or (
+                        lambda timeout=None: _resolve_commit(selection.source, timeout, object_format=selection.object_format)
+                    )
+                    try:
+                        timeout = _remaining_seconds(wall_deadline)
+                    except subprocess.TimeoutExpired:
+                        return ScanOutcome("refusal", "range",
+                                           refusal=_refusal("PS-MSG-READ-TIMEOUT", "deadline"),
+                                           selection=selection)
+                    drift = _confirm_tip(selection.tip, resolver, timeout)
+                    if drift is None:
+                        return ScanOutcome("up-to-date", "range", selection=selection)
+                    return ScanOutcome("refusal", "range", refusal=drift, selection=selection)
                 return ScanOutcome("refusal", "range", refusal=_refusal("PS-MSG-COVERAGE", "empty-selection"), selection=selection)
             return await _scan_selected_history_async(
                 selection, find_machine_paths, wall_deadline=wall_deadline, tip_resolver=tip_resolver,
@@ -6244,10 +6558,10 @@ async def _verify_excluded_tag_targets(
     if finalization is not None and finalization.failure_id == "PS-MSG-REAP" and reader.state is ReaderState.REAP_PENDING:
         finalization = await _finalize_reader(reader)
     if finalization is not None:
-        return finalization
+        return _with_initial_refusal(finalization, pending)
     certificate = reader.reap_certificate
     if certificate is None or not certificate.complete:
-        return _refusal("PS-MSG-REAP", "certificate")
+        return _with_initial_refusal(_refusal("PS-MSG-REAP", "certificate"), pending)
     if pending is None and asyncio.get_running_loop().time() >= deadline:
         return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
     return pending
@@ -6292,6 +6606,9 @@ async def _scan_selected_history_async(
     )
 
     if selection.object_oids:
+        if (sys.platform == "win32" and reader_factory is _AsyncGitObjectReader
+                and receipt_coverage and isinstance(selection.object_oids, _IndexedObjectSelection)):
+            reader_factory = lambda: _AsyncGitObjectReader(buffered=True)
         reader = reader_factory()
         try:
             start_refusal = await reader.start()
@@ -6834,6 +7151,13 @@ def _scan_content_blobs(
         ))
         raw = blobs[path]
         if _is_binary(raw):
+            # Binary runs have no Git text-line baseline or text-review receipt.
+            findings.extend(replace(finding, subject_kind=subject_kind,
+                                    display_locator=display_locator, staged_index=staged_index)
+                            for finding in _binary_content_hits(
+                                raw, path, find_machine_paths,
+                                max_findings=max(0, _MAX_FINDINGS - len(findings)),
+                            ))
             continue
         content_arguments = {
             "subject_kind": subject_kind,
@@ -6867,6 +7191,9 @@ def _scan_content_blobs(
 
 
 def _format_outcome(outcome: ScanOutcome) -> tuple[str, str, int]:
+    if outcome.kind == "up-to-date" and outcome.mode == "range":
+        # A distinct nonzero status cannot be accepted as a clean scan by the gate.
+        return "publication-safety: up-to-date; nothing to scan (no receipt)", "", 3
     if outcome.kind == "refusal":
         refusal = outcome.refusal or _refusal("PS-INPUT-REFUSAL", "unexpected")
         return (
@@ -6949,9 +7276,9 @@ def _format_outcome(outcome: ScanOutcome) -> tuple[str, str, int]:
             exact = (
                 coverage.expected_count > 0
                 and coverage.expected_count == len(history.commit_ids) == len(selection.expected_oids)
-                and coverage.selection_order == _ordered_receipt_selection_digest(selection.expected_oids)
+                and coverage.selection_order == (selection.expected_oids.order if isinstance(selection.expected_oids, _SealedRangeCommits) else _ordered_receipt_selection_digest(selection.expected_oids))
                 and history.commit_ids == selection.expected_oids
-                and coverage.selection_set == history.commit_set == _commit_set_digest(history.commit_ids)
+                and coverage.selection_set == history.commit_set == (history.commit_ids.digest if isinstance(history.commit_ids, _SealedRangeCommits) else _commit_set_digest(history.commit_ids))
             )
             if not exact:
                 return "", "publication-safety: refusing id=PS-MSG-COVERAGE reason=receipt-binding phase=coverage", 2

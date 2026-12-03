@@ -5,6 +5,42 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Reduce scanner round trips for verified text by batching native matcher
+  requests and reusing the existing bounded Git object transport. Reuse only
+  proven clean tree-path checks; keep exact occurrence accounting, findings,
+  cancellation and receipt coverage.
+
+## 2026-11-30
+
+- A standalone publication scan for an already up-to-date branch now reports
+  nothing to scan (exit 3), without issuing a scan receipt or changing pre-push
+  checks. Missing, unequal and incomplete ranges keep the existing checks.
+
+- Verify every Git object against its ID before indexing or caching it in a
+  publication scan, and distinguish final tip-check timeouts from changed refs.
+
+- Scan staged file type changes from their verified new contents. Keep a full
+  content check when Git diff and the scanner disagree on line boundaries.
+
+- Use the same binary-content checks in staged, path and history scans.
+
+- Keep the original scanner failure code when process cleanup also fails.
+
+- Report separately when Git's pre-push callback has no updates to scan,
+  without emitting a publication receipt or authorizing a transfer.
+
+## 2026-11-29
+
+- On Windows, retry scanner source capture once from scratch when only the directory timestamp races the open. File identity, later currentness checks, and a second refusal remain unchanged.
+- Avoid rebuilding publication scan input: capture the review data separately, serialize the final native packet once, and report fixed preparation or finalization labels on provenance failures. Fresh range and native-object checks, currentness and refusals remain in force.
+- Remove repeated parsing or encoding in ledger replay, archived-work-item receipts, recovery receipts, SDK child-choice metadata and publication path locators. Existing wire formats, hashes, review authority and publication rules are unchanged.
+
+## 2026-11-25
+
+- Batch commit metadata reads for large Windows publication scans. The ordinary push still scans only the objects being introduced to the receiver, with the same findings and review rules.
+
 ## 2026-11-24
 
 - Preserve SDK ledger absence handling through its explicit observation owner and final binding check. Direct reads of missing ledgers keep the `WI-LEDGER-RESOURCE-DRIFT` diagnostic, while ledger-free observation and disappearance during capture retain their distinct outcomes.

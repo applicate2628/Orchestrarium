@@ -29,7 +29,10 @@ from process_supervision.process_runner import MAX_STDIN_BYTES
 
 from ._async import drain_owned
 from .contracts import CancelReceipt, ExecutionRequest, ExecutionResult, json_text
-from .coordination import CoordinationInferenceRequest, CoordinationInferenceResult
+from .coordination import (
+    CoordinationInferenceRequest, CoordinationInferenceResult,
+    _render_child_coordination_payload, child_choice_binding,
+)
 from .codex_tools import CODEX_MCP_ISOLATION_OVERRIDES, CodexMcpScope, CodexMcpScopeError
 
 
@@ -328,15 +331,16 @@ def selected_sdk_execution(request: ExecutionRequest, selection: Any) -> dict[st
                      innerRequestSha256=request.inner_request_sha256,
                      outerBudgetBinding=request.outer_budget_id, innerBudgetBinding=request.inner_budget_id)
         if request.child_choice_json is not None:
-            from .coordination import child_choice_sha256
+            child_binding = child_choice_binding(request.child_choice_json)
+            choice, choice_digest = child_binding
             value.pop("innerRequestSha256")
             value.update(schemaVersion=5, operationKind="scoped-child-coordination",
-                         childChoiceSha256=child_choice_sha256(request.child_choice_json))
+                         childChoiceSha256=choice_digest,
+                         childAssignmentSha256=choice["assignment_sha256"])
             if request.decision_session_mode == "native-persistent":
-                value.update(decisionSessionMode="native-persistent",childAssignmentSha256=json.loads(request.child_choice_json)["assignment_sha256"])
+                value["decisionSessionMode"] = "native-persistent"
             else:
-                value.update(childAssignmentSha256=json.loads(request.child_choice_json)["assignment_sha256"],
-                             childDecisionContextSha256=fresh_decision_context_sha256(request, selection))
+                value["childDecisionContextSha256"] = _fresh_decision_context_sha256(request, selection, child_binding)
     return value
 
 
@@ -631,12 +635,20 @@ _CONTINUATION_CONTEXT_FIELDS = ("work_item_id", "provider", "role", "model", "ef
 
 def continuation_context_sha256(request, selection):
     """Consistency commitment, not account identity or permission to launch."""
+    return _continuation_context_sha256(request, selection)
+
+
+def _continuation_context_sha256(request, selection, child_binding=None):
     controls = {name: getattr(request, name) for name in _CONTINUATION_CONTEXT_FIELDS}
     if type(request) is CoordinationInferenceRequest:
+        if child_binding is None:
+            child_binding = child_choice_binding(request.child_choice_json)
+        choice, _ = child_binding
+        payload = _render_child_coordination_payload(request.operation_id, request.system_instructions, child_binding)
         controls.update(decision_session_mode=request.decision_session_mode,
-            assignment_sha256=json.loads(request.child_choice_json)["assignment_sha256"],
+            assignment_sha256=choice["assignment_sha256"],
             system_instructions=request.system_instructions,
-            governance_prefix=request.prompt[:-len(request.inference_payload)])
+            governance_prefix=request.prompt[:-len(payload)])
     runtime = selection.to_dict()
     runtime.pop("expected_launch_sha256", None)
     return hashlib.sha256(json_text({"controls": controls, "runtime": runtime}).encode()).hexdigest()
@@ -645,11 +657,15 @@ def continuation_context_sha256(request, selection):
 
 def fresh_decision_context_sha256(request, selection):
     """Immutable fresh decision context, not a native session or permission."""
+    return _fresh_decision_context_sha256(request, selection)
+
+
+def _fresh_decision_context_sha256(request, selection, child_binding=None):
     if (type(request) is not CoordinationInferenceRequest or request.child_choice_json is None
             or request.decision_session_mode != "fresh-handoff"):
         raise RuntimeBindingError("fresh_child_decision_required")
     return hashlib.sha256(json_text({
-        "context": continuation_context_sha256(request, selection),
+        "context": _continuation_context_sha256(request, selection, child_binding),
         "max_events": request.max_events, "max_output_bytes": request.max_output_bytes,
     }).encode()).hexdigest()
 

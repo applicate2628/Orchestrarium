@@ -126,8 +126,13 @@ class _ScannerRefusalDenied(PrRouteDenied):
         self.scanner_id = match.group(1) if match and match.group(1) in self._IDS else None
         self.detail = ""
         if self.scanner_id is not None:
-            self.detail = self._DETAILS.get((self.scanner_id,
-                match.group(2) or match.group(5), match.group(3) or match.group(4)), "")
+            reason, phase = match.group(2) or match.group(5), match.group(3) or match.group(4)
+            self.detail = self._DETAILS.get((self.scanner_id, reason, phase), "")
+            if self.scanner_id == "PS-MSG-REAP" and phase == "cleanup":
+                stage, separator, prior = reason.rpartition("-after-")
+                if (separator and stage in {"selection-child", "unreaped", "certificate", "cancelled", "unexpected"}
+                        and prior.upper() in self._IDS - {"PS-MSG-REAP"}):
+                    self.detail = f" Initial scanner failure: id={prior.upper()}."
 
 
 class _ScannerFindingDenied(PrRouteDenied):
@@ -158,7 +163,43 @@ class _ScannerFindingDenied(PrRouteDenied):
         self.sample = tuple((*key, count) for key, count in sorted(counts.items()))
 
 
+@dataclass(frozen=True)
+class _SourceNodeDiagnostic:
+    role: str
+    kind: str
+    errno: int | None
+    winerror: int | None
+    cleanup_uncertain: bool
+
+    def format(self) -> str:
+        if self.role not in SOURCE_ROLE_ORDER or self.kind not in {
+            "metadata-drift", "os-error", "invalid", "unexpected",
+        }:
+            return ""
+        codes = "".join(
+            f" {name}={value}" for name, value in (("errno", self.errno), ("winerror", self.winerror))
+            if type(value) is int and 0 <= value <= 0xffffffff
+        )
+        cleanup = "uncertain" if self.cleanup_uncertain else "closed"
+        return (
+            f" Source detail: operation=source-node role={self.role} kind={self.kind}"
+            f"{codes} cleanup={cleanup}."
+        )
+
+
+class _NativeScanProvenanceDenied(PrRouteDenied):
+    """Report fixed capture diagnostics, never exception or input text."""
+
+    def __init__(self, step: str, source_detail: _SourceNodeDiagnostic | None = None) -> None:
+        super().__init__("PGG-SCAN-PROVENANCE")
+        self.step = step
+        self.source_detail = source_detail
+
+
 def _format_scanner_refusal(exc: PrRouteDenied) -> str:
+    if type(exc) is _NativeScanProvenanceDenied:
+        detail = exc.source_detail.format() if type(exc.source_detail) is _SourceNodeDiagnostic else ""
+        return f" Capture step: {exc.step}." + detail
     if type(exc) is _ScannerFindingDenied and exc.sample:
         counts = "; ".join(f"{kind} {category}={count}" for kind, category, count in exc.sample)
         return f" Scanner finding sample: {counts}."
@@ -408,19 +449,22 @@ class CapturedReviewModules:
 
 
 @dataclass(frozen=True)
-class CapturedReviewPayload:
+class CapturedReviewInputs:
     modules: CapturedReviewModules
     snapshot: object
     snapshot_id: str
     repository_observation: object
     repository: object | None
     origin_is_outside_repository: bool
-    payload_bytes: bytes
-    payload_sha256: str
-
     @property
     def policy_module(self) -> object:
         return self.modules.policy_module
+
+
+@dataclass(frozen=True)
+class CapturedReviewPayload(CapturedReviewInputs):
+    payload_bytes: bytes
+    payload_sha256: str
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{64}", self.snapshot_id) is None:
@@ -1683,6 +1727,10 @@ def _open_owned_descriptor(open_descriptor: Callable[[], int], owned_fds: list[i
         _raise_capture_primary(primary, traceback, failures)
 
 
+class _ScannerWindowsOpenError(OSError):
+    """CreateFileW preserves its original Win32 code in the inherited args."""
+
+
 def _open_windows_path(
     path: Path, *, directory: bool, owned_fds: list[int] | None = None,
 ) -> int:
@@ -1707,7 +1755,7 @@ def _open_windows_path(
     try:
         handle = create_file(str(path), desired_access, share_mode, None, 3, flags, None)
         if handle in (None, invalid):
-            raise OSError(ctypes.get_last_error(), "CreateFileW")
+            raise _ScannerWindowsOpenError(ctypes.get_last_error(), "CreateFileW")
         native_handle_owned = True
         transfer_in_progress = True
         descriptor = msvcrt.open_osfhandle(
@@ -1750,6 +1798,11 @@ def _open_windows_source(path: Path, *, owned_fds: list[int] | None = None) -> i
     return _open_windows_path(path, directory=False, owned_fds=owned_fds)
 
 
+class _ScannerDirectoryMetadataDrift(ValueError):
+    def __init__(self) -> None:
+        super().__init__("directory-open-identity")
+
+
 def _capture_directory(
     path: Path, *, owned_fds: list[int] | None = None,
 ) -> tuple[int, tuple[int, ...]]:
@@ -1772,6 +1825,9 @@ def _capture_directory(
     try:
         opened_identity = _directory_identity(os.fstat(fd))
         if opened_identity != path_identity:
+            # Only the timestamp may differ, and the stable object ID must exist.
+            if os.name == "nt" and path_identity[1] and opened_identity[:-1] == path_identity[:-1]:
+                raise _ScannerDirectoryMetadataDrift()
             raise ValueError("directory-open-identity")
         return fd, opened_identity
     except BaseException as primary:
@@ -1986,6 +2042,39 @@ def _capture_path_components(
 
 
 def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
+    try:
+        return _capture_source_closure_once()
+    except _ScannerDirectoryMetadataDrift as exc:
+        if exc.__cause__ is not None or getattr(exc, "publication_gate_descriptor_cleanup_failures", ()):
+            raise
+    # Restart before any scan exists. Do not reuse the locator or any captured
+    # handle, ignore a new mismatch, or retry rechecks during a scan.
+    return _capture_source_closure_once()
+
+
+def _source_node_diagnostic(
+    role: str, failure: Exception, descriptor_cleanup_failed: bool,
+) -> _SourceNodeDiagnostic:
+    kind = (
+        "metadata-drift" if isinstance(failure, _ScannerDirectoryMetadataDrift)
+        else "os-error" if isinstance(failure, OSError)
+        else "invalid" if isinstance(failure, ValueError)
+        else "unexpected"
+    )
+    uncertain_cleanup = (
+        descriptor_cleanup_failed
+        or bool(getattr(failure, "publication_gate_descriptor_cleanup_failures", ()))
+        or bool(getattr(failure, "publication_gate_native_handle_outcome", None))
+    )
+    errno = winerror = None
+    if isinstance(failure, _ScannerWindowsOpenError):
+        winerror = failure.errno
+    elif isinstance(failure, OSError):
+        errno, winerror = failure.errno, getattr(failure, "winerror", None)
+    return _SourceNodeDiagnostic(role, kind, errno, winerror, uncertain_cleanup)
+
+
+def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     gate = Path(os.path.abspath(__file__))
     layout, logical_root = _layout_for_gate(gate)
     locator = _observe_root_locator(gate, layout, logical_root)
@@ -1993,13 +2082,16 @@ def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     paths = tuple((role, trust_root_path / name) for role, name in layout.role_paths)
     fds: list[int] = []
     nodes: list[SourceNode] = []
+    capture_role: str | None = None
     try:
         component_paths = tuple(path for _role, path in paths)
         component_fds, components = _capture_path_components(
             trust_root_path, component_paths, owned_fds=fds
         )
         for role, path in paths:
+            capture_role = role
             fd, node = _capture_source_node(path, role, owned_fds=fds)
+            capture_role = None
             nodes.append(node)
         bootstrap_digest = hashlib.sha256(_SCAN_BOOTSTRAP.encode("utf-8")).hexdigest()
         interpreter_identity = _interpreter_identity()
@@ -2032,6 +2124,14 @@ def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     except BaseException as primary:
         traceback = primary.__traceback__
         cleanup_failures = _close_owned_descriptors(fds)
+        if capture_role is not None and isinstance(primary, Exception):
+            try:
+                primary.publication_gate_source_detail = _source_node_diagnostic(
+                    capture_role, primary, bool(cleanup_failures),
+                )
+            except Exception:
+                # Best-effort diagnosis must not replace the original failure.
+                pass
         _raise_capture_primary(primary, traceback, cleanup_failures)
 
 
@@ -2294,14 +2394,13 @@ def _capture_repository_observation(
     return observation
 
 
-def _capture_review_payload(
+def _capture_review_inputs(
     modules: CapturedReviewModules,
-    closure: CanonicalSourceClosure,
     selected_root: Path,
     git_executable: str,
     *,
     require_repository: bool = False,
-) -> CapturedReviewPayload:
+) -> CapturedReviewInputs:
     policy_module = modules.policy_module
     if (
         sys.modules.get("_orchestrarium_publication_review_policy_v1")
@@ -2345,17 +2444,40 @@ def _capture_review_payload(
         if type(origin_is_outside) is not bool:
             raise ValueError("policy-origin-exclusion")
 
+    return CapturedReviewInputs(
+        modules, snapshot, snapshot_id, repository_observation, repository, origin_is_outside
+    )
+
+
+def _encode_captured_review(
+    closure: CanonicalSourceClosure, review: CapturedReviewInputs,
+    *, native_push: dict | None = None, receiver_scope=None,
+) -> CapturedReviewPayload:
     review_document = {
         "schemaVersion": 1,
-        "repositoryObservation": repository_observation,
-        "snapshot": snapshot,
-        "snapshotId": snapshot_id,
+        "repositoryObservation": review.repository_observation,
+        "snapshot": review.snapshot,
+        "snapshotId": review.snapshot_id,
     }
-    payload = _closure_payload(closure, review_document, policy_module.C)
-    return CapturedReviewPayload(
-        modules, snapshot, snapshot_id, repository_observation, repository,
-        origin_is_outside, payload, hashlib.sha256(payload).hexdigest(),
+    payload = _closure_payload(
+        closure, review_document, review.policy_module.C,
+        native_push=native_push, receiver_scope=receiver_scope,
     )
+    return CapturedReviewPayload(
+        review.modules, review.snapshot, review.snapshot_id, review.repository_observation,
+        review.repository, review.origin_is_outside_repository, payload,
+        hashlib.sha256(payload).hexdigest(),
+    )
+
+
+def _capture_review_payload(
+    modules: CapturedReviewModules, closure: CanonicalSourceClosure, selected_root: Path,
+    git_executable: str, *, require_repository: bool = False,
+) -> CapturedReviewPayload:
+    review = _capture_review_inputs(
+        modules, selected_root, git_executable, require_repository=require_repository,
+    )
+    return _encode_captured_review(closure, review)
 
 
 def _decode_used_decisions(
@@ -3357,31 +3479,48 @@ def _run_authoritative_scan(
     primary_failure: BaseException | None = None
     try:
         try:
+            capture_step = "scanner-source"
             fds, closure_before = _capture_source_closure()
+            capture_step = "interpreter-identity"
             interpreter_before = _interpreter_identity()
             if closure_before.interpreter_identity != interpreter_before:
                 raise ValueError("interpreter-capture")
+            capture_step = "review-modules"
             modules = _load_captured_review_modules(closure_before)
-            captured_review = _capture_review_payload(
-                modules, closure_before, Path(repository_workdir), git_exe,
-                **({"require_repository": True} if native is not None else {}),
-            )
-            if native is not None:
+            capture_step = "review-input"
+            if native is None:
+                captured_review = _capture_review_payload(
+                    modules, closure_before, Path(repository_workdir), git_exe
+                )
+            else:
+                review = _capture_review_inputs(
+                    modules, Path(repository_workdir), git_exe, require_repository=True
+                )
+                capture_step = "native-input-binding"
                 request, native_binding = _native_push_selection(
-                    native, captured_review.repository_observation, modules.policy_module.C,
+                    native, review.repository_observation, modules.policy_module.C,
                     repository_workdir=repository_workdir, git_exe=git_exe,
                     receiver_scope=receiver_scope,
                 )
                 if native_objects:
                     binding = native_binding
-                document = _strict_json(captured_review.payload_bytes.decode("ascii"), dict, "PGG-SCAN-PROVENANCE")["review"]
-                payload = _closure_payload(closure_before, document, modules.policy_module.C, native_push=request, receiver_scope=receiver_scope)
-                captured_review = replace(captured_review, payload_bytes=payload, payload_sha256=hashlib.sha256(payload).hexdigest())
+                capture_step = "scan-payload"
+                captured_review = _encode_captured_review(
+                    closure_before, review, native_push=request, receiver_scope=receiver_scope
+                )
         except PrRouteDenied:
             raise
         except Exception as exc:
             if hasattr(exc, "publication_review_query_results"):
                 raise PrRouteDenied(prefix + "-SCAN-EXECUTION") from exc
+            if native is not None:
+                detail = None
+                if capture_step == "scanner-source":
+                    try:
+                        detail = getattr(exc, "publication_gate_source_detail", None)
+                    except Exception:
+                        pass  # Keep the refusal if its optional diagnostic is unavailable.
+                raise _NativeScanProvenanceDenied(capture_step, detail) from None
             raise PrRouteDenied(prefix + "-SCAN-PROVENANCE") from None
         invocation_id = secrets.token_hex(32)
         attempt_id = secrets.token_hex(16)
@@ -3486,7 +3625,7 @@ def _run_authoritative_scan(
                 except BaseException:
                     pass
                 raise primary_failure from cleanup_failures[0]
-            failure = PrRouteDenied(prefix + "-SCAN-PROVENANCE")
+            failure = (_NativeScanProvenanceDenied("scan-finalization") if native is not None else PrRouteDenied(prefix + "-SCAN-PROVENANCE"))
             try:
                 setattr(
                     failure,
@@ -4134,7 +4273,13 @@ def _run_native_pre_push(arguments: list[str]) -> int:
             # mandatory nonempty commit graph cannot qualify publication.
             stage = "native-coverage"
             if evidence is None:
-                _run_authoritative_scan(native, root, git_exe)
+                evidence = _run_authoritative_scan(native, root, git_exe)
+            receipt = evidence.parsed_outcome.receipt
+            if (not native.wire and evidence.parsed_outcome.kind == "valid-v4"
+                    and isinstance(evidence.binding, NativePushScanBinding)
+                    and isinstance(receipt, NativePushReceiptV4) and receipt.updates == 0):
+                _verify_native_receipt_binding(receipt, evidence.binding)
+                raise PrRouteDenied("PGG-NATIVE-NO-UPDATES")
             raise PrRouteDenied("PGG-RANGE-RECEIPT-VERSION")
         stage = "range-coverage"
         range_evidence = _run_authoritative_scan(primary, root, git_exe, native_input=native)
@@ -4187,8 +4332,12 @@ def _run_native_pre_push(arguments: list[str]) -> int:
         sys.stdout.write(evidence.execution.stdout.decode("utf-8", errors="strict"))
         return 0
     except PrRouteDenied as exc:
-        print(f"{exc.failure_id}: Native publication scan did not qualify this transfer. Stage: {stage}."
-              + _format_scanner_refusal(exc), file=sys.stderr)
+        if exc.failure_id == "PGG-NATIVE-NO-UPDATES":
+            print("PGG-NATIVE-NO-UPDATES: Git supplied no ref updates to scan; no transfer was authorized.",
+                  file=sys.stderr)
+        else:
+            print(f"{exc.failure_id}: Native publication scan did not qualify this transfer. Stage: {stage}."
+                  + _format_scanner_refusal(exc), file=sys.stderr)
         return 2
     except Exception:
         print("PGG-SCAN-EXECUTION: Native publication scan did not complete.", file=sys.stderr)

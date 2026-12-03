@@ -247,14 +247,64 @@ def test_credential_bearing_literal_remote_is_refused_before_child_argv(userinfo
 
 
 @pytest.fixture
-def native_repository():
+def native_repository(request):
+    object_format = getattr(request, "param", "sha1")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     with mock.patch.dict(os.environ, environment, clear=True), tempfile.TemporaryDirectory(prefix="native-gate-config-") as directory:
         root = pathlib.Path(directory)
-        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=20)
+        subprocess.run(["git", "init", "-q", f"--object-format={object_format}", str(root)],
+                       check=True, timeout=20)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "--allow-empty", "-qm", "Synthetic native gate input"], check=True, timeout=20)
         yield root
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows target-local acceptance")
+def test_target_local_entry_sends_clean_and_preserves_receiver_on_finding(native_repository, monkeypatch):
+    root = native_repository
+    receiver = root / "test-receiver.git"
+    home = root / "synthetic-user"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    dst = "refs/heads/main"
+
+    def git(*args, repo=root):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True, timeout=20).strip()
+
+    git("init", "-q", "--bare", str(receiver))
+    git("config", "protocol.allow", "never")
+    git("config", "protocol.file.allow", "always")
+    git("remote", "add", "origin", str(receiver))
+
+    def launch(oid):
+        return subprocess.run([
+            sys.executable, "-B", str(CANONICAL_HOOK), "--target-local-push",
+            str(root), "origin", oid, dst,
+        ], cwd=root, capture_output=True, text=True, timeout=150)
+
+    clean_oid = git("rev-parse", "HEAD")
+    clean = launch(clean_oid)
+    assert clean.returncode == 0, clean.stderr
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
+
+    unchanged = launch(clean_oid)
+    assert unchanged.returncode != 0
+    assert "PGG-NATIVE-NO-UPDATES" in unchanged.stderr, unchanged.stderr
+    assert not unchanged.stdout.strip()
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
+
+    marker = "fresh=" + chr(69) + chr(58) + "/dev/synthetic-new/"
+    (root / "synthetic.txt").write_text(marker + "\n", encoding="utf-8")
+    git("add", "--", "synthetic.txt")
+    git("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid",
+        "commit", "-qm", "Add a synthetic machine path")
+    dirty_oid = git("rev-parse", "HEAD")
+    assert dirty_oid != clean_oid
+    refused = launch(dirty_oid)
+    assert refused.returncode != 0
+    assert marker not in refused.stdout + refused.stderr
+    assert "PGG-SCAN-FINDING" in refused.stderr, refused.stderr
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
 
 
 def native_preflight(owner, root, *, trailing=(), push_options=(), native=True, refspecs=None):
@@ -580,11 +630,16 @@ def _run_owned_git_job(argv, cwd, *, timeout=60):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="This target receiving verifies the Windows creator-owned Job")
-@pytest.mark.parametrize("source_expression,secret_annotation", [
-    ("HEAD", False), (":/Synthetic native gate input", False),
-    (":/tab\tword", False), (":/carriage\rreturn", False),
-    (":/unicode α", False), ("HEAD", True),
-])
+@pytest.mark.parametrize("native_repository,source_expression,secret_annotation", [
+    pytest.param("sha1", "HEAD", False, id="HEAD-False"),
+    pytest.param("sha1", ":/Synthetic native gate input", False, id="message"),
+    pytest.param("sha1", ":/tab\tword", False, id="tab"),
+    pytest.param("sha1", ":/carriage\rreturn", False, id="carriage-return"),
+    pytest.param("sha1", ":/unicode \u03b1", False, id="unicode"),
+    pytest.param("sha1", "HEAD", True, id="HEAD-True"),
+    pytest.param("sha256", "HEAD", False, id="sha256-clean"),
+    pytest.param("sha256", "HEAD", True, id="sha256-annotation-refusal"),
+], indirect=["native_repository"])
 def test_actual_git_callback_captured_v4_and_annotation_refusal(native_repository, source_expression, secret_annotation, monkeypatch):
     owner = module()
     synthetic_home = native_repository / "synthetic-user"
@@ -593,7 +648,12 @@ def test_actual_git_callback_captured_v4_and_annotation_refusal(native_repositor
     scanner = CANONICAL_HOOK.with_name("check-publication-safety.py")
     scanner_before = hashlib.sha256(scanner.read_bytes()).hexdigest()
     remote = native_repository / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, timeout=20)
+    object_format = subprocess.check_output(
+        ["git", "-C", str(native_repository), "rev-parse", "--show-object-format"],
+        text=True, timeout=20,
+    ).strip()
+    subprocess.run(["git", "init", "-q", "--bare", f"--object-format={object_format}", str(remote)],
+                   check=True, timeout=20)
     subprocess.run(["git", "-C", str(native_repository), "remote", "add", "origin", str(remote)], check=True, timeout=20)
     subprocess.run(["git", "-C", str(native_repository), "config", "push.followTags", "true"], check=True, timeout=20)
     marker = ("AK" + "IA") + "A" * 16
@@ -812,7 +872,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
         (other_origin / "reviewed-exceptions.json").write_bytes(policy.canonical_document(1, [record_a]))
     # Both versions share actual old roots. A deletion of this same commit
     # now leaves no newly disclosed commit and cannot authorize publication.
-    v3_only = scenario.startswith("v3-only-")
+    zero_union = scenario.startswith("zero-union-")
     wire = f"HEAD {commit} refs/heads/first {old}\n".encode()
     if zero_union:
         wire += f"(delete) {'0' * 40} refs/heads/retired {commit}\n".encode()
@@ -877,7 +937,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
             result = owner._native_pre_push_main(["origin", str(remote)])
             assert "_orchestrarium_publication_review_policy_v1" not in sys.modules
             assert "_orchestrarium_linked_runtime_subroots_v1" not in sys.modules
-    if v3_only:
+    if zero_union:
         # Shared receiver scope removes the former V3/V4 asymmetry. Neither
         # an active nor a revoked grant can turn empty coverage into authority.
         assert result == 2 and "PS-MSG-COVERAGE" in errors.getvalue()

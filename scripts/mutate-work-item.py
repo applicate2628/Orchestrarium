@@ -5279,7 +5279,10 @@ def acquire_settled_work_item_history(root: Path, logical_reference: str, *, exp
         seen_links.add(identity)
     closure, manifest, bug_receipt = capture("closure.md"), capture(BUG_DISPOSITIONS_MANIFEST), capture(BUG_DISPOSITIONS_RECEIPT)
     _validate_closure(closure.data, instant)
-    _verify_archived_bug_dispositions(root, archive, closure.data, instant, ledger_resource_budget=ledger_resource_budget)
+    bug_dispositions = _verify_archived_bug_dispositions(
+        root, archive, closure.data, instant, ledger_resource_budget=ledger_resource_budget,
+        captured_receipt=bug_receipt,
+    )
     if receipt["closureSha256"] != _sha256_bytes(closure.data) or receipt["bugDispositionReceiptSha256"] != _sha256_bytes(bug_receipt.data):
         raise LifecycleError("WI-LEGACY-COMPLETION-CUSTODY", "distinct required receipt/closure bytes differ")
     provenance = receipt["provenance"]
@@ -5296,10 +5299,10 @@ def acquire_settled_work_item_history(root: Path, logical_reference: str, *, exp
             or (readme["beforeSha256"] is not None and (not isinstance(readme["beforeSha256"], str) or SHA256_RE.fullmatch(readme["beforeSha256"]) is None))
             or not isinstance(readme["afterSha256"], str) or SHA256_RE.fullmatch(readme["afterSha256"]) is None):
         raise LifecycleError("WI-LEGACY-COMPLETION-CUSTODY", "historical board binding differs")
-    if json.loads(bug_receipt.data)["readmeSha256"] != readme["afterSha256"]:
+    if bug_dispositions["readmeSha256"] != readme["afterSha256"]:
         raise LifecycleError("WI-LEGACY-COMPLETION-CUSTODY", "distinct receipt historical board bindings disagree")
     _validate_legacy_historical_links(root, archive, logical_reference, receipt["links"], custody,
-                                    bug_results=json.loads(bug_receipt.data)["bugs"])
+                                    bug_results=bug_dispositions["bugs"])
     current_directories, all_files, expected_files = [], {}, set(destinations) | {snapshot.path for snapshot in captures}
     expected_dirs = {archive} | {parent for path in expected_files for parent in path.parents if parent.is_relative_to(archive)}
     for path in sorted(expected_dirs, key=lambda path: path.as_posix().encode("utf-8")):
@@ -14166,7 +14169,9 @@ def _verify_archived_bug_dispositions(
     archived: Path,
     closure_data: bytes,
     terminal_instant: str, ledger_resource_budget=None,
-) -> None:
+    *, captured_receipt: CapturedFileSnapshot | None = None,
+) -> dict:
+    """Validate one receipt; a supplied capture is retained by the caller for currentness checks."""
     slug = archived.name
     try:
         _manifest, manifest_data, manifest = _load_bug_disposition_manifest(
@@ -14184,8 +14189,12 @@ def _verify_archived_bug_dispositions(
             "WI-IMMUTABLE-ARCHIVE",
             f"archived work-item lacks {BUG_DISPOSITIONS_RECEIPT}: {slug}",
         )
+    if captured_receipt is not None and captured_receipt.path != receipt_path:
+        raise _bug_disposition_fail(
+            "WI-IMMUTABLE-ARCHIVE", f"captured bug disposition receipt path differs: {slug}"
+        )
     try:
-        receipt_data = receipt_path.read_bytes()
+        receipt_data = receipt_path.read_bytes() if captured_receipt is None else captured_receipt.data
         receipt = json.loads(receipt_data.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise _bug_disposition_fail(
@@ -27422,15 +27431,14 @@ def recover_mixed_current_ledger(
                 "settledReviseRunIds": result["settledReviseRunIds"],
                 "settledLaunchRunIds": result["settledLaunchRunIds"],
             }
-            receipt_bytes = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
             if request["schemaVersion"] == 2:
-                for output in (result, receipt):
-                    output["unresolvedHistory"] = [{
-                        "sourcePrefixSha256": hold.source_prefix_sha256, "sourcePrefixBytes": hold.source_prefix_bytes,
-                        "rawLineOrdinal": hold.raw_line_ordinal, "physicalLineSha256": hold.raw_line_sha256,
-                        "admissionRunId": hold.admission_run_id,
-                    } for hold in obligations[0].unresolved_history]
-                receipt_bytes = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+                unresolved_history = [{
+                    "sourcePrefixSha256": hold.source_prefix_sha256, "sourcePrefixBytes": hold.source_prefix_bytes,
+                    "rawLineOrdinal": hold.raw_line_ordinal, "physicalLineSha256": hold.raw_line_sha256,
+                    "admissionRunId": hold.admission_run_id,
+                } for hold in obligations[0].unresolved_history]
+                result["unresolvedHistory"] = receipt["unresolvedHistory"] = unresolved_history
+            receipt_bytes = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
             if replay:
                 if history != original or not current.startswith(candidate):
                     _mixed_recovery_fail("REPLAY", "history or committed suffix differs")

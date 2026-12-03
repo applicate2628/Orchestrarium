@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 from pathlib import Path
 
 
@@ -1535,7 +1537,18 @@ print('FRESH_PUBLIC_READERS_OK')
 
     def test_settled_constructor_protocol_and_actual_observer_after_originals_disappear(self):
         archive, metadata, _action = self.component_settled_record()
-        port = m.acquire_settled_work_item_history(self.root, f"work-item:{self.slug}")
+        receipt_data = (archive / m.BUG_DISPOSITIONS_RECEIPT).read_bytes()
+        receipt_parses = []
+
+        def count_receipt_loads(value, *args, **kwargs):
+            if value == receipt_data or value == receipt_data.decode("utf-8"):
+                receipt_parses.append(value)
+            return json.loads(value, *args, **kwargs)
+
+        observed_json = SimpleNamespace(**{**vars(json), "loads": count_receipt_loads})
+        with mock.patch.object(m, "json", observed_json):
+            port = m.acquire_settled_work_item_history(self.root, f"work-item:{self.slug}")
+        self.assertEqual(len(receipt_parses), 1)
         self.assertEqual(port.metadata["schemaVersion"], 2)
         self.assertFalse(self.source.exists())
         self.assertEqual(port.origin_entry(self.source).kind, "file")

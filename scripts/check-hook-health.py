@@ -1546,7 +1546,7 @@ def verify_config(
         data = _load(target)
         expected = _manifest_stems(repo_root, platform)
     if installed_root is None:
-        installed_root = _installed_root_for_target(target, platform)
+        installed_root = _implicit_installed_root(target, platform, repo_root, authority)
     if installed_root is None:
         raise ValueError("managed hook package is not bound to this target; provide --installed-root")
     manifest = _hook_manifest(repo_root)
@@ -1695,12 +1695,25 @@ def verify_config(
     return messages
 
 
-def _default_checks(repo_root: Path) -> list[tuple[Path, str, Path]]:
+def _default_checks(repo_root: Path) -> list[tuple[Path, str, Path | None]]:
     home = Path.home()
     return [
         (home / ".claude" / "settings.json", "claude", home / ".claude" / "agents"),
-        (home / ".codex" / "hooks.json", "codex", home / ".agents" / "skills" / "lead"),
+        (home / ".codex" / "hooks.json", "codex", None),
     ]
+
+
+def _implicit_installed_root(
+    target: Path, platform: str, repo_root: Path, authority: _InventoryAuthority | None
+) -> Path | None:
+    if (platform == "codex" and authority is not None and authority.link_chain
+            and (repo_root.parent / "bundle.json").is_file()):
+        # Use the same retained-package qualification as the installer. Do not
+        # derive executable paths from hooks.json or inventory data.
+        from production_installer import _retained_codex_hook_root
+
+        return _retained_codex_hook_root(repo_root, target)
+    return _installed_root_for_target(target, platform)
 
 
 def _installed_root_for_target(target: Path, platform: str) -> Path | None:
@@ -1803,13 +1816,16 @@ def main() -> int:
             checks = _default_checks(repo_root)
         for target, platform, installed_root in checks:
             inventory_path = Path(args.inventory).expanduser() if args.inventory else None
-            if platform == "codex" and args.codex_trust_mode and inventory_path is None:
-                inventory_path = _codex_inventory_sidecar(target)
-                if not inventory_path.is_file():
+            if (platform == "codex" and inventory_path is None
+                    and (args.codex_trust_mode or (repo_root.parent / "bundle.json").is_file())):
+                sibling = _codex_inventory_sidecar(target)
+                if sibling.is_file():
+                    inventory_path = sibling
+                elif args.codex_trust_mode:
                     raise _HookHealthFailure(
                         "E_HOOK_INVENTORY_TARGET_INVALID",
                         "inventory",
-                        f"installed Codex hook inventory is missing: {inventory_path}",
+                        f"installed Codex hook inventory is missing: {sibling}",
                     )
             for message in verify_config(
                 target=target,
