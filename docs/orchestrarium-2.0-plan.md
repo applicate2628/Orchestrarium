@@ -102,7 +102,9 @@ another pack's PASS. Local `8edfab77` (Draft #72 base) passed eight tests and
 three subchecks: strict archive scans report already-derived open launches,
 without rewriting the archive or invalidating explicit triage. Positive closure
 and historical custody retain their existing owner; this is not a migration or
-an installed rollout.
+an installed rollout. The older missing-status patch is superseded here:
+the active category already uses shared status capture and carries absent
+and disappearing status regressions. Do not cherry-pick the old patch.
 
 **Current installer projection diagnostics.** Local `7822691b` on Draft
 #74 identifies transport-projection preflight and committed verification
@@ -212,7 +214,9 @@ output closed, and rejects four invalid selector forms. The exact Windows
 development bundle passes retain-only and executes the retained payload with
 the same bytes. Use an ordinary, single-link staged copy of the Cargo output;
 Cargo may hard-link its build output and the package must reject aliases.
-Actual client loading remains open; existing registration and trust are unchanged.
+The retained installer owner previews 12 stock predecessor registrations and
+refuses an incorrect reminder digest without changing the fixture registration
+or inventory. Public activation and actual client loading remain open.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
