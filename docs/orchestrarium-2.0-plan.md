@@ -305,6 +305,9 @@ and pip-26.3.dist-info, with three pip launchers. It is not a stdlib-only
 input. Prepare a separate stdlib-only projection, accounting for every excluded
 file and comparing preserved members byte-for-byte. Keep the upstream archive
 intact and retain the existing builder rejection of the unprojected tree.
+Source layout follow-up e88c8b21cda3c0733d226a8f8b624f02ebea2f9f adds a regression for exact
+Intel notice selection and applies the existing build and refusal tests:
+15 tests plus 62 subtests passed (evidence SHA-256 43cd10e5f57514ac5fb4cc26f40b2bbcbf0bc04423b24b370e4da06104a2a397).
 Native execution is still unverified for this archive.
 Next: Distribution owner qualifies the exact runtime tree and isolated
 non-root receiving on Intel macOS. Qualify the Rust matcher admission
