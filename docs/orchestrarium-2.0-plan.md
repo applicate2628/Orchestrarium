@@ -252,7 +252,14 @@ passed the locked optimized Cargo suite (five tests, including wire ordering
 across the parallel threshold). The Mach-O x86-64 executable linked only to
 system libraries; no PCRE2 dynamic library was required. Temporary test copies
 were moved to Trash. This does not qualify the macOS installer, full scanner
-or ARM64.
+or ARM64. The historical POSIX-admitted installer `6613ed01` (tree `b8cfbbe7`)
+passed an isolated Codex project preview and apply on Intel Mac when the
+existing Codex executable was bound with `CODEX_BIN`. The apply ran in a
+Commander root context with empty HOME and CODEX_HOME; an unprivileged
+control without the CLI on PATH failed at command resolution before native
+inventory verification, and the failed candidate left no installed hook.
+Transient projects were moved to Trash. Full current distribution and
+unprivileged receiving with a resolved CLI remain separate.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
