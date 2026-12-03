@@ -90,11 +90,17 @@ degree-specific criteria or a remembered clause number into another work type.
 - For each borrowing, supply the **real first-source** citation so the author can re-cite or rewrite:
   use its DOI if one exists, otherwise verifiable bibliographic details or the official versioned
   source. Never invent an article or DOI. Mark self-citation handling.
+- Show the compared fragments, primary sources and attribution. A similarity percentage is a
+  separate measured result with its method and corpus coverage, reported only when requested and
+  actually measured; it does not by itself establish plagiarism.
 
 ## H. Русский язык  → Русский язык и плагиат, Part A
 
-Typos, agreement errors, clichés, terminology consistency. A full sweep, not just a sample; anchor
-each correction to a page.
+Inspect all pages in the agreed full scope: spelling, punctuation, grammar, typography, paired
+signs and terminology. Distinguish a defect from an editorial preference. For each correction,
+record the page, exact original fragment with enough context, complete replacement and reason;
+preserve the intended meaning and verify quotations under rule §1. Assign one primary type per
+correction row; reconcile type totals with the row count and every output that repeats it.
 
 ## I. Internal repeats / самоплагиат  → Русский язык и плагиат, B.3
 
@@ -132,18 +138,25 @@ page-pairs.
   edition, and formatting under the selected bibliographic profile in `vak-norms.md`.
   Check false/broken tags and self-citations used in place of the real source. A supplied layout
   example is not a universal bibliography rule; a DOI is recorded when one exists.
-- Keep physical bibliography entries and their printed labels distinct under §8 of
-  `verification-discipline.md`. Repeated or missing labels require occurrence-based anchors;
-  bibliography-entry totals are not counts of the author's unique publications.
+- For a full formal bibliography audit, classify and inspect every physical entry by source type,
+  including entries sharing a printed label. Record its occurrence anchor, type, fields checked,
+  status, corrections and exact extent of collation with the primary edition. Separate required
+  fields from optional/editorial choices under the selected standard and its purpose/edition.
+  Form-check coverage follows the entry census; authenticity and correspondence to a primary
+  edition require their own source checks. Use §8 of `verification-discipline.md`: bibliography
+  entries are not automatically the author's unique publications.
 
 ## M. Публикации по перечню ВАК  → Новизна/ВАК-аудит
 
 - Apply the degree/council profile's dated publication criteria (including К1/К2 where applicable;
-  see `vak-norms.md`): count, specialty and отрасль, journal status, and Scopus/WoS indexing window.
-  Establish the relevant dates and transitional rules; a listing at one date alone is not a verdict
+  see `vak-norms.md`): count, specialty and отрасль, journal status, and the indexing date/coverage
+  required by the selected eligibility route. Establish its temporal and transitional rules;
+  a listing or indexing snapshot at one date alone is not a verdict
   that an article counts for the selected proceeding.
-- Registry audit: a «положение → публикация → статус издания → глава → личный вклад» matrix; reconcile
-  a claimed count vs the listed count; flag a bulk claim ("N monographs") with no verifiable list.
+- Registry audit: a «положение → публикация → статус издания → глава → личный вклад» matrix; preserve
+  author claims and reconcile actual confirmed counts, original/expanded corpora, conditional
+  branches and nested quotas under `verification-discipline.md` §10. Flag a bulk claim
+  ("N monographs") with no verifiable list; distinguish works, journals and indicator records.
 
 ## N. Патенты  → Новизна/ВАК-аудит
 

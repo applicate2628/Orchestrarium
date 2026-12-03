@@ -10,7 +10,8 @@ does not acquire a VAK-audit requirement from this table.
 
 **Contents:** [Deliverables](#the-deliverable-set) · [Toolchain](#reference-toolchain-one-proven-way--adapt-freely) ·
 [Register and correction loop](#one-evidence-register-and-correction-loop) ·
-[Build and verify](#build--verify) · [Environment](#environment-notes) · [Terms](#terms-and-abbreviations).
+[Reader-facing result](#reader-facing-result) · [Build and verify](#build--verify) ·
+[Offline sources](#portable-sources-and-navigation-when-requested) · [Environment](#environment-notes) · [Terms](#terms-and-abbreviations).
 
 | Document | Dimensions (see `review-dimensions.md`) | Formulas? |
 |---|---|---|
@@ -29,13 +30,18 @@ extracted text as working evidence, not as the source of truth for page or formu
 
 ## One evidence register and correction loop
 
-Use the existing correspondence matrix (`verification-discipline.md` §11) as one finding/evidence
-register, not an additional mandatory file. Keep a stable record identifier (ID), the finding or
-question, exact source/version/location, decisive evidence, current status, what is still needed
-and affected outputs. Summary, detail, tables and other requested views refer to that same record.
-When a base, condition, source or status changes, update its affected views and links, retaining
-revision chronology and the evidence for superseded conclusions. Repairing the review package
-is distinct from resolving an open scientific question that needs the author's evidence.
+Use the existing correspondence matrix (`verification-discipline.md` §11) as one requirement,
+finding/evidence and acceptance register, not an additional mandatory file. Keep stable record
+identifiers (IDs), exact sources/versions/locations, decisive evidence, current status, remaining
+needs and affected outputs; all requested views refer to the same owning records. Map each original
+requirement and accepted refinement to its applicability/reason, current rule, acceptance criterion
+and scenario, exact final-output location, evidence on the accepted version, independent outcome,
+full or sampled coverage (X of N with counting unit), and remainder or justified inapplicability.
+Reconcile these rows with the request; credit partial evidence only within its demonstrated scope.
+
+When a base, condition, source or status changes, update its affected views and actual link targets.
+Retain revision chronology and superseded evidence internally. Repairing the review package is
+distinct from resolving an open scientific question that needs the author's evidence.
 
 Before final delivery, repeat audit → correction → affected recheck within the declared current
 scope until the recheck finds no new confirmed report defect and confirmed report defects are
@@ -43,6 +49,36 @@ resolved. Reuse accepted checks over unchanged inputs and dependencies; recheck 
 and propagated effects. Keep supported findings about the underlying work and unresolved author
 questions explicit. Do not substitute a fixed number of rounds for this evidence, expand the scope
 silently or launch perpetual/model automation; independent checking follows the existing §6 authority.
+For whole-package acceptance, no applicable requirement may be violated, omitted or unchecked in its
+required extent. This limits the acceptance claim, not independent work. An open scientific question
+is compatible with an accepted review when available evidence was checked, the conclusion is bounded
+and the exact missing source or measurement is identified. Record the stopping reason and checks not
+performed. Test the requested delivery behavior on the actual final files; deliberate negative
+scenarios use isolated synthetic packages. A written scenario, static validator or reviewer agreement
+does not prove functional success.
+Use any user-specified checking tool at its required step. Independently check primary evidence,
+row totals and norm applicability, coverage, language and opening/navigation on the accepted files.
+Run a requested negative proofreading-coverage test only on an isolated synthetic package. Keep
+an error-bearing page in its expected corpus but omit that page's inspection from the coverage
+record; the independent checker must reject the full-coverage claim. Then repair the omitted
+check and verify the corrected synthetic files and dependent views. Do not remove pages or alter
+real deliverables for this test. Keep actual outcomes and unperformed checks in the existing register.
+
+## Reader-facing result
+
+In every delivered format, including detailed reports, worksheets and HTML instructions, present
+the current substantive result, status, exact evidence links and limits. Keep pass/rebuild history,
+intermediate counts and withdrawn verdicts in internal acceptance records or the archive. Retain
+relevant historical facts about the work, dated norms/publications and explicitly requested version
+comparisons with their document identities.
+
+For a requested full package, provide its summary, requested openable Excel register and DOCX/PDF
+pairs with consistent content. On the first rendered summary page and initial tab of any workbook,
+show **What was checked / Result / Where to verify**: actual values, counting units, checked corpus
+and open positions. For each applicable procedure/branch and nested quota, show the confirmed count,
+minimum, shortfall and controlling clause under `verification-discipline.md` §10. Link the criteria,
+item counts, exceptions, sources and limitations to exact pages, rows and files. Conditional branches
+remain separate. Adapt formats to the actual request; this adds no fixed file count or tool service.
 
 ## Reference toolchain (one proven way — adapt freely)
 
@@ -97,8 +133,10 @@ are complete; deliver the requested final DOCX/PDF set, not an intermediate buil
   metadata is not visual acceptance of the current final files.
 - **Inspect every page of each newly generated report.** Check text and table continuity, clipping,
   overlaps, pagination, captions, formulas and cross-references. Inspect images at their intended
-  final size: axes, labels, legends, units and line distinctions must remain readable. DPI or
-  pixel dimensions are diagnostic data, not a pass criterion by themselves.
+  final size: axes, labels, legends, units and line distinctions must remain readable; check
+  transferred primary figures, captions, attribution and links as well. DPI or pixel dimensions
+  are diagnostic data, not a pass criterion by themselves. Check meaningful hierarchy, emphasis,
+  status distinctions in grayscale and a simple route from each result to its evidence and back.
 - **Reuse accepted unchanged pages for a local revision.** Retain the prior exact artifact/page
   identities and inspection receipt; verify that the reused pages and relevant content/layout
   dependencies are unchanged. Inspect all changed pages and propagated effects (for example,
@@ -111,14 +149,41 @@ are complete; deliver the requested final DOCX/PDF set, not an intermediate buil
   the record, its current status sheet and its literature/source row. Verify actual native hyperlink
   destinations, not only display labels, truncated addresses or diagnostic text. Check full wrapped-row
   visibility and appropriate print ranges; reconcile totals against typed rows and declared counting
-  units. This does not require an XLSX workbook for a review that did not request one.
+  units. Verify requested formulas, filters and print behavior in the actual workbook. This does
+  not require an XLSX workbook for a review that did not request one.
 - **If a combined PDF is requested:** derive bookmarks and internal links from actual semantic
   headings and their final positions. Verify destinations in the exact final combined artifact;
   treating the first extracted line as a heading is not evidence of correct navigation.
+- **For requested PDF features:** verify bookmarks, structural tags, alternative descriptions and
+  actual clickable link regions in each final PDF under the agreed delivery profile.
 - Report incomplete visual inspection as pending acceptance of the affected deliverable, with exact
   coverage. It does not invalidate unrelated scientific checks already supported by their evidence.
   Apply PDF/A or a specific equation-editing requirement only when the selected delivery profile
   requires it.
+
+## Portable sources and navigation (when requested)
+
+- Supply the complete available and transferable applicable current/historical acts, including
+  submission rules when in scope. Use the source manifest (`verification-discipline.md` §12) for edition/date, clause,
+  page and limits; distinguish official publication, a consolidated reference edition, partial scan,
+  excerpt and a link without a local copy. Missing sources limit their dependent conclusions.
+- Make reader excerpts readable PDF or HTML, explicitly labelled **Excerpt / Выписка**, with the
+  primary-source link, edition/date where available and exact clause/page/line. Use real tables:
+  preserve columns, headers, identifiers, meanings and empty-cell positions; compare them with the
+  source and inspect screen and print layouts. Attach machine TXT/CSV separately only as needed or
+  requested, without stale machine-only duplicates in the reader-facing folder.
+- Put a requested HTML source catalogue in a dedicated clearly named folder with a functional entry
+  filename and nested page images/assets. Keep source originals under their existing owners.
+  For links to exact local PDF pages, the primary action opens an ordinary HTML page displaying the
+  exact physical page image, its document identity and page/printed label; provide a separate link
+  to the complete PDF. A `#page=N` fragment alone does not establish a working destination when the
+  browser downloads PDFs instead of displaying them.
+- Test the actual delivered folder after relocation: open all requested formats, follow the summary
+  or initial tab through the catalogue, exact page/row/source and back. Check local `file://` links
+  without network access and with PDF viewing disabled; confirm the opened document/page/label and
+  separate full-PDF destination. For external links, record and verify the actual opened URL while
+  online; do not claim offline availability for an uncollected source. Reconcile the contents/index,
+  old path references and obsolete owned entrypoints or copies under the governing disposition rule.
 
 ## Environment notes
 
@@ -140,6 +205,7 @@ artifacts to the delivery folder.
 |---|---|
 | ВАК | Высшая аттестационная комиссия (Higher Attestation Commission). |
 | DOCX | Office Open XML word-processing document format. |
+| HTML / CSV | HyperText Markup Language / comma-separated values, reader-page and machine-table formats. |
 | XLSX | Office Open XML workbook format; a workbook is delivered only when requested. |
 | ID | Identifier retained for the same record across status and output-view changes. |
 | PDF / PDF/A | Portable Document Format / its archival-conformance profiles. |

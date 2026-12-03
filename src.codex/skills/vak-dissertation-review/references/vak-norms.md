@@ -21,11 +21,29 @@ universal hierarchy or infer non-compliance from an undated checklist; independe
 For coursework, diploma work or another non-degree task, select its actual institutional or task
 requirements; this VAK reference map does not make degree criteria applicable.
 
-**Contents:** [Degree rules](#пп-рф--842--о-порядке-присуждения-ученых-степеней) ·
+**Contents:** [Procedure scope](#procedure-and-time-requirements) · [Degree rules](#пп-рф--842--о-порядке-присуждения-ученых-степеней) ·
 [Dissertation structure](#гост-р-7011-2011--структура-диссертации-и-автореферата) ·
 [Bibliographic profile](#bibliographic-profile--библиографическое-оформление) ·
 [Units](#гост-8417-единицы-величин) · [Specialty](#паспорт-научной-специальности) ·
 [Publications](#publication-list-перечень-вак-and-indexing) · [Terms](#terms-and-abbreviations).
+
+## Procedure and time requirements
+
+When the agreed task includes a proceeding or submission package, use the existing requirements
+matrix to reconcile all applicable requirements of its established governing acts: text,
+publications and nested quotas, documents, submission route/deadlines and DOI requirements where
+prescribed. Keep council duties, physical-copy requirements and submission conditions separate
+from defects of the scientific text. A text-only review does not acquire a full submission audit.
+For each row retain its exact clause/source, applicable branch and outcome: met, not met, partial
+or insufficient evidence; reconcile those mutually exclusive outcomes with the declared number
+of checks for that procedure. Record any unresolved applicability or completeness of the norm search.
+
+For every time-limit or no-limit conclusion, identify the act/edition, person or role, work/object,
+starting event/date, exact clause and accessible primary source. Do not confuse an opponent's
+activity period, the candidate's publication age, a submission deadline, document validity or a
+journal-profile date. Apply exceptions only to their established subject and rule branch. If no
+restriction was found, name the acts, editions and clauses inspected and limit the conclusion to
+their coverage; absence from a search is not a universal exemption.
 
 ## ПП РФ № 842 — «О порядке присуждения ученых степеней»
 
@@ -95,7 +113,7 @@ discipline above; a current passport does not replace the relevant historical on
 
 ## Publication list (Перечень ВАК) and indexing
 
-- Match each journal's official name and ISSN, scientific specialty and verified category to the
+- For a direct-listing route, match each journal's official name and ISSN, specialty and category to the
   official list applicable under the controlling rule. Record online and issue dates separately
   when available, and cite the governing date-selection rule. Use the relevant listing window at
   that date, including changes within a year, and dated official/archived evidence for historical
@@ -104,8 +122,10 @@ discipline above; a current passport does not replace the relevant historical on
   follow the detailed temporal checks in §10 of `verification-discipline.md`.
 - **Indexing window:** Scopus/WoS coverage can be limited to a date range — a 2010 article in a
   journal indexed only 1999–2007 is not Scopus. Verify the actual coverage window.
-- If a separate indexing or equivalence route applies, cite its controlling provision and keep
-  that route distinct from direct listing; lack of access remains unverified.
+- If a separate indexing or equivalence route applies, cite its controlling provision and required
+  date/period/basis. Use current or historical indexing only as that route expressly permits, with
+  the required supporting record/coverage. Keep it distinct from direct listing and do not transfer
+  a snapshot or exemption between routes; lack of required evidence remains unverified.
 
 ### Separate journal indicators
 

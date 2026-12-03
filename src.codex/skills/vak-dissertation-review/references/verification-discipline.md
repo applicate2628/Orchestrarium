@@ -8,7 +8,7 @@ opponent's question. Read this before writing any finding.
 [Sources](#3-no-fabricated-references) · [Calculations](#4-verify-arithmetic-dont-eyeball-it) ·
 [Prior art](#5-prior-art--степень-разработанности--separate-own-from-others) · [Review](#6-adversarial-review-loop-at-the-boundary) ·
 [Reformulation](#7-reformulation-examples-must-not-contradict-the-sheets-own-findings) · [Anchors](#8-tooling-gotchas) ·
-[Tone](#9-advisory-tone-always) · [Publications](#10-вак-publication-counting--journal-status-at-the-articles-publication-date) ·
+[Tone](#9-advisory-tone-always) · [Publications](#10-вак-publication-counting--governing-dates-and-eligibility-routes) ·
 [Consistency and rereview](#11-multi-document-packages--cross-document-consistency-not-just-per-sheet) ·
 [Manifest](#12-collect-and-verify-the-cited-sources-with-a-manifest) · [Terms](#terms-and-abbreviations).
 
@@ -25,6 +25,13 @@ A proposed finding needs a traceable claim and all evidence on which its conclus
   quantity, claim and conditions. A matching number alone does not establish correspondence.
 - Tie an instrumental result to its method, inputs and source locations; a render, calculation
   or search count without that binding is not a substitute for the evidence chain.
+
+Apply the same chain to positive results, publication eligibility, counts and their scientific or
+normative premises, not only defects. Verify every quotation character for character, preserving
+quoted errors under §3 and checking official forms under `vak-norms.md`. State what each source
+actually supports; metadata or a secondary record can establish its available particulars, not
+unseen primary content. Search the work and available publisher, archive and official sources;
+ask the author for the specific evidence still missing after those checks.
 
 For formula findings, inspect the rendered expression (§2). When the alleged issue concerns a
 derivation or calculation, also retain a reproducible derivation or substitution under the stated
@@ -207,7 +214,7 @@ warnings.
   and bibliography entries are not automatically unique author publications. Unnumbered and
   raster-only objects may be outside the extracted index; record this coverage gap rather than
   claiming completeness or absence from a regular-expression count.
-- **Counts are coverage, not verdicts:** omitted and duplicated markers can cancel; matching counts cannot verify or close a finding. Compare expected finding identities and anchors, then replay their decisive evidence. A changed or inaccessible source claim remains unverified.
+- **Counts are coverage, not verdicts:** omitted and duplicated markers can cancel; matching counts cannot verify or close a finding. Compare expected finding identities and anchors, then replay their decisive evidence. A changed or inaccessible source claim remains unverified. For a claimed complete numerical or bibliographic check, reconcile the considered records with a separately extracted census of the declared corpus, not a sample selected to support the conclusion; disclose unexamined objects and unresolved extraction coverage.
 - **Don't claim done from a notification alone:** verify the actual output artifact (file present,
   expected markers grep-confirmed, 0 unresolved placeholders) before reporting completion.
 - **Check existing project notes before deep-debugging a tool.** Before reverse-engineering why a
@@ -223,21 +230,51 @@ warnings.
 The product is рекомендательное. No "годен/не годен", no "провал". Lead each item with plain meaning
 and a concrete "рекомендуется…". The qualification verdict is the диссовет's and ВАК's, not yours.
 
-## 10. ВАК publication counting — journal status at the article's PUBLICATION DATE
+## 10. ВАК publication counting — governing dates and eligibility routes
 
-Determine which publication date the controlling rule uses for each article. Record online and
-issue dates separately when available, cite the date-selection rule and identify the date that
-governs the claim. Verify the journal's Перечень membership, specialty, **отрасль** and category for
-the relevant period at that date, including changes within a year; a year alone or today's status
-does not establish that classification. Whether the article counts for a selected proceeding also
-depends on the applicable eligibility and transitional provisions. If the governing date or status
-cannot be established, keep the dependent conclusion unverified rather than silently choosing a date.
+Establish the temporal condition of each applicable eligibility route from its controlling rule.
+For publication-date listing, determine which article date governs; record online and issue dates
+separately, cite the date-selection rule and verify membership, specialty, **отрасль** and category
+for the required window, including changes within a year. Use current or another historical
+indexing snapshot only when that identified route expressly permits it, retaining the relevant
+date/period, coverage and basis. Do not transfer a snapshot between routes or equate current indexing
+with publication-date listing. Eligibility still depends on the route's actual requirements and
+transitional provisions. An unknown governing condition or required status leaves its dependent
+conclusion unverified; never silently choose the date, period or route.
 
 - **Determine the governing regulation's temporal and transitional scope before applying a requirement.** Read the controlling primary source for effective dates, covered publication/application periods and any transitional provisions. Do not presume either retroactive application or exemption for earlier publications; if applicability cannot be established, leave the dependent conclusion unverified.
 - **A nomenclature or category reform reclassifies journals by date.** When specialty codes are renumbered or categories are introduced, the same journal can change отрасль / specialty / category at the reform boundary, so an article's classification depends on whether it predates or postdates the reform. Establish the reform act's effective date (and any transitional window) from the primary act, not from inference.
 - **Cite primary sources, not aggregators.** The official перечень-по-специальностям (with отрасли), the governing Положение with its transitional clauses, and the reform act are the authority; a third-party lookup site is a hint to verify, never a source. Don't take the «на дату публикации» rule on memory alone — anchor each load-bearing claim to the primary document.
 - **Assemble the proof chain in the document, not just in your head.** For a threshold or eligibility claim that rests on regulations (publication count, category mix, specialty/отрасль match), put a short normative-basis block (each governing clause with its source) and a per-item correspondence table (each item → specialty / отрасль / category / counts-or-not / date) into the sheet. A reviewer who can show the chain survives the first opponent's question; one who only asserts the conclusion does not.
-- War story: a journal's отрасль was framed twice by its *current* status (first "it is X now → risk", then "an older perechen shows Y → no risk") — both wrong reasoning. The correct frame is per-publication-date, and a recently-introduced category threshold may not apply to pre-cutoff publications at all. The concrete dates, codes, and journal identities for a given review belong in repo-local notes, not in this skill.
+- War story: a journal's отрасль was framed twice by its *current* status (first "it is X now → risk", then "an older perechen shows Y → no risk") — both wrong reasoning. The correct frame is the established route's temporal condition: publication-date classification when required, or an expressly permitted current/historical indexing basis. A recently introduced category threshold retains its own temporal and transitional scope. The concrete dates, codes, and journal identities for a given review belong in repo-local notes, not in this skill.
+
+### Count works by procedure and corpus
+
+Preserve each author's numerical statement verbatim with its work version, page, entity type and
+parent set: all articles, a journal/list subset and books are different populations. Keep the
+initial corpus and its membership when later evidence expands the search. Establish independent
+work identity before deduplication; shared topics do not merge papers, and original/translation
+relations require publisher, identifier and content evidence.
+
+For each applicable procedure and alternative rule branch, count **all** confirmed eligible works,
+including those above the minimum. Partition its unique candidate corpus into confirmed, excluded
+on an established basis, and not established; the three counts must sum to that corpus's size.
+Use confirmed rows for the main total. Show conditional totals separately with the unresolved
+condition, and reserve candidates separately with the evidence still needed. Do not sum mutually
+exclusive branches. New evidence for a known work changes its status, not the corpus denominator;
+a newly found independent work expands the searched corpus while preserving the original-corpus view.
+
+For each total and nested quota, show the confirmed count, required minimum and remaining shortfall:
+subtract the confirmed count from the minimum and replace a negative difference with zero.
+Both inputs count works eligible for that same rule and quota.
+Check quota membership against the total without counting the same work twice within that total;
+retain rule-permitted overlap between quotas instead of adding quota subtotals. Keep counts of
+works, unique journals and established journal indicators separate; record each indicator under
+`vak-norms.md`. Report the actual preliminary count and checked extent when evidence permits, not
+only the normative minimum. Bind every accepted work to its manuscript location, if mentioned there
+(or label it as independently found), publisher article/issue evidence and the dated act/list or
+other controlling eligibility source, with exact locators. Content and result attribution require
+the available primary text. Unavailable evidence stays explicit under the governing branch.
 
 ## 11. Multi-document packages — cross-document consistency, not just per-sheet
 
@@ -276,6 +313,10 @@ sufficient.
 - **Keep cross-references mutually coherent.** When one sheet points to another ("details on sheet X, §N"),
   the target section must exist and own that content; a pointer to a section that does not cover the claim
   is itself a defect.
+- **Preserve conditions in useful short repetitions.** A summary or excerpt retains the claim's role,
+  rule branch, edition/date, counting unit, period and status. An exception in one branch does not
+  extend to another. Correct stale or condition-losing repetitions; legitimate summaries are not
+  duplicate findings. Reader-facing selection and internal history follow the delivery reference.
 
 ## 12. Collect and verify the cited sources, with a manifest
 

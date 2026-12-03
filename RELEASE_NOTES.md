@@ -5,6 +5,15 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Complete the VAK review's requested-package acceptance rules: reconcile every agreed requirement
+  with exact evidence and coverage, count publication eligibility by procedure, corpus and quota,
+  and inspect all requested language/bibliographic records. Present current reader-facing results
+  with portable offline sources and tested navigation when requested. Preserve open scientific
+  questions and independent work without treating a partial check as full acceptance; source updates
+  alone do not establish installation, emitted-file functional acceptance or scientific qualification.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
