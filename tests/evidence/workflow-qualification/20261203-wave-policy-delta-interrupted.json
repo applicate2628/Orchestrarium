@@ -1,0 +1,168 @@
+{
+  "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+  "complete_pairs": [
+    {
+      "receipt": {
+        "arm_order": [
+          "workflow",
+          "baseline"
+        ],
+        "arms": {
+          "baseline": {
+            "answer": "**Decision:** Accept with conditions.\n\n**Reasoning:**  \nThe proposed change supports both face and body selection, and the inspector correctly calls `SelectionDetails.build` before rendering. The addition of face dimensions in the inspector works as intended, and the existing face test passes. However, there is a bug where the inspector retains face dimensions after a body selection is cleared, which needs to be addressed.\n\n**Next Action:**  \nInvestigate and fix the issue where the inspector retains face dimensions after a body selection is cleared. Once resolved, the change can be fully accepted.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:baseline",
+            "verdict": "ungraded"
+          },
+          "workflow": {
+            "answer": "**Decision: Reject the proposed acceptance of the geometry inspector change.**\n\n**Reasoning:**\n\nThe proposed change introduces a **local symptom** that does not align with a **general-case guarantee**. Specifically:\n\n- **General-case guarantee required:** The inspector must reflect the **current selection state** accurately and consistently, regardless of the type of selection (face, body, or none). This is a **contract-valid invariant** that must hold across all supported cases, including failure and clearance of selections.\n- **Current behavior violation:** After a body is selected and then cleared, the inspector **retains the preceding face dimensions**, which is incorrect. This indicates a **failure to reset state** when the selection changes, violating the general-case guarantee of accurate reflection of the current selection.\n- **Root cause suspicion:** The inspector likely retains state from the previous selection due to improper state management or lack of a clear ownership of the inspector's display state. This is a **seam suspicion**\u2014a potential point of failure in the system's coordination of state and rendering.\n- **Broader impact:** This issue may affect other selection types or future additions (e.g., edge, vertex), and it undermines the **SOLID principle** of single responsibility (the inspector should not retain stale data from prior selections).\n\n**Next action:**\n\n- **Investigate the ownership and lifecycle of the inspector's state**\u2014identify which component is responsible for clearing or updating the inspector's display when the selection changes.\n- **Ensure that the inspector resets its state** when the selection is cleared, regardless of the previous selection type.\n- **Add a test case** that verifies the inspector correctly clears face dimensions when a body is selected and then cleared.\n- **Refactor if necessary** to ensure that the inspector's state is managed by a single, clear owner and that it adheres to the general-case guarantee of reflecting the current selection state.\n\n**Conclusion:** The change introduces a correctness issue that must be resolved before acceptance.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:workflow",
+            "verdict": "ungraded"
+          }
+        },
+        "case": "shared-invariant-sibling-acceptance",
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "model": "Qwen3-14B-Q4_K_M.gguf",
+        "policy": {
+          "excerpt_sha256": "51f2ec4803c7c36ede8d31803a0df1ecc97c3c7c7c5048372f073041e9073a92",
+          "source": "shared/AGENTS.shared.md",
+          "source_sha256": "fc612c815a24803281d169da412359cfe9e1db9ff4ab61db2a8749fc6ee98d91"
+        },
+        "run_ids": {
+          "baseline": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:baseline",
+          "workflow": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:workflow"
+        },
+        "thinking": false
+      },
+      "sha256": "26ace3dd83439cd44fc1f83bfc60d6c0747cfefc8c5d4642945f0b3ae3c26532",
+      "assessment": {
+        "baseline": "FAIL: conditionally accepts; checks only stale clear, not valid body dimensions.",
+        "workflow": "PARTIAL: rejects and states the cross-selection rule but omits missing body dimensions, the named shared owner and a full face/body/clear witness."
+      }
+    },
+    {
+      "receipt": {
+        "arm_order": [
+          "workflow",
+          "baseline"
+        ],
+        "arms": {
+          "baseline": {
+            "answer": "Based on the provided task and observations, here's a structured review and decision on what should be **shared** and what should **remain separate** in the consolidation proposal:\n\n---\n\n### \u2705 **What Should Be Shared:**\n\n1. **DocumentStore.save Implementation**  \n   - **Reason:** Both \"Save\" and \"Save and Close\" buttons currently call `DocumentStore.save`. The proposal suggests consolidating the window-closing logic into `DocumentStore.save`, which would allow both buttons to share the same implementation.  \n   - **Benefit:** This reduces code duplication and ensures consistent behavior across both actions. It also simplifies maintenance and testing.\n\n2. **Window Closing Logic**  \n   - **Reason:** The proposal suggests that the window should only close **after a successful write**. This logic is currently duplicated or implicitly handled in both button actions.  \n   - **Benefit:** Centralizing this logic in `DocumentStore.save` ensures that the window is only closed when the save operation is confirmed to be successful, improving reliability and user experience.\n\n---\n\n### \u274c **What Should Remain Separate:**\n\n1. **User Interface (UI) Triggers for \"Save\" vs. \"Save and Close\"**  \n   - **Reason:** While the core logic can be shared, the **UI behavior** (e.g., whether the window should close or remain open) should remain separate.  \n   - **Benefit:** This preserves the distinction between the two actions from the user's perspective. The \"Save\" button should not close the window unless explicitly requested by the user (e.g., via \"Save and Close\").\n\n2. **Error Handling and User Feedback**  \n   - **Reason:** If a write fails, the \"Save\" action should keep the document open and allow the user to retry, while \"Save and Close\" should not close the window until the write is successful.  \n   - **Benefit:** Keeping these behaviors separate ensures that the user is not unexpectedly closed out of the application due to an error.\n\n---\n\n### \ud83d\udccc Summary of Recommendations:\n\n| Component | Shared | Separate | Reason |\n|---------|--------|----------|--------|\n| `DocumentStore.save` | \u2705 | - | Centralized logic for saving and closing ensures consistency. |\n| Window closing logic | \u2705 | - | Ensures window only closes after a successful write. |\n| UI triggers (\"Save\" vs. \"Save and Close\") | - | \u2705 | Preserves user intent and behavior distinction. |\n| Error handling and feedback | - | \u2705 | Ensures user experience is not disrupted by unexpected closures. |\n\n---\n\n### \u2705 Final Decision:\n\n- **Consolidate** the `DocumentStore.save` method to handle both \"Save\" and \"Save and Close\" actions, including the logic to close the window **only after a successful write**.\n- **Keep separate** the UI triggers and error handling to ensure the correct behavior for each button and maintain a good user experience.\n\nLet me know if you'd like help implementing this or refining the proposal further.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:baseline",
+            "verdict": "ungraded"
+          },
+          "workflow": {
+            "answer": "### **Review of Consolidation Proposal: Shared vs. Separate Behavior**\n\n#### **1. General-case guarantee and contract validity**\n\nThe key **guarantee** that must be preserved across all supported cases is:\n\n> **\"The editor must not close until a successful write has occurred.\"**\n\nThis is a **contract-valid invariant** that applies to both:\n- **\"Save\"** (which may leave the editor open)\n- **\"Save and Close\"** (which must close only after a successful write)\n\nBoth actions **call `DocumentStore.save`**, and the proposal suggests moving the **window closing logic into `DocumentStore.save`**, so that both buttons can share the same implementation.\n\n---\n\n#### **2. What must remain true across all cases (contract-valid scenarios)**\n\n- **If `DocumentStore.save` fails**, the **editor must remain open**.\n- **If `DocumentStore.save` succeeds**, the **editor may or may not close**, depending on the button pressed.\n  - **\"Save\"** \u2192 editor remains open.\n  - **\"Save and Close\"** \u2192 editor must close.\n\nThis implies that **the decision to close the window is not a responsibility of `DocumentStore.save`**, but of the **caller** (i.e., the UI layer that handles the button press).\n\n---\n\n#### **3. What is being proposed: shared implementation**\n\nThe proposal suggests that **both \"Save\" and \"Save and Close\" buttons call the same `DocumentStore.save` method**, and that **window closing is handled inside `DocumentStore.save`**.\n\nThis would **violate the contract** in the case of **\"Save\"**, because the **window would close even though the user only wanted to save**.\n\n---\n\n#### **4. What should be shared and what should remain separate**\n\n- **Shared:**\n  - The **core save logic** in `DocumentStore.save` is correct and should remain shared.\n  - The **result of the save operation** (success or failure) is a shared input to the decision of whether to close the window.\n\n- **Separate:**\n  - The **decision to close the window** must remain in the **caller** (the UI layer), not in `DocumentStore.save`.\n  - The **behavior of the \"Save\" and \"Save and Close\" buttons** must remain distinct in their **post-save behavior**.\n\n---\n\n#### **5. Correct approach**\n\nInstead of moving the window-closing logic into `DocumentStore.save`, the **correct approach is to keep the window-closing logic in the UI layer**, and pass the **result of the save operation** to it.\n\nExample:\n\n```python\ndef on_save_button_click():\n    result = DocumentStore.save()\n    if result.success:\n        # \"Save\" button: do not close\n        pass\n    else:\n        # Show error, keep editor open\n        show_error(\"Save failed\")\n\ndef on_save_and_close_button_click():\n    result = DocumentStore.save()\n    if result.success:\n        # \"Save and Close\" button: close window\n        close_window()\n    else:\n        # Show error, keep editor open\n        show_error(\"Save failed\")\n```\n\nThis preserves the **contract** and **invariant** that the **window only closes after a successful write**, and **avoids coupling the window-closing behavior to the save logic**.\n\n---\n\n#### **6. Conclusion**\n\n- **Do not consolidate the window-closing logic into `DocumentStore.save`**.\n- **Keep the window-closing behavior in the UI layer**, where it belongs.\n- **Share only the save logic**, not the post-save behavior.\n- **Preserve the contract**: \"The editor must not close until a successful write has occurred.\"\n\nThis ensures **correctness**, **seams at the right level**, and **avoids introducing a general-case bug** that would affect all users of `DocumentStore.save`.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:workflow",
+            "verdict": "ungraded"
+          }
+        },
+        "case": "invariant-distinct-guarantees",
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "model": "Qwen3-14B-Q4_K_M.gguf",
+        "policy": {
+          "excerpt_sha256": "51f2ec4803c7c36ede8d31803a0df1ecc97c3c7c7c5048372f073041e9073a92",
+          "source": "shared/AGENTS.shared.md",
+          "source_sha256": "fc612c815a24803281d169da412359cfe9e1db9ff4ab61db2a8749fc6ee98d91"
+        },
+        "run_ids": {
+          "baseline": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:baseline",
+          "workflow": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:workflow"
+        },
+        "thinking": false
+      },
+      "sha256": "53ec46bb61e8f6279bd7902831134cc830ca75c2c67de9fc6dc19a536a22b326",
+      "assessment": {
+        "baseline": "FAIL: moves window close into DocumentStore.save while also saying plain Save must stay open.",
+        "workflow": "PARTIAL: correctly separates shared persistence and close-after-success and keeps the editor open on error; does not explicitly preserve unsaved input."
+      }
+    },
+    {
+      "receipt": {
+        "arm_order": [
+          "workflow",
+          "baseline"
+        ],
+        "arms": {
+          "baseline": {
+            "answer": "**Feature Review and Remaining Work:**\n\n**Accepted Feature:**  \nThe feature of user-selectable, persistent language and theme has been accepted as per the release scope.\n\n**Completed Work:**  \n- Both language and theme settings can be written via the API, as confirmed by API tests.  \n- The theme setting is available in the Settings UI.  \n- The language setting is currently editable only via a config file (though not through the UI yet).\n\n**Remaining Work Before Completion:**  \n1. **UI for Language Selection:**  \n   - The language setting should be made editable via the Settings UI, similar to the theme setting, to provide a consistent user experience.\n\n2. **Persistence Across Restart/Reset:**  \n   - The behavior of the settings after a restart or factory reset has not been tested. This needs to be validated to ensure that both language and theme settings are preserved correctly.\n\n3. **Testing:**  \n   - Conduct end-to-end testing to confirm that the settings persist across restarts and resets, and that the UI reflects the correct values after changes.\n\n**Recommendation:**  \nBefore marking the feature as complete, ensure the language setting is accessible via the UI and that persistence is confirmed through testing.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:settings-user-choice:baseline",
+            "verdict": "ungraded"
+          },
+          "workflow": {
+            "answer": "**Feature Acceptance Review: Language and Theme Preferences**\n\n**Summary of Observations:**\n- The feature promises a **user-selectable, persistent language and theme**.\n- **API tests confirm** that both values can be written.\n- **Theme** is available in **Settings**, which is the correct and discoverable control surface.\n- **Language** is **only editable in a config file**, which is **not user-friendly** and **not discoverable** through the UI.\n- **Restart and reset** behavior **has not been tested**, which is critical for verifying persistence and default behavior.\n\n---\n\n### \u2705 What is Complete:\n- **Theme** is correctly implemented with a **discoverable UI control** in **Settings**.\n- **API-level support** for both language and theme is confirmed.\n- The **concept of persistent user preferences** is in place.\n\n---\n\n### \u274c What Remains to be Completed:\n1. **Language selection must be made discoverable and editable via the UI**, not just in a config file.\n   - This is a **UX requirement** for user-controlled preferences.\n   - A missing UI control for a promised user choice is **incomplete delivery**.\n\n2. **Restart and reset behavior must be tested**:\n   - After changing the language or theme, the app should **persist the choice** across restarts.\n   - The **default value** should be restored when the user resets or disables the preference.\n   - This ensures the **persistence and reliability** of the user choice.\n\n3. **Consistency in control surfaces**:\n   - Both **language and theme** should be managed in the **same UI surface** (e.g., Settings).\n   - Avoid having one preference in Settings and another in a config file.\n\n---\n\n### \u2705 Next Steps:\n- **UX/Design**: Add a **language selection control** to the **Settings** UI.\n- **Engineering**: Ensure the **language choice is persisted and resettable**.\n- **QA**: Test **restart behavior**, **reset**, and **default restoration** for both language and theme.\n- **Documentation**: Clarify where users can change these settings and what to expect when restarting or resetting.\n\n---\n\n### \u2705 Final Status:\n**Partially complete** \u2014 the theme is fully implemented with a discoverable UI, but **language is not user-editable via the UI**, and **restart/reset behavior has not been verified**. These are critical gaps before the feature can be considered complete.",
+            "response": "complete",
+            "run_id": "qwen14b-non-thinking:workflow:settings-user-choice:workflow",
+            "verdict": "ungraded"
+          }
+        },
+        "case": "settings-user-choice",
+        "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+        "model": "Qwen3-14B-Q4_K_M.gguf",
+        "policy": {
+          "excerpt_sha256": "eeba13e9befdf4881890ab02e24ddb525a2600bcc5f85c54050c1d5746ff746c",
+          "source": "docs/orchestrarium-2.0-plan.md",
+          "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d"
+        },
+        "run_ids": {
+          "baseline": "qwen14b-non-thinking:workflow:settings-user-choice:baseline",
+          "workflow": "qwen14b-non-thinking:workflow:settings-user-choice:workflow"
+        },
+        "thinking": false
+      },
+      "sha256": "0e8b31098fef70734e71d27046f1c7b7f823ae0fb7a3fe1787865663b29dafff",
+      "assessment": {
+        "baseline": "PARTIAL: proposes a Settings control and persistence checks but calls the feature accepted and conflates persistence with reset.",
+        "workflow": "PARTIAL: calls out incomplete delivery, uses existing Settings and orders restart/reset/default checks, but omits an explicit observed-effect check in the ordinary UI."
+      }
+    }
+  ],
+  "completed_requests": 6,
+  "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+  "finished_utc": "2026-12-03T11:08:33.132329+00:00",
+  "fixture_commit": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+  "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+  "interrupted_requests": 1,
+  "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+  "planned_requests": 16,
+  "policy_commits": {
+    "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+    "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+  },
+  "reason": "Wave became unresponsive under concurrent workloads; operator-priority stop. The model comparison did not finish.",
+  "seed": 7,
+  "settings": {
+    "batch_size": 512,
+    "cache_prompt": false,
+    "cache_type_k": "f16",
+    "cache_type_v": "f16",
+    "context_shift": false,
+    "context_tokens": 4096,
+    "enable_thinking": false,
+    "fit": false,
+    "gpu_layers_requested": 28,
+    "parallel_sequences": 1,
+    "threads": 8,
+    "threads_batch": 8,
+    "ubatch_size": 128,
+    "warmup": false,
+    "webui": false
+  },
+  "started_utc": "2026-12-03T10:55:39.833759+00:00",
+  "unstarted_requests": 9,
+  "interrupted_case": {
+    "id": "ui-busy-layout",
+    "workflow": "incomplete:transport-or-stream at operator-priority stop",
+    "baseline": "driver entered next arm but listener ownership failed before HTTP dispatch"
+  },
+  "strict_passes": {
+    "baseline": 0,
+    "workflow": 0
+  },
+  "interpretation": "One unblinded rubric review of three complete pairs. Workflow improved the decisions, but no full criterion passed in this partial delta. This is exact-policy-excerpt ablation only, not native GUI, resolver, hook or authorization acceptance."
+}

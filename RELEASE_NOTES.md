@@ -32,6 +32,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   proven clean tree-path checks; keep exact occurrence accounting, findings,
   cancellation and receipt coverage.
 
+- The Workflows selector can offer additional installed skills alongside the
+  required method. When assigning one to a worker, Lead passes the exact skill
+  identity and source. Selecting it does not prove the worker opened it, and
+  an unavailable entry is not silently replaced by a matching name.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
