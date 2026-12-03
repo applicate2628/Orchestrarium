@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Review-loop recovery now preserves files whose ownership is uncertain. Snapshots are published without replacement and reused only when their contents match. Drain legacy writers that use alternate state filenames before switching this workflow.
+
 - Resolve standalone scanner file and directory paths relative to the calling directory, not the repository root. Git-index and history scans still use the repository root.
 
 - Explain publication refusals caused by the historical line-size limit as incomplete content checks, not leak findings. Existing publication safeguards and scan limits are unchanged.

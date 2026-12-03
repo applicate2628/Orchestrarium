@@ -1865,7 +1865,7 @@ def test_stable_lock_file_is_not_ownership_and_kernel_lock_releases_on_death(
     assert lock.is_file()
 
 
-def test_hard_termination_orphan_snapshot_and_pending_file_recover_next_begin(
+def test_hard_termination_reuses_exact_snapshot_and_preserves_pending(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path)
@@ -1882,15 +1882,15 @@ def test_hard_termination_orphan_snapshot_and_pending_file_recover_next_begin(
     assert not state.exists()
     retry = _run(repo, *begin_args)
     assert retry.returncode == 0, retry.stderr
-    assert "RLSTATE_RECOVERED" in retry.stderr
-    assert not pending.exists()
+    assert "RLSTATE_RECOVERY_RETAINED" in retry.stderr
+    assert pending.read_text(encoding="utf-8") == "pending\n"
     persisted = json.loads(state.read_text(encoding="utf-8"))
     referenced = repo / persisted["rounds"][0]["artifact"]["snapshot"]
     snapshots = tuple((state.parent / "artifacts").glob("*.snapshot"))
     assert snapshots == (referenced,)
 
 
-def test_hard_termination_orphan_migration_backup_recovers_next_migration(
+def test_hard_termination_preserves_unproven_migration_backup(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path)
@@ -1946,11 +1946,12 @@ def test_hard_termination_orphan_migration_backup_recovers_next_migration(
     assert backup.is_file()
     process.kill()
     process.communicate(timeout=10)
+    original = backup.read_bytes()
     retry = _run(repo, *args)
-    assert retry.returncode == 0, retry.stderr
-    assert "RLSTATE_RECOVERED" in retry.stderr
-    assert backup.is_file()
-    assert json.loads(state.read_text(encoding="utf-8"))["schema_version"] == 2
+    assert retry.returncode != 0
+    assert "RLSTATE_OPERATION_CONFLICT" in retry.stderr
+    assert "RLSTATE_RECOVERY_RETAINED" in retry.stderr
+    assert state.read_bytes() == backup.read_bytes() == original
 
 
 def test_corrupt_state_requires_operator_recovery_and_preserves_candidates(
@@ -1982,7 +1983,7 @@ def test_corrupt_state_requires_operator_recovery_and_preserves_candidates(
     assert pending.is_file()
 
 
-def test_keyboard_interrupt_cleans_owned_snapshot_and_returns_cancelled(
+def test_keyboard_interrupt_preserves_published_snapshot_and_returns_cancelled(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path)
@@ -1998,9 +1999,11 @@ def test_keyboard_interrupt_cleans_owned_snapshot_and_returns_cancelled(
     assert "RETURN=130" in stdout
     assert "RLSTATE_CANCELLED" in stderr
     assert not state.exists()
-    assert tuple((state.parent / "artifacts").glob("*.snapshot")) == ()
+    snapshots = tuple((state.parent / "artifacts").glob("*.snapshot"))
+    assert len(snapshots) == 1
     retry = _run(repo, *args)
     assert retry.returncode == 0, retry.stderr
+    assert tuple((state.parent / "artifacts").glob("*.snapshot")) == snapshots
 
 
 def test_uncertain_commit_requires_operator_recovery_and_preserves_snapshot(
@@ -2924,3 +2927,141 @@ def test_selected_closure_rechecks_source_after_report_receiving(tmp_path: Path,
                                       data=json.loads(before), round_number=1, lane="deep",
                                       attempt_id=receipt["attempts"]["deep"])
     assert state.read_bytes() == before
+def test_recovery_requests_no_deletion_with_an_unresolved_sibling_state(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    loop = reviews / "loop-a"
+    state = loop / "state.json"
+    sibling = _text(loop / "previous-state.dat", "unresolved sibling state")
+    snapshot = _text(loop / "artifacts" / "round-1-owned.snapshot", "preserved fixture")
+    calls = []
+    monkeypatch.setattr(Path, "unlink", lambda path: calls.append(path))
+    with pytest.raises(engine.StateError, match="ambiguous"):
+        engine._recover_owned_resources(state, tmp_path, reviews, allow_absent=True)
+    assert calls == []
+    assert sibling.read_text(encoding="utf-8") == "unresolved sibling state"
+    assert snapshot.read_text(encoding="utf-8") == "preserved fixture"
+
+
+def test_recovery_retains_single_legacy_named_state_and_uses_the_loop_lock(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    state = reviews / "loop-a" / "legacy-state.json"
+    snapshot = _text(state.parent / "artifacts" / "round-1-owned.snapshot", "fixture")
+    _text(state.with_suffix(".json.lock"), "legacy lock")
+    calls = []
+    monkeypatch.setattr(Path, "unlink", lambda path: calls.append(path))
+    assert engine._loop_lock_path(state, reviews) == engine._loop_lock_path(
+        state.with_name("state.json"), reviews
+    )
+    result = engine._recover_owned_resources(state, tmp_path, reviews, allow_absent=True)
+    assert result["snapshots"] == 1
+    assert calls == []
+    assert snapshot.is_file()
+
+
+def test_recovery_does_not_request_deletion_for_a_misplaced_record(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    state = reviews / "loop-a" / "state.json"
+    _text(state.parent / "artifacts" / "round-1-owned.snapshot", "preserved fixture")
+    monkeypatch.setattr(engine, "_recovery_record", lambda *_args, **_kwargs: {
+        "schema_version": 2, "loop_id": "other-loop"
+    })
+    calls = []
+    monkeypatch.setattr(Path, "unlink", lambda path: calls.append(path))
+    with pytest.raises(engine.StateError, match="loop identity"):
+        engine._recover_owned_resources(state, tmp_path, reviews, allow_absent=False)
+    assert calls == []
+
+
+def test_recovery_preserves_unowned_pending_and_backup_even_if_names_match(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    state = reviews / "loop-a" / "state.json"
+    pending = _text(state.parent / ".state.json.uncertain.tmp", "pending")
+    backup = _text(state.with_name(state.name + ".v1-backup"), "backup")
+    calls = []
+    monkeypatch.setattr(Path, "unlink", lambda path: calls.append(path))
+    result = engine._recover_owned_resources(state, tmp_path, reviews, allow_absent=True)
+    assert result == {"pending": 1, "snapshots": 0, "backups": 1}
+    assert calls == []
+    assert pending.is_file() and backup.is_file()
+
+
+def test_custom_state_lock_respects_a_live_previous_helper(tmp_path):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    state = reviews / "loop-a" / "legacy.json"
+    state.parent.mkdir(parents=True)
+    with engine._Lock(state.with_name(state.name + ".lock"), tmp_path, reviews):
+        with pytest.raises(engine.StateError) as caught:
+            with engine._lock_loop_state(state, tmp_path, reviews):
+                pytest.fail("entered mutation despite a held previous-version lock")
+        assert caught.value.failure_id == "RLSTATE_LOCKED"
+    with engine._lock_loop_state(state, tmp_path, reviews):
+        pass
+
+
+@pytest.mark.parametrize("matching", [False, True])
+def test_snapshot_publication_never_replaces_occupied_immutable_name(tmp_path, monkeypatch, matching):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    source = _text(tmp_path / "source", "expected")
+    artifacts = reviews / "loop-a" / "artifacts"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    path = _text(artifacts / f"round-1-{digest}.snapshot", "expected" if matching else "other")
+    prior = path.stat()
+    operation = "rename" if os.name == "nt" else "link"
+    real_publish = getattr(os, operation)
+    targets = []
+
+    def occupied(staged, destination):
+        targets.append(destination)
+        return real_publish(staged, destination)
+
+    monkeypatch.setattr(os, operation, occupied)
+    if matching:
+        outcome = engine._freeze_snapshot(source, tmp_path, reviews, "loop-a", 1)
+        assert outcome["snapshot"] == path.relative_to(tmp_path).as_posix()
+    else:
+        with pytest.raises(engine.StateError, match="incumbent retained"):
+            engine._freeze_snapshot(source, tmp_path, reviews, "loop-a", 1)
+    assert targets == [path]
+    assert path.read_text(encoding="utf-8") == ("expected" if matching else "other")
+    assert path.stat().st_ino == prior.st_ino
+
+
+def test_snapshot_noreplace_unavailable_does_not_fall_back_to_overwrite(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    source = _text(tmp_path / "source", "expected")
+    operation = "rename" if os.name == "nt" else "link"
+    monkeypatch.setattr(os, operation, lambda *_: (_ for _ in ()).throw(OSError("unavailable")))
+    calls = []
+    monkeypatch.setattr(os, "replace", lambda *paths: calls.append(paths))
+    with pytest.raises(engine.StateError, match="original input retained"):
+        engine._freeze_snapshot(source, tmp_path, reviews, "loop-a", 1)
+    assert calls == []
+    assert source.read_text(encoding="utf-8") == "expected"
+
+
+def test_migration_backup_exclusive_refusal_requests_no_unlink(tmp_path, monkeypatch):
+    engine = _engine_module()
+    reviews = tmp_path / ".scratch" / "reviews"
+    backup = reviews / "loop-a" / "state.json.v1-backup"
+    backup.parent.mkdir(parents=True)
+    real_open = os.open
+    calls = []
+
+    def fail_exclusive(path, flags, *args, **kwargs):
+        if Path(path) == backup and flags & os.O_EXCL:
+            raise FileExistsError("concurrent backup already created")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fail_exclusive)
+    monkeypatch.setattr(Path, "unlink", lambda path: calls.append(path))
+    with pytest.raises(engine.StateError) as caught:
+        engine._write_migration_backup(backup, b"original", tmp_path, reviews)
+    assert caught.value.failure_id == "RLSTATE_OPERATION_CONFLICT"
+    assert calls == []
