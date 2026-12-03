@@ -302,6 +302,15 @@ scanner-only notice set is not automatically the combined notice set.
 Distinguish measured compile inputs, native imports and distribution duties;
 check actual shipped components and their text hashes before package admission.
 
+Exact combined-source candidate 7459ed4b43c7c788d57d23396d2b348fb2366028
+uses the separate 6eba8062 scanner baseline, not the older prototype base.
+All scanner execution files stayed byte-identical. Sixteen prototype files
+carried over exactly; the health owner also retained the linked-target
+qualification from the scanner branch and both sets of tests. Parallel
+ASUS suites passed 93 hook-health tests and 19 distribution tests (52
+subtests). Next: implement the single combined envelope on this source;
+neither the V4 scanner hotfix nor the development V5 reminder is modified.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
