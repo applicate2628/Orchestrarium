@@ -131,10 +131,14 @@ are bound to the generated external governance capsule. The exact staged tree
 c1cc844e passed 300 checks, with two Windows projection tests still failing:
 a linked root reported an extended path spelling and a historical projection
 migration attempted to encode a target before acquiring native creator bindings.
-The test and installer files are unchanged in the composition. Compare both
-targeted tests on the parent and staged trees before attributing the failures or
-changing either contract. The installer owns this separate receiving question;
-it is not evidence against the rules and does not authorize installation.
+Both failures also reproduced on the unchanged parent, independently of the
+rules. Local installer fix 3605cf71 initializes the shared native ABI without
+creating a node before encoding the projection target. Its isolated cold
+migration and 63 neighboring rollback, projection and cleanup cases passed
+(one platform case skipped). The linked-root spelling case is separate;
+verify target identity and whether the spelling is contractual before changing
+the assertion or the producer. Compose and qualify the installer fix separately
+before claiming Windows receiving. These are source results, not installation.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
