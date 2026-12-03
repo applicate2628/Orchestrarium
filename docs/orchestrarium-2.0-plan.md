@@ -95,7 +95,12 @@ all 1,088 selected commits. Local receiver refs were unchanged. The
 comparison exercised the shared scanner with a native-format fixture
 payload, not a registered Git callback. Reuse the parity evidence; the
 unreplicated timings do not establish a speedup. Qualify the ordinary
-callback, interruption/recovery and selected release separately.
+callback and selected release separately. A controlled cancellation after
+the actual Windows Rust worker handshake on the large SHA-256 case returned
+a refusal; all scan-owned Git and matcher processes signaled exit, the
+scratch directory was empty, and a fresh scan reproduced the prior proof
+without changing receiver refs. This qualifies a fresh retry at that
+boundary, not paused-state resume or real Git callback cancellation.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
