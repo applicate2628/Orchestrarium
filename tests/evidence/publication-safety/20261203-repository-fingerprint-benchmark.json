@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "scope": "Synthetic local Windows direct-range scan, with 20 usable review records; not a live push or the original 809-commit run.",
+  "fixture": {
+    "outgoingCommits": 50,
+    "receiverOnlyCommits": 9,
+    "mergeCommits": 5,
+    "distinctChangedPaths": 5040,
+    "selectedObjects": 5190,
+    "ownerSubjects": 127699,
+    "sourceTip": "11d42bede1804ea2d162a49e801b0b93c76795bc"
+  },
+  "baseline": {
+    "scannerSource": "89e44b541cb8926268a14e3d0e063578b13404c3",
+    "wallSeconds": 49.514,
+    "exitCode": 0,
+    "repositoryHashCount": 127699,
+    "repositoryHashSeconds": 14.446,
+    "evidenceSha256": "cd586af3121fc2dfebcb9468145444af520940de853317c96f0d8af2325b7e94"
+  },
+  "candidate": {
+    "measuredSource": "d89b896df0291b283f8787c9eb5ca4539834fe62",
+    "equivalentProductFilesAt": "ef1fa8a86281f45a4c33b7264468e1a5432621cf",
+    "wallSeconds": 32.319,
+    "exitCode": 0,
+    "repositoryHashCount": 1,
+    "repositoryHashSeconds": 7.919999916339293e-05,
+    "evidenceSha256": "bde6236985832f476d9c84b54150a0deb207a2200126274227e8defb042270b8"
+  },
+  "stdoutSha256Both": "5ddd7fa0853e4dd6b833190410860bcea9959719ad5ef0563d40dc7f6e7e7c92",
+  "comparison": "One reviewed candidate rerun against the preserved baseline; byte-identical complete V3 output. This is not a universal speed estimate."
+}

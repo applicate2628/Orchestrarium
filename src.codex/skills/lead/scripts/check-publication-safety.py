@@ -2479,6 +2479,7 @@ class ReviewEvaluation:
         self.read = decoded
         self.repository_observation = deepcopy(repository_observation)
         self._origin_outside_repository: bool | None = None
+        self._repository_fingerprint: tuple[dict, str] | None = None
         self.execution = execution
         self.unresolved = 0
         self._analysis: tuple[tuple, dict] | None = None
@@ -2501,6 +2502,18 @@ class ReviewEvaluation:
         ):
             return None
         raise RuntimeError("review-policy-repository")
+
+    def _subject_repository_fingerprint(self, repository: dict) -> str:
+        # The evaluation owns one captured repository snapshot. Compare a
+        # detached copy of its verified string-valued identity fields before
+        # reuse, so in-place drift cannot reuse an old fingerprint.
+        cached = self._repository_fingerprint
+        if cached is None or cached[0] != repository:
+            snapshot = deepcopy(repository)
+            fingerprint = self.policy.H("orchestrarium.publication-review.repository.v1", snapshot)
+            cached = (snapshot, fingerprint)
+            self._repository_fingerprint = cached
+        return cached[1]
 
     def _authority(self, raw: bytes, subject: dict, row: dict, analysis: dict) -> tuple[dict, dict] | None:
         repository = self.repository
@@ -2554,7 +2567,8 @@ class ReviewEvaluation:
                 display_locator=display_locator, staged_index=staged_index)
             self.unresolved += len(findings)
             return findings
-        content_key = (raw_path, blob_oid, git_mode, subject_kind, hashlib.sha256(raw).digest())
+        blob_digest = hashlib.sha256(raw).digest()
+        content_key = (raw_path, blob_oid, git_mode, subject_kind, blob_digest)
         key = (*content_key, machine_path_lines, id(find_machine_paths))
         cached = self._analysis
         if cached is None or cached[0] != key:
@@ -2572,10 +2586,10 @@ class ReviewEvaluation:
             raise RuntimeError("review-evaluation")
         repository = self.repository
         subject = {
-            "repositorySha256": self.policy.H("orchestrarium.publication-review.repository.v1", repository) if repository is not None else "",
+            "repositorySha256": self._subject_repository_fingerprint(repository) if repository is not None else "",
             "mode": mode, "commitOid": commit_oid,
             "rawPathBase64": base64.b64encode(raw_path).decode("ascii"), "blobOid": blob_oid,
-            "blobSha256": hashlib.sha256(raw).hexdigest(), "blobByteCount": len(raw), "gitMode": git_mode,
+            "blobSha256": blob_digest.hex(), "blobByteCount": len(raw), "gitMode": git_mode,
         }
         findings = [replace(finding, display_locator=display_locator, staged_index=staged_index)
                     for finding in analysis["unresolved"]]

@@ -124,14 +124,14 @@ class RetainedPayloadTests(unittest.TestCase):
 
     def test_machine_path_detection_reused_but_subject_findings_remain_independent(self):
         from types import SimpleNamespace
-        evaluation = scanner.ReviewEvaluation.__new__(scanner.ReviewEvaluation)
-        evaluation.policy = scanner._load_review_policy_module()
-        evaluation.read = SimpleNamespace(usable_records=(object(),))
-        evaluation.repository_observation = {"status": "captured", "repository": {}, "diagnostic": "none"}
-        evaluation.unresolved = 0
-        evaluation._analysis = None
-        evaluation._machine_path_analysis = None
-        evaluation._clean_line_analysis = scanner._CleanLineAnalysis()
+        policy = scanner._load_review_policy_module()
+        decoded = SimpleNamespace(snapshot={"status": "captured"}, snapshot_id="fixture",
+                                  usable_records=(object(),))
+        observation = {"status": "captured", "repository": {}, "diagnostic": "none"}
+        with mock.patch.object(policy, "decode_policy_snapshot", return_value=decoded):
+            evaluation = scanner.ReviewEvaluation(policy_module=policy, policy_read=decoded,
+                                                  repository_observation=observation,
+                                                  execution="standalone-v1")
         finder = mock.Mock(side_effect=lambda line: "marked" in line)
         arguments = dict(subject_kind="history-blob", mode="range-blob-text",
                          raw_path=b"sample.txt", blob_oid="1" * 40, git_mode="100644")
