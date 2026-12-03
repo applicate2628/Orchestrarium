@@ -290,7 +290,14 @@ class SdkDistributionTests(unittest.TestCase):
                 self.assertEqual({p.name for p in (retained / "native").iterdir()},
                                  {"orche-native.exe", "THIRD-PARTY-NOTICES.txt"})
                 self.assertEqual((retained / "native/THIRD-PARTY-NOTICES.txt").read_bytes(), notice.read_bytes())
+                select = self.launcher.resolve_retained_reminder
+                self.assertEqual(select(retained, release="development", digest=digest),
+                                 retained / "native/orche-native.exe")
+                with self.assertRaisesRegex(ValueError, "explicit release and digest"):
+                    select(retained, release="development", digest="0" * 64)
                 (retained / "native/THIRD-PARTY-NOTICES.txt").write_bytes(b"changed notice")
+                with self.assertRaisesRegex(ValueError, "notices"):
+                    select(retained, release="development", digest=digest)
                 with self.assertRaisesRegex(ValueError, "notices"):
                     self.launcher.resolve_launch(retained, retained / "python/python.exe")
 

@@ -11,6 +11,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   requests and reusing the existing bounded Git object transport. Reuse only
   proven clean tree-path checks; keep exact occurrence accounting, findings,
   cancellation and receipt coverage.
+- In combined Windows x64 development bundles, the publication scan and an
+  explicitly selected reminder can use one retained native executable. Each
+  adapter selects its own fixed command, keeps its existing controls, and
+  checks the bound executable and notices before use.
 
 ## 2026-11-30
 

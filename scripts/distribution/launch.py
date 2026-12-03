@@ -201,6 +201,13 @@ def resolve_retained_reminder(root: Path, *, release: str, digest: str) -> Path:
     for member in ('bundle.json', 'runtime-evidence.json'):
         _ordinary_native_member(root / member, label='Retained bundle metadata')
     data = _manifest(root)
+    if data['schemaVersion'] == 6:
+        record = data['nativeOperations']
+        if data['release'] != release or record['sha256'] != digest:
+            raise ValueError('Retained reminder does not match the explicit release and digest')
+        executable = root / NATIVE_OPERATIONS_PATH
+        verify_native_operations(executable, root / PUBLICATION_MATCHER_NOTICES, record)
+        return executable
     if (data['release'] != release
             or data.get('nativeReminder') != native_reminder_record(data['target'], digest)):
         raise ValueError('Retained reminder does not match the explicit release and digest')
