@@ -228,6 +228,18 @@ Local 4ec0049b fixes the shared artifact refusal label (19 distribution tests).
 Aliased files are still refused; the retained preview above predates this
 message-only change.
 
+**Scanner/reminder composition boundary.** The exact V4 scanner and V5
+reminder payloads each passed their existing artifact checks. The current
+Distribution builder refuses both selections together before creating output
+(control SHA-256 67dc69f03c4725c327aa92e5eef2cf002d68c567fdd1091e771f3a167d937319).
+Keep the scanner hotfix independent. Before a later combined rollout, the
+Rust operations owner must qualify both operations from the one native CLI
+and Distribution must bind both capabilities without silently dropping the
+matcher or invalidating standalone predecessor manifests. Check combined
+build, retain, normal and refused execution, and rollback separately from
+the unchanged V4-only scanner route. Do not activate the reminder as a
+replacement for the matcher.
+
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
 index. Preserve ordinary V3+V4, the narrowly admitted annotated-tag V4 case, and
