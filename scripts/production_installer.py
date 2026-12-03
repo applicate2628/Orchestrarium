@@ -2154,7 +2154,10 @@ def _installer_failure_text(error: BaseException) -> str:
         if typed and identity == "E_HOOK_HEALTH_FAILED" and context == "health-client-resolution":
             additions.append("Make Codex available on PATH or set CODEX_BIN to its executable")
         if typed and identity == "E_SHARED_HOOK_RUNTIME" and context == "route-selection":
-            additions.append("From a verified retained bundle, preview with --global --shared-hook-runtime --dry-run")
+            additions.append(
+                "From a verified retained bundle, run launch.py with its bundled Python to preview only: "
+                "--permanent-runtime --global --shared-hook-runtime --dry-run"
+            )
         def render(context):
             try:
                 return _CopySetterDiagnostic.render(context) if type(context) is _CopySetterDiagnostic else "unavailable"
