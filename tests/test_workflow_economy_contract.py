@@ -944,3 +944,11 @@ def test_diagnostic_scope_retains_neighboring_defects():
         assert "Record credible neighboring defects" in rule
         assert "route distinct causes separately" in rule
         assert "without expanding authorized changes" in rule
+
+
+def test_qa_separates_functional_capture_and_visual_evidence():
+    text = (Path(__file__).resolve().parents[1] / "shared/AGENTS.shared.md").read_text(encoding="utf-8")
+    line = next(row for row in text.splitlines() if "**QA/correction.**" in row)
+    assert "distinct outcomes for functional correctness, capture completeness, and visual judgment" in line
+    assert "an uninspected frame cannot pass a visual criterion" in line
+    assert "Route by the required judgment, not by the capture tool or task name" in line

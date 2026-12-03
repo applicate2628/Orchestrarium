@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Distinguish functional checks, capture, and actual visual judgment in the existing QA record. Taking a screenshot does not establish visual acceptance or require a new reviewer launch.
+
 - Add an on-demand architecture glossary for SOLID and seven related design principles. The review questions clarify how to apply existing rules without adding gates or mandatory layers.
 
 - Bug investigations now treat the reported case as the starting point for checking the full supported defect class. Record credible neighboring defects and route distinct causes separately, so a narrow report neither hides findings nor authorizes unrelated edits.
