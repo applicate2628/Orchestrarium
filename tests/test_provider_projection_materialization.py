@@ -114,3 +114,17 @@ def test_materialization_refuses_source_security_drift_before_publication(tmp_pa
     assert INSTALL._InstallTransaction._capture_node(target) == original_link
     assert _security(source_file) != old_security
     assert source_file.read_bytes() == b"preserve this extra"
+
+def test_materialization_rejects_readonly_owner_from_another_transaction(tmp_path):
+    source, target, digest = setup(tmp_path)
+    before = INSTALL._InstallTransaction._capture_node(target)
+    with INSTALL._InstallTransaction([source], enabled=False, readonly_paths=(source,)) as separate:
+        source_owner = INSTALL._CreateOnlyMutablePath(source.parent, separate, dry_run=True)
+        with pytest.raises(ValueError, match="E_READ_ONLY_DEPENDENCY_UNBOUND: transaction owner"):
+            with INSTALL._InstallTransaction([source, target], enabled=True,
+                    link_object_paths=(target,), readonly_paths=(source,)) as transaction:
+                owner = INSTALL._CreateOnlyMutablePath(target.parent, transaction, dry_run=False)
+                owner.materialize_exact_projection(Path(target.name), source, digest,
+                                                   readonly_owner=source_owner)
+    assert INSTALL._InstallTransaction._capture_node(target) == before
+    assert os.path.samefile(target, source)
