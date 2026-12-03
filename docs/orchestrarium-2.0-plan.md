@@ -75,6 +75,18 @@ Rebuild and verify the package manifest and ordinary retained receiving;
 reuse evidence only for unchanged artifact bytes and runtime inputs. Source
 and tested scan behavior are unchanged. Evidence SHA-256 afffbab53a7f559603024d78e59c3736556c6c2e2bf276dba52b743b33b874b0.
 
+Wave fresh standalone recovery: the five Rust blobs matched local 6eba8062
+and passed the locked GNU LLVM release build and five native tests. Matcher
+f61b1714 is a new binary, not the previously tested 2543fa2e. Build receipt
+fc00e165 binds exact sources, Cargo compiler/link records, static PCRE2 and
+PE imports. The independently reconstructed 81-source notice document
+bcc4a975 names f61b1714 and was read back. It uses verified locked crate
+archives, PCRE2 10.46 and Unicode 16.0.0 texts, embedded SLJIT license, and
+installed Rust/Clang64 notices. No isolated package has been assembled with
+this artifact yet. Next: use the unchanged 6eba8062 installer/scan source and
+independently qualified runtime, then rerun the normal retain and native
+Git callback checks on the new package, including refusal and equal tip.
+
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
