@@ -2,6 +2,7 @@
 """Shared Python lifecycle owner for qualified Orche client integrations."""
 from __future__ import annotations
 
+import codecs
 import argparse
 import ast
 from collections import Counter
@@ -2003,6 +2004,12 @@ def _retain_copy_setter_operation_errors(error, errors: tuple[BaseException, ...
         raise RuntimeError("copy setter operation error retention failed")
 
 
+@dataclass(frozen=True)
+class _PosixHookHealthCleanup:
+    group_unsettled: bool
+    stderr_close_failed: bool
+
+
 def _installer_failure_text(error: BaseException) -> str:
     """The CLI alone adds safe details; original exception strings stay intact."""
     original = "failure-id=unavailable | context=unavailable | cause=operation-failed"
@@ -2119,6 +2126,20 @@ def _installer_failure_text(error: BaseException) -> str:
                      or (identity == "E_CANONICAL_SKILL_ADOPTION_REQUIRED" and adoption[0] != "lead"))):
                 prefix = "" if adoption[0] == "lead" else adoption[0] + "="
                 additions.append("adoption=" + prefix + "tree-v2:" + adoption[1])
+        if typed and attributes is not None and identity == "E_HOOK_HEALTH_FAILED" and context == "health":
+            cleanup = dict.get(attributes, "_posix_hook_health_cleanup")
+            if cleanup is None:
+                cause_storage = _passive_owner_storage(BaseException, dict.get(attributes, "cause"))
+                if cause_storage is not None:
+                    cleanup = dict.get(cause_storage, "_posix_hook_health_cleanup")
+            if type(cleanup) is _PosixHookHealthCleanup:
+                details = []
+                if cleanup.group_unsettled is True:
+                    details.append("process-group-unsettled")
+                if cleanup.stderr_close_failed is True:
+                    details.append("stderr-close-failed")
+                if details:
+                    additions.append("hook-health-cleanup=" + ",".join(details))
         if typed and attributes is not None and identity == "E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED":
             additions.append("filesystem cannot safely publish a directory without replacing an existing target")
         def render(context):
@@ -12270,14 +12291,24 @@ def _parse_hook_health_failure_envelope(payload: bytes) -> _InstallFailure:
     return _InstallFailure(stable_id, context, cause)
 
 
-def _write_parent_stdout(payload: bytes) -> None:
+def _write_parent_stdout(
+    payload: bytes, text_decoder: codecs.IncrementalDecoder | None = None, *, final: bool = False
+) -> None:
     binary = getattr(sys.stdout, "buffer", None)
-    if binary is None:
-        sys.stdout.write(payload.decode("utf-8", errors="strict"))
-        sys.stdout.flush()
-        return
-    binary.write(payload)
-    binary.flush()
+    stream = sys.stdout if binary is None else binary
+    if binary is not None:
+        pending = payload
+    elif text_decoder is not None:
+        pending = text_decoder.decode(payload, final=final)
+    else:
+        pending = payload.decode("utf-8", errors="strict")
+    offset = 0
+    while offset < len(pending):
+        written = stream.write(pending[offset:])
+        if type(written) is not int or not 0 < written <= len(pending) - offset:
+            raise OSError("incomplete hook-health stdout replay")
+        offset += written
+    stream.flush()
 
 
 def _run_posix_hook_health_child(
@@ -12314,6 +12345,7 @@ def _run_posix_hook_health_child(
     process_group_owner: PosixProcessGroupOwnerV1 | None = None
     stderr_probe = bytearray()
     execution_deadline = deadline - _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS
+    primary_failure: BaseException | None = None
     try:
         process_group_owner = PosixProcessGroupOwnerV1.acquire()
         process = subprocess.Popen(
@@ -12397,26 +12429,50 @@ def _run_posix_hook_health_child(
             bytes(stderr_probe),
             os.fstat(spool.fileno()).st_size,
         )
+    except BaseException as exc:
+        primary_failure = exc
+        raise
     finally:
-        if process_group_owner is not None:
-            try:
-                if process is None:
-                    process_group_owner.close()
-                else:
-                    closure = process_group_owner.settle(
-                        _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS,
-                        direct_process=process,
-                    )
-                    if not closure.complete:
-                        raise _hook_health_failure(
-                            "POSIX hook-health process group did not settle"
+        cleanup_failure = None
+        group_unsettled = stderr_close_failed = False
+        try:
+            if process_group_owner is not None:
+                try:
+                    if process is None:
+                        process_group_owner.close()
+                    else:
+                        closure = process_group_owner.settle(
+                            _HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS,
+                            direct_process=process,
                         )
-            except PosixProcessGroupError as exc:
-                raise _hook_health_failure(
-                    "POSIX hook-health process group did not settle"
-                ) from exc
-        if process is not None and process.stderr is not None:
-            process.stderr.close()
+                        if not closure.complete:
+                            raise _hook_health_failure(
+                                "POSIX hook-health process group did not settle"
+                            )
+                except PosixProcessGroupError as exc:
+                    raise _hook_health_failure(
+                        "POSIX hook-health process group did not settle"
+                    ) from exc
+        except _InstallFailure as exc:
+            group_unsettled = True
+            cleanup_failure = exc
+        finally:
+            if process is not None and process.stderr is not None:
+                try:
+                    process.stderr.close()
+                except OSError as exc:
+                    stderr_close_failed = True
+                    if cleanup_failure is None:
+                        cleanup_failure = _hook_health_failure("POSIX hook-health stderr close failed")
+                        cleanup_failure.__cause__ = exc
+        if cleanup_failure is not None:
+            target = cleanup_failure if primary_failure is None else primary_failure
+            attributes = _passive_owner_storage(BaseException, target)
+            if attributes is not None:
+                dict.__setitem__(attributes, "_posix_hook_health_cleanup",
+                                 _PosixHookHealthCleanup(group_unsettled, stderr_close_failed))
+            if primary_failure is None:
+                raise cleanup_failure
 
 
 def _run_hook_health_bounded(
@@ -12427,6 +12483,15 @@ def _run_hook_health_bounded(
     env = _installer_child_environment()
     spool = None
     spool_path: Path | None = None
+    capture = None
+
+    def dispose_spool() -> None:
+        try:
+            if spool is not None:
+                spool.close()
+        finally:
+            if spool_path is not None:
+                spool_path.unlink(missing_ok=True)
 
     try:
         spool = tempfile.NamedTemporaryFile(
@@ -12517,15 +12582,22 @@ def _run_hook_health_bounded(
         if successful:
             if stderr_probe:
                 raise _hook_health_failure("successful health child wrote stderr")
-            spool.flush()
+            if capture is None:
+                spool.flush()
             spool.seek(0)
+            text_decoder = (
+                codecs.getincrementaldecoder("utf-8")(errors="strict")
+                if getattr(sys.stdout, "buffer", None) is None else None
+            )
             while True:
                 chunk = spool.read(_HOOK_HEALTH_CHUNK_BYTES)
                 if not chunk:
                     break
                 if len(chunk) > _HOOK_HEALTH_CHUNK_BYTES:
                     raise OSError("spool replay exceeded chunk contract")
-                _write_parent_stdout(chunk)
+                _write_parent_stdout(chunk, text_decoder)
+            if text_decoder is not None:
+                _write_parent_stdout(b"", text_decoder, final=True)
             return subprocess.CompletedProcess(
                 list(completed_argv), 0, None, None
             )
@@ -12547,12 +12619,8 @@ def _run_hook_health_bounded(
     finally:
         if spool is not None:
             try:
-                spool.close()
-            except BaseException:
-                pass
-        if spool_path is not None:
-            try:
-                spool_path.unlink(missing_ok=True)
+                if capture is None or not capture.defer_hook_health_disposal(dispose_spool):
+                    dispose_spool()
             except BaseException:
                 pass
 
