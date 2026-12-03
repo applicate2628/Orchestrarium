@@ -125,6 +125,10 @@ hook registration and gives the normal PATH / CODEX_BIN remedy if it cannot
 be resolved. Five focused tests passed; a stock Windows CLI preview succeeded
 without writes, then apply correctly refused and preserved the original target.
 No change to the trust checks or working profiles. Publication remains separate.
+Local compatibility tree 748a41c9 applies only the latest #74 diagnostic delta
+alongside #73 runner 304a507b. Six selected Windows checks passed, including
+early cancellation, already expired deadlines, and typed installer failures.
+The PRs remain independently shippable; this is not an integrated release.
 
 **Current Rust scanner comparison.** On retained source `c785fbfc`, the
 Python and packaged Rust matcher produced identical clean output and native
