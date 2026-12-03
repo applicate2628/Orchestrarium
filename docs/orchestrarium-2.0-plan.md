@@ -58,8 +58,13 @@ The independently shippable scanner composition is local at `6eba8062` (tree
 passed 113 tests and 162 subchecks, with eight skips. Two cases failed before
 execution because the embedded Python did not have the repository root on its
 import path; both passed on the same tree with the corrected test invocation.
-Next: qualify the exact Windows x64 development bundle and isolated receiving.
-Neither a new publication nor adoption on Wave has been verified.
+The Windows x64 development bundle installed in a separate ASUS project;
+all three installed scanner projections match the source. The installed
+native Git callback accepted a clean transfer and refused a synthetic finding
+without changing the local receiver in both SHA-1 and SHA-256. A repeated
+push remained non-creditable. All six installed range checks report an exact
+equal tip as informational (exit 3, no receipt). Next: normal approved
+publication and Wave receiving; neither is proved by the isolated fixture.
 
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
