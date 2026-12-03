@@ -94,7 +94,7 @@ def _copy_leaf(source, destination):
     return shutil.copy2(source, destination, follow_symlinks=False)
 
 
-def _payload_inventory(root: Path, ignore=None) -> dict:
+def _payload_inventory(root: Path, ignore=None, *, validate_file=None) -> dict:
     """Exact selected bytes/link spellings; not provenance or authentication."""
     result = {}
     def walk(directory):
@@ -111,6 +111,8 @@ def _payload_inventory(root: Path, ignore=None) -> dict:
                 result[name] = ['directory']
                 walk(path)
             elif stat.S_ISREG(metadata.st_mode):
+                if validate_file is not None and not validate_file(metadata):
+                    raise ValueError('Payload member must be an ordinary single-link file')
                 with path.open('rb') as stream:
                     digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 result[name] = ['file', digest, bool(metadata.st_mode & 0o111)]
@@ -298,7 +300,8 @@ def payload_seal(root: Path) -> bytes:
     if not stat.S_ISREG((root / 'bundle.json').lstat().st_mode):
         raise ValueError('Bundle manifest must be an ordinary file')
     return (json.dumps({'schema': 'orche-bundle-payload-seal.v1',
-                        'members': _payload_inventory(root)},
+                        'members': _payload_inventory(
+                            root, validate_file=_launcher_module()._direct_regular_file)},
                        sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
 
 
@@ -310,6 +313,35 @@ def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
         raise ValueError('Payload seal differs from its expected SHA-256')
     if payload_seal(root) != seal:
         raise ValueError('Bundle payload differs from its verified seal')
+
+
+def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> None:
+    """Verify an independently pinned detached file using bounded reads."""
+    expected = payload_seal(root)
+    if hashlib.sha256(expected).hexdigest() != expected_sha256:
+        raise ValueError('Bundle payload differs from the independently pinned seal')
+    path = path.absolute()
+    _ordinary_directory_path(path.parent)
+    is_direct = _launcher_module()._direct_regular_file
+    observed = path.lstat()
+    if not is_direct(observed):
+        raise ValueError('Detached payload seal must be an ordinary single-link file')
+    if observed.st_size != len(expected):
+        raise ValueError('Detached payload seal has the wrong exact size')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    flags |= getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if (not is_direct(opened) or not os.path.samestat(observed, opened)
+                or opened.st_size != len(expected)):
+            raise ValueError('Detached payload seal changed before reading')
+        for offset in range(0, len(expected), 65536):
+            chunk = expected[offset:offset + 65536]
+            if stream.read(len(chunk)) != chunk:
+                raise ValueError('Detached payload seal differs from the verified payload')
+        if stream.read(1):
+            raise ValueError('Detached payload seal grew during verification')
 
 
 def _seal_cli(argv: list[str]) -> bool:
@@ -325,7 +357,7 @@ def _seal_cli(argv: list[str]) -> bool:
             parser.add_argument('seal', type=Path)
             parser.add_argument('sha256')
             args = parser.parse_args(argv[1:])
-            verify_payload_seal(args.root, args.seal.read_bytes(), args.sha256)
+            verify_payload_seal_file(args.root, args.seal, args.sha256)
             print('Orche: full payload seal verified; no installation started.')
         case _:
             return False

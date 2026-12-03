@@ -112,7 +112,10 @@ DETACHED_SEAL EXPECTED_SHA256`. Verify both the received bundle and, separately,
 any settled retained copy before activation. Verification does not load code
 from the selected directory or change it. Use exclusive owner-controlled
 storage: this is a readback of settled contents, not a lock or a live writer
-guard. Start any interpreter used during retention with `-B`; generated caches
+guard, ACL or alternate-data-stream validation. Regular members and the detached
+seal must be direct single-link files; supported internal POSIX symlinks are
+bound by their link text rather than followed by the inventory. Start any
+interpreter used during retention with `-B`; generated caches
 would otherwise change the tree. A seal containing caches from prior runs is not
 a seal of the freshly produced artifact. Do not hide these differences.
 
