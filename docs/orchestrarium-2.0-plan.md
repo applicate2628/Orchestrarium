@@ -140,8 +140,17 @@ An observer on the large fixture counted 2,048 nonempty Rust match calls
 selection took 0.33-0.35 s on both backends. Awaited time includes the worker
 and transport; it is not a causal decomposition. Test bounded batching of
 ordered rows where the same profile applies, preserving path and finding
-order, deadlines, cancellation, proof sets and failure handling. Do not
-prefer a backend based on an unverified performance assumption.
+order, deadlines, cancellation, proof sets and failure handling. The local
+plain-text candidate reduced 2,049 matcher exchanges to 17 without changing
+the report or proof sets. Aligning the bounded window to allow the retained
+Rayon fan-out reduced this to five exchanges. In four nonexclusive trials
+per configuration, medians were 6.39 s Python, 6.50 s for the narrower
+window with Rust, 6.22 s for the wide window with Rayon, and 6.40 s for
+the wide window forced serial. These results do not establish a robust
+full-scan lead. Qualify the exact wide source separately and profile Git
+acquisition/traversal/classification before choosing a maintained library
+or adding concurrency. Prefer measured existing workers over more
+processes; preserve exact proof, consent, budget and source binding.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
@@ -195,6 +204,14 @@ previously failing cases. All four isolated installer cases for canonical
 UI contract delivery across client and installation scopes passed on this same
 tree. Next: authorized publication and receiving on the agreed release route;
 isolated installation is not a working-profile rollout or live Lead adoption.
+
+**macOS receiving:** The authorized Intel macOS host has Rust 1.99.1 and
+managed Python 3.13. Its clean archived checkout 091dcbf7 preserved the
+existing E_POSIX_DISPOSAL_UNQUALIFIED hold during an isolated Codex dry-run
+and did not touch the test home or staging root. The test workspace was
+removed after readback; the user's dirty source checkout was not edited.
+Select an exact supported installer candidate before qualifying the normal
+path. Do not bypass the hold; x86_64 evidence is not ARM64 acceptance.
 
 **B - UI acceptance.** Before code on a material interface change, a UX owner
 delivers the existing UX contract and traceable UXA -> acceptance criterion ->
