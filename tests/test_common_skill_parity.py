@@ -20,6 +20,10 @@ IMPLEMENTATION_TO_THEORY_BODY_SHA256 = (
 )
 
 ACCEPTED_CANONICAL_WITH_FROZEN_MIGRATION_WITNESS = {
+    'bug-hunting': {
+        'adapters/claude': '56c6ed8a5a590559bdf29409102b2b8b654bf73c7be2b4ef23c4d2c74e019232',
+        'src.codex': '44be3608e385047e891fc63b96e196b3980fed3775c37aa0d3b096c40f106e6a',
+    },
     'analyzing-video-bugs': {
         'adapters/claude': '5998cc2273e3c2f0994f2d1ae6dd22dbc7916bf1689ece5f5ea8ef7034cde603',
         'src.codex': '2346f3f55e327877552e5db2a6c57f1475a23aeb46c46d44340104ad187d996f',

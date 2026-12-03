@@ -7,6 +7,9 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Clarify the existing general-case rule: identify the invariant before picking a design or fix, find its owner, and verify both the reported and sibling scenarios. The same guarantee uses one mechanism even when inputs or settings differ. Use the existing acceptance record to distinguish a passing example from proof that the wider behavior is covered. Verify the guarantee at the affected consumer boundary during interruption and replacement when applicable; successful recovery does not prove continuity. Apply the same evidence rule through existing diagnosis, planning, test and QA handoffs, including admitted quick fixes, with no additional artifact or stage.
+- Require reader-facing progress and evidence summaries to describe the actual work before using an internal task code. Keep locators that help the reader verify the result, but do not make a code carry the explanation.
+
 - Route every agreed VAK file output to its own final-file checks, without requiring DOCX assembly
   for PDF, workbook or HTML alone. Preserve offline sources in a full submission package when in
   scope, and require the published page and exact clause or section for paginated official norms.
