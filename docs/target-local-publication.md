@@ -47,13 +47,19 @@ configured remote URL. The scope binds the checked repository, source commit,
 destination endpoint digest and ref, and observed destination commit (null
 for a new ref). The report is local, but the existing read-only range
 discovery contacts the configured receiver. It describes the range checked
-at selection time, not a later remote state. An independent anonymous API
-read of the same exact object at the same public receiver can establish only
-that the endpoint served those bytes at observation time. Verify the exact
-Git object identity and receiver separately. An API response does not establish
-Git ref reachability, author attribution, or safety; this scanner does not
-fetch that evidence, grant review credit or remove the object or a new path
-from scan coverage. A native pre-push callback
+at selection time, not a later remote state. `externalApiVisibility` is
+`not-checked`: a public destination does not make IDs from the outgoing
+range public, and asking a service about an ID discloses it to that service.
+
+Use independently obtained evidence, or a separately authorized inspection
+limited to one exact object ID and one verified public repository. Bind an
+observation to the repository, object type and ID, and observation time;
+verify the object length and hash from the Git object bytes. An anonymous
+response establishes only that the verified endpoint served those bytes at that
+time. Absence, refusal, and a response from the wrong repository leave visibility
+unverified. Do not use such evidence as Git ref reachability, author attribution,
+safety, review credit or grounds to remove anything from scan coverage.
+A native pre-push callback
 checks the actual ref updates and receiver evidence it was given. A standalone
 report does not reproduce that callback or authorize a retry.
 `reportComplete: false` means the report reached its display limit, not that

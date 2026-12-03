@@ -2018,8 +2018,40 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                 ).strip())
             argv = [sys.executable, str(CANONICAL_SCANNER), "--range", "origin",
                     "main", "--range-source", "claude"]
-            regular = subprocess.run(argv, cwd=repo, capture_output=True, text=True)
-            diag = subprocess.run([*argv, "--history-diagnostics"], cwd=repo, capture_output=True, text=True)
+            # Keep receiver discovery on the local Git fixture. Fail even
+            # if an optional Python lookup catches the denial.
+            offline = r"""
+import runpy
+import sys
+
+attempts = []
+
+def guard(event, args):
+    if event not in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
+                     "socket.gethostbyname_ex", "socket.sendto"}:
+        return
+    address = args[1] if event in {"socket.connect", "socket.sendto"} else args[0]
+    host = address[0] if isinstance(address, tuple) else address
+    if host not in {"127.0.0.1", "::1"}:
+        attempts.append(event)
+        raise OSError("test denied non-loopback network access")
+
+sys.addaudithook(guard)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    if attempts:
+        raise SystemExit(29)
+"""
+            env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+            regular = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:]], cwd=repo, env=env, capture_output=True, text=True,
+            )
+            diag = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:], "--history-diagnostics"],
+                cwd=repo, env=env, capture_output=True, text=True,
+            )
             self.assertEqual((regular.returncode, diag.returncode), (1, 1))
             report = json.loads(diag.stdout)
             self.assertFalse(report["publicationAuthority"])
