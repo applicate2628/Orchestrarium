@@ -5,6 +5,13 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-03
+
+- Reduce scanner round trips for verified text by batching native matcher
+  requests and reusing the existing bounded Git object transport. Reuse only
+  proven clean tree-path checks; keep exact occurrence accounting, findings,
+  cancellation and receipt coverage.
+
 ## 2026-11-30
 
 - A standalone publication scan for an already up-to-date branch now reports

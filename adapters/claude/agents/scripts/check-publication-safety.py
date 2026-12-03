@@ -10,7 +10,7 @@ from copy import deepcopy
 from enum import Enum
 from functools import lru_cache
 import hashlib
-from itertools import chain, islice, tee, zip_longest
+from itertools import chain, groupby, islice, tee, zip_longest
 import importlib.util
 import json
 import math
@@ -2891,22 +2891,50 @@ async def _binary_content_hits_with_matcher(
     return findings
 
 
+# This window bounds retained inputs; it is not a limit on an accepted scan.
+# Give small rows enough room to reach the retained matcher fan-out threshold.
+_TEXT_OWNER_WINDOW_BYTES = 256 * 1024
+_TEXT_OWNER_WINDOW_PATHS = 512
+
+
+async def _ordered_text_owner_findings(
+    owners, find_machine_paths, matcher, deadline, *, max_findings=None,
+):
+    """Match bounded frames and keep path policy and display order at each owner."""
+    kind = "history-blob"
+    findings = [[] for _ in owners]
+    rows = (
+        (owner, *row)
+        for owner, (raw, path, _) in enumerate(owners)
+        for row in _selected_text_lines(raw.decode("utf-8", "replace"), path, kind)
+    )
+    room = max_findings
+    for batch in _matcher_batches(rows):
+        captures = await matcher.match(
+            tuple((row[-1], False) for row in batch),
+            _deadline_snapshot(deadline, asyncio.get_running_loop().time),
+        )
+        for owner, group in groupby(zip(batch, captures, strict=True), key=lambda item: item[0][0]):
+            _, path, machine_path_lines = owners[owner]
+            selected = _text_findings(
+                ((*row[1:], matches) for row, matches in group),
+                path, find_machine_paths, kind, room, machine_path_lines,
+            )
+            findings[owner].extend(selected)
+            if room is not None:
+                room -= len(selected)
+    return findings
+
+
 async def _text_content_hits_with_matcher(
     raw, path, find_machine_paths, matcher, deadline, *, max_findings=None, machine_path_lines=None,
 ):
-    kind = 'history-blob'
-    rows = _selected_text_lines(raw.decode('utf-8', 'replace'), path, kind)
-    findings = []
-    for batch in _matcher_batches(rows):
-        captures = await matcher.match(
-            tuple((line, False) for _, _, line in batch), _deadline_snapshot(deadline, asyncio.get_running_loop().time),
-        )
-        room = None if max_findings is None else max(0, max_findings - len(findings))
-        findings.extend(_text_findings(
-            ((*row, matches) for row, matches in zip(batch, captures, strict=True)),
-            path, find_machine_paths, kind, room, machine_path_lines,
-        ))
+    findings, = await _ordered_text_owner_findings(
+        [(raw, path, machine_path_lines)], find_machine_paths, matcher, deadline,
+        max_findings=max_findings,
+    )
     return findings
+
 
 
 _STAGED_HUNK_HEADER = re.compile(
@@ -4387,6 +4415,9 @@ class _ReaderFinalizerResult:
     cleanup_errors: tuple[str, ...]
 
 
+_GIT_CONTENT_BATCH = 64
+
+
 class _AsyncGitObjectReader:
     """One owned asynchronous `git cat-file --batch-command` session.
 
@@ -4496,6 +4527,17 @@ class _AsyncGitObjectReader:
             raise ValueError("buffered acquisition state")
         self._planned_acquisition = iter(targets)
 
+    def finish_acquisition(self) -> None:
+        if not self.buffered or self._pending_contents:
+            raise ValueError("buffered acquisition still has pending replies")
+        if self._planned_acquisition is None:
+            return
+        remaining = next(self._planned_acquisition, None)
+        if remaining is not None:
+            self._planned_acquisition = chain((remaining,), self._planned_acquisition)
+            raise ValueError("buffered acquisition still has unissued requests")
+        self._planned_acquisition = None
+
     async def _write_contents(self, oid, expected_type, process, deadline) -> bool:
         if not self.buffered:
             prefix = b"contents " if self._command_mode else b""
@@ -4504,7 +4546,7 @@ class _AsyncGitObjectReader:
             return True
         if not self._pending_contents:
             # A queue size is a transport choice, not a scan-size limit.
-            batch = tuple(islice(self._planned_acquisition, 64)) if self._planned_acquisition is not None else ()
+            batch = tuple(islice(self._planned_acquisition, _GIT_CONTENT_BATCH)) if self._planned_acquisition is not None else ()
             if not batch:
                 self._planned_acquisition = None
                 batch = ((oid, expected_type),)
@@ -4910,6 +4952,36 @@ def _append_findings(target: list[Finding], rows: Iterable[Finding]) -> None:
     remaining = _MAX_FINDINGS - len(target)
     if remaining > 0:
         target.extend(list(rows)[:remaining])
+
+
+
+def _scan_tree_path(
+    path: bytes, tree_oid: str, find_machine_paths, findings: list[Finding],
+    review_capture, clean_paths: OrderedDict[bytes, None],
+) -> None:
+    # The scope owner still records every tree/path pair. Only clean lexical
+    # results can be reused: tree identity affects finding locators, and review
+    # capture has per-occurrence effects. A truncated display proves nothing.
+    if review_capture is None and path in clean_paths:
+        clean_paths.move_to_end(path)
+        return
+    kind = "tree-path"
+    decoded_path = path.decode("utf-8", "surrogateescape")
+    names = _filename_findings(decoded_path, kind)
+    _append_findings(findings, names)
+    if review_capture is not None:
+        review_capture.metadata(decoded_path, kind, find_machine_paths)
+        if names:
+            review_capture.unsupported.add("filename-finding")
+    room = max(0, _MAX_FINDINGS - len(findings))
+    contents = _content_hits(
+        decoded_path, tree_oid, find_machine_paths, subject_kind=kind, max_findings=room,
+    )
+    _append_findings(findings, contents)
+    if review_capture is None and room and not (names or contents):
+        clean_paths[path] = None
+        if len(clean_paths) > 4096:
+            clean_paths.popitem(last=False)
 
 
 def _subject_set_digest(subjects: Iterable[tuple[str, bytes, str]]) -> str:
@@ -5568,6 +5640,12 @@ class _HistoryProcesses:
     def plan_acquisition(self, targets) -> None:
         self._reader.plan_acquisition(targets)
 
+    def finish_acquisition(self) -> None:
+        try:
+            self._reader.finish_acquisition()
+        except ValueError as exc:
+            raise _HistoryProcessRefusal(_refusal("PS-MSG-COVERAGE", "buffered-read-plan")) from exc
+
     async def read(self, oid, expected_type, *, scan_deadline=None):
         if self._serial:
             await self._close_matcher()
@@ -5726,6 +5804,7 @@ def _published_path_blob_history(proof_git, root: str, path: bytes, literal_path
 
 async def _unpublished_machine_path_lines(
     selection, path, raw, git_mode, find_machine_paths, deadline, prior_blobs, processes,
+    *, before_suspend=None,
 ):
     """Narrow machine-path findings only with exact same-path receiver evidence.
 
@@ -5751,6 +5830,8 @@ async def _unpublished_machine_path_lines(
     wanted = Counter(current[number - 1] for number in matching)
     # The proof owns its own Git processes. Reap the content/matcher owner
     # first; the next object read lazily starts another bounded reader.
+    if before_suspend is not None:
+        await before_suspend()
     await processes.suspend()
     now = asyncio.get_running_loop().time
     # This optional proof must not use the primary object reader or consume
@@ -5790,6 +5871,28 @@ def _git_object_content_oid(result: ObjectReadSuccess, object_format: GitObjectF
     digest.update(f"{result.object_type} {len(result.raw)}\0".encode("ascii"))
     digest.update(result.raw)
     return digest.hexdigest()
+
+
+def _buffered_blob_paths(rows, reader):
+    if not isinstance(reader, _HistoryProcesses) or not reader.buffered_acquisition:
+        yield from rows
+        return
+    # Re-arm only after previous transport batches are completely consumed.
+    # Bound path records, not distinct OIDs: tee() over duplicate OIDs could
+    # otherwise retain an arbitrarily long run of paths in its look-ahead.
+    reader.finish_acquisition()
+    previous = None
+    for window in iter(lambda: tuple(islice(rows, _GIT_CONTENT_BATCH)), ()):
+        targets = []
+        for _, blob in window:
+            if blob != previous:
+                targets.append((blob, "blob"))
+                previous = blob
+        if targets:
+            reader.plan_acquisition(targets)
+        yield from window
+        if targets:
+            reader.finish_acquisition()
 
 
 async def _acquire_indexed_history(
@@ -6065,6 +6168,7 @@ async def _acquire_indexed_history(
     traversal_progress = _VerifiedWorkPhase("traversed", enabled=observe_work, budget=scan_deadline)
     compact_frontier = indexed_objects
     stack = _PendingTrees(index.db) if compact_frontier else []
+    clean_tree_paths: OrderedDict[bytes, None] = OrderedDict()
     for commit_oid, root_tree in chain(commit_roots, direct_trees):
         guard = _tree_traversal_guard(
             deadline=scan_deadline,
@@ -6100,17 +6204,8 @@ async def _acquire_indexed_history(
                     return _refusal("PS-MSG-LIMIT", "path-bytes")
                 if (native and (unpublished_tree or index.had_receiver_tree_candidate(tree_oid))
                         and index.add_metadata(tree_oid, path)):
-                    decoded_path = path.decode("utf-8", "surrogateescape")
-                    filename_findings = _filename_findings(decoded_path, "tree-path")
-                    _append_findings(findings, filename_findings)
-                    if review_capture is not None:
-                        review_capture.metadata(decoded_path, "tree-path", find_machine_paths)
-                        if filename_findings:
-                            review_capture.unsupported.add("filename-finding")
-                    _append_findings(findings, _content_hits(
-                        decoded_path, tree_oid, find_machine_paths, subject_kind="tree-path",
-                        max_findings=max(0, _MAX_FINDINGS - len(findings)),
-                    ))
+                    _scan_tree_path(path, tree_oid, find_machine_paths, findings,
+                                    review_capture, clean_tree_paths)
                 if entry.kind == "tree":
                     guard = _tree_traversal_guard(
                         deadline=scan_deadline,
@@ -6135,8 +6230,8 @@ async def _acquire_indexed_history(
     if not index.blob_coverage_complete():
         return _refusal("PS-MSG-COVERAGE", "blob-subjects")
 
-    # Preserve path-first finding/review order. A single payload cache bounds
-    # retained memory independently of the cumulative admitted blob volume.
+    # Keep path-first finding/review order. Retain one current payload and a
+    # bounded window of already verified plain text operands, never history size.
     # Rereads are at most the number of distinct blob/path pairs and share the
     # shared scan budget. No reread adds coverage events or receipt byte counts.
     classified_progress = _VerifiedWorkPhase("classified", enabled=observe_work, budget=scan_deadline)
@@ -6147,13 +6242,31 @@ async def _acquire_indexed_history(
     scanned_paths = 0
     previous_path = None
     prior_blobs = {}
+    batch_text = native and matcher is not None and review_capture is None and review_evaluation is None
+    pending_text = []
+    pending_bytes = 0
+
+    async def flush_text():
+        nonlocal pending_bytes
+        if not pending_text:
+            return
+        by_owner = await _ordered_text_owner_findings(
+            pending_text, find_machine_paths, matcher, scan_deadline,
+            max_findings=max(0, _MAX_FINDINGS - len(findings)),
+        )
+        for found in by_owner:
+            if len(findings) < _MAX_FINDINGS:
+                _append_findings(findings, found)
+                classified_progress.step()
+        pending_text.clear()
+        pending_bytes = 0
+
     index.prepare_path_queries()
-    for path, blob_oid in index.path_pairs():
+    for path, blob_oid in _buffered_blob_paths(index.path_pairs(), reader):
         if path != previous_path:
             previous_path = path
             prior_blobs.clear()
         scanned_paths += 1
-        classify_room = len(findings) < _MAX_FINDINGS
         path_reviewed = False
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
             return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
@@ -6162,20 +6275,24 @@ async def _acquire_indexed_history(
             result = None
             result = await reader.read(blob_oid, "blob", scan_deadline=scan_deadline)
             if isinstance(result, Refusal):
+                await flush_text()
                 return result
             blob_record = index.blob_record(blob_oid)
             if blob_record is None:
+                await flush_text()
                 return _refusal("PS-MSG-COVERAGE", "blob-subjects")
             size, content_digest, binary = blob_record
             if (result.returned_oid != blob_oid or result.object_type != "blob"
                     or len(result.raw) != size
                     or hashlib.sha256(result.raw).digest() != content_digest):
+                await flush_text()
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             if native:
                 digest = hashlib.new(selection.object_format.name)
                 digest.update(f"blob {size}\0".encode("ascii"))
                 digest.update(result.raw)
                 if digest.hexdigest() != blob_oid:
+                    await flush_text()
                     return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             raw = result.raw
             result = None
@@ -6188,7 +6305,20 @@ async def _acquire_indexed_history(
                 machine_path_lines = await _unpublished_machine_path_lines(
                     selection, path, raw, next(iter(modes)), find_machine_paths,
                     scan_deadline, prior_blobs, reader,
+                    before_suspend=flush_text if pending_text else None,
                 )
+        if batch_text and not binary and len(raw) <= _TEXT_OWNER_WINDOW_BYTES:
+            if pending_bytes + len(raw) > _TEXT_OWNER_WINDOW_BYTES:
+                await flush_text()
+            pending_text.append((raw, decoded_path, machine_path_lines))
+            pending_bytes += len(raw)
+            if len(pending_text) >= _TEXT_OWNER_WINDOW_PATHS:
+                await flush_text()
+            continue
+
+        if pending_text:
+            await flush_text()
+        classify_room = len(findings) < _MAX_FINDINGS
         if not native:
             _append_findings(findings, _filename_findings(decoded_path, "history-blob"))
         if review_capture is not None:
@@ -6252,6 +6382,8 @@ async def _acquire_indexed_history(
         _append_findings(findings, content_findings)
         if classify_room and not path_reviewed:
             classified_progress.step()
+    if pending_text:
+        await flush_text()
     classified_progress.finish()
 
     if native:
