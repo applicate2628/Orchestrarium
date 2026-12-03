@@ -91,8 +91,12 @@ SHA-256 native Git callbacks accepted the clean file-only transfer and
 blocked a synthetic finding without altering the receiver; exact equal
 tips returned exit 3/no receipt and no transfer. The corrected package
 supersedes the mismatched development bundle. The source is published;
-ordinary Wave activation with exact scope remains. This isolated fixture
-did not change the active hooks.
+the ordinary Wave hooks-only preview passed all twelve targets. The exact
+release is retained on Wave, ASUS and cReCS; the common registration is
+still on c785fbfc. The transfer archive was verified against all 1,901
+files and 289 directories. Comet is offline; receive it before changing
+the OneDrive-shared pointer. Active Wave use remains a separate check.
+The isolated fixture changed no active hooks.
 
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
@@ -328,8 +332,16 @@ Binary SHA-256 43e02fd6ad8e53a4e5e4a2ccfcd844d6532d4287e00d86c5c8ddadde0e44396a
 has no new imports compared with the standalone build; both commands executed
 and unknown commands refused. Build-specific notices bind 169 texts and
 the exact executable, SHA-256 11457ae40d7b9dce826594d8675d4bd56ebab8f961471b00b4a311e237ba31a4.
-Next: isolate combined pack and receiving checks. No active registration
-has changed.
+The normal assembler and retention owner received all 686 application files.
+Retained manifest SHA-256 9198b9ec7fc62337dd2b736584c77017f9e176b7c86ccb7a3b144050419fbff3.
+Wave bound and ran the fixed reminder through the packaged installer owner
+(1,931 exact bytes), and its native Git callback accepted clean content,
+reported an equal tip without a receipt, and refused a synthetic finding
+without changing the receiver (SHA-1 and SHA-256 local fixtures). Evidence
+SHA-256 547e9b616ac16489e5d9e22f78ace88b9622336d2998d589baf4567b24acd040.
+The exact development source is in [Draft PR 76](https://github.com/applicate2628/Orchestrarium/pull/76),
+stacked on PR 70. Native reminder registration and independent review remain
+separate; no active registration changed.
 
 [Draft PR 70](https://github.com/applicate2628/Orchestrarium/pull/70) now points
 to standalone scanner 6eba80625375244413041f609b18d100b2716b67 after an
