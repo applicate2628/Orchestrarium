@@ -8,6 +8,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 ## 2026-12-03
 
 - Clarify the existing general-case rule: identify the invariant before picking a design or fix, find its owner, and verify both the reported and sibling scenarios. The same guarantee uses one mechanism even when inputs or settings differ. Use the existing acceptance record to distinguish a passing example from proof that the wider behavior is covered.
+- Require reader-facing progress and evidence summaries to describe the actual work before using an internal task code. Keep locators that help the reader verify the result, but do not make a code carry the explanation.
 
 ## 2026-11-24
 
