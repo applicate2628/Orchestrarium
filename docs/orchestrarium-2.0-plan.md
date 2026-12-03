@@ -327,14 +327,19 @@ The corrected assertion passed on a focused rerun of all twelve launches.
 On Wave, the locked offline GNU LLVM build compiled the same Rust source.
 Binary SHA-256 43e02fd6ad8e53a4e5e4a2ccfcd844d6532d4287e00d86c5c8ddadde0e44396a
 has no new imports compared with the standalone build; both commands executed
-and unknown commands refused. The next steps are build-specific notices and
-isolated combined package receiving. No active registration has changed.
+and unknown commands refused. Build-specific notices bind 169 texts and
+the exact executable, SHA-256 11457ae40d7b9dce826594d8675d4bd56ebab8f961471b00b4a311e237ba31a4.
+Next: isolate combined pack and receiving checks. No active registration
+has changed.
 
-The standalone scanner candidate 6eba8062 is a fast-forward from the open
-draft PR 70 tip c785fbfc. A read-only check against the actual PR branch found
-no issues across six commits and 29 paths. The remaining transfer must use
-an admitted local execution context and the normal fresh publication checks.
-A verified Git bundle with both candidate refs is retained separately for
+[Draft PR 70](https://github.com/applicate2628/Orchestrarium/pull/70) now points
+to standalone scanner 6eba80625375244413041f609b18d100b2716b67 after an
+ordinary fast-forward with fresh clean V3 and V4 scans (six commits, 73
+objects, 23 blobs, 29 paths). GitHub readback confirmed the exact commit.
+The guarded target-local command owns the exact Git invocation and callback;
+generic remote shell sends are not admitted by this result. Next: Wave-first
+receiving of the published candidate through the normal installed path.
+A verified Git bundle preserves the separate combined development tip for
 recovery; it is not publication.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
