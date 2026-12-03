@@ -224,3 +224,64 @@ cross-host synchronization remain separate acceptance steps.
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.
+
+### HOT SHIP activation acceptance
+
+**Invariant.** For a supported consumer with an admitted active generation,
+each operation uses one complete verified generation. An update that is
+refused or interrupted cannot make a partial candidate visible or invalidate
+the prior admitted generation. Operations started before replacement may
+finish against the prior generation. Missing or untrusted active data must
+not execute. Measure this at the actual consumer, not only after installer
+restart.
+
+**First tranche.** Restrict scope to one host, existing retained bundles and
+one hook surface with unchanged event, matcher, arguments and output schema.
+Reuse the distribution launcher's retained assembly verification and the
+shared-hook installer's target and ownership checks. Verify the staged
+bundle's complete existing manifest and bind the selected generation to its
+independently admitted identity; the mutable activation record is a selector,
+never admission evidence. Publish the decision only on qualified host-local
+storage under the existing installer owner. A consumer must bind the chosen
+immutable generation once, before execution, and keep it available through
+completion. Keep predecessor generations until no reader can hold them. Do
+not switch shared hook registration or inventory as part of a hot activation.
+Changes to the stable entry itself remain ordinary, explicitly approved
+native transitions; initial migration is not covered by the guarantee.
+
+**Native compatibility gate.** [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+requires review of exact non-managed definitions. Its documentation also
+requires a new review when a bundled plugin script changes without a
+definition change. The current installer can stage and validate retained
+bundles but has no native trust admission contract for executable payloads
+selected behind a stable user hook. An unchanged hook hash, CLI output, or
+successful fixture invocation is not such evidence. Do not ship a new
+executable dispatcher route until the target Codex surface has a supported
+trust contract that covers this behavior, or the provider approves the exact
+candidate through its ordinary review path. If that cannot coexist with old
+continuity, keep ordinary updates for executable changes. A smaller eligible
+first slice is strictly declarative, non-executable content that the admitted
+hook explicitly treats as data and validates; do not include capability,
+publication-policy or trust changes in that slice.
+
+**Falsification.** Extend the isolated restart witness with a long-lived
+consumer holding A, and separately start fresh consumers at four acknowledged
+barriers: before candidate verification, after stage, immediately before
+activation, and immediately after qualified pointer replacement. Terminate
+only the test installer child at each barrier. An operation reports the full
+manifest identity and observations across two distinct resources, not just
+exit code; it must report all A or all B, never a mixed pair. After replacement
+a fresh reader sees B while the held reader still sees A; after verified
+rollback a fresh reader sees A. Rejected candidate, collision with an existing
+generation, moved storage and stale competing installer leave A eligible.
+Qualify persistence and OS replacement semantics separately from the
+process-stop witness; do not claim cross-host synchronization.
+
+For native acceptance, use a never-live isolated profile and inert A/B
+sentinels through the exact supported Codex client, with hooks reviewed in
+the native interface. Confirm an unreviewed or refused candidate never emits
+B and cannot interrupt A, confirm a normally admitted B emits B, and compare
+the native trust statuses and actual activation observations before and after
+the transition. A simulated check or B running merely because the registration
+was unchanged is insufficient. Do not attempt this profile test without the
+needed approvals; the present tranche is a test design, not a trust result.
