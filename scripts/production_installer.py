@@ -7584,14 +7584,19 @@ class _CreateOnlyMutablePath:
         return target
 
     @_InstallTransaction.direct_writer
-    def materialize_exact_projection(self, relative: Path, source: Path, expected_digest: str) -> Path:
+    def materialize_exact_projection(
+        self, relative: Path, source: Path, expected_digest: str, *,
+        readonly_owner: "_CreateOnlyMutablePath | None" = None,
+    ) -> Path:
         """Replace a bound old directory link with an identical ordinary tree.
 
         The original link is retained/moved, never recreated. The existing
         transaction owns both publication and rollback; the referent is read-only.
+        A distinct source owner may bind that dependency in this same transaction.
         """
         target = self.destination(relative, allow_leaf_reparse=True)
-        dependency = self.transaction.bind_readonly_path(self, source)
+        dependency = self.transaction.bind_readonly_path(
+            self if readonly_owner is None else readonly_owner, source)
         original_image = _admitted_mutation_image(self.transaction, target)
         if (len(original_image) != 1 or target not in original_image
             or original_image[target].kind not in {"link", "reparse"}
@@ -8964,7 +8969,8 @@ def _copy_tree(
         if source_dependency is None:
             witness = transaction._observe(source)
         else:
-            if source_dependency.owner is not owner or source_dependency.path != source:
+            if (source_dependency.path != source
+                or not any(item is source_dependency for item in effect.readonly_dependencies)):
                 raise ValueError("E_READ_ONLY_DEPENDENCY_UNBOUND: copy source")
             transaction.assert_readonly_path(source_dependency, check_content=True)
             witness = dict(source_dependency.image)

@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-03
 
+- Admit narrowly bound legacy skill links below an existing Windows provider junction when the canonical and consumer backing roots are ordinary verified directories. Preserve the outer links, neighboring clients, and unrelated entries. The ordinary Windows checks do not qualify Cloud-reparse backing directories, generate missing provider receipts, or perform a live pack update.
+
 - Route every agreed VAK file output to its own final-file checks, without requiring DOCX assembly
   for PDF, workbook or HTML alone. Preserve offline sources in a full submission package when in
   scope, and require the published page and exact clause or section for paginated official norms.
