@@ -48,6 +48,11 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   existing process owner when closure remains uncertain, instead of losing
   the suspended child or treating unresolved cleanup as success.
 
+- Explain whether a client projection failed before staging or while verifying
+  the committed projection. If the required Codex executable cannot be resolved,
+  report how to make it available before changing any hook registration. These
+  diagnostics preserve the existing refusal and rollback behavior.
+
 ## 2026-12-02
 
 - Clarify conditional journal-indicator checks in the VAK norms reference: keep ЕГПНИ, VAK,
@@ -129,6 +134,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 - Avoid rebuilding publication scan input: capture the review data separately, serialize the final native packet once, and report fixed preparation or finalization labels on provenance failures. Fresh range and native-object checks, currentness and refusals remain in force.
 
 - Remove repeated parsing or encoding in ledger replay, archived-work-item receipts, recovery receipts, SDK child-choice metadata and publication path locators. Existing wire formats, hashes, review authority and publication rules are unchanged.
+
+## 2026-11-28
+
+- Fix the first Windows installer migration of a supported legacy Claude Code skill link. The installer can now read the already admitted link target before creating a new filesystem object; unsupported or changed targets still refuse, and preview still leaves the link untouched.
 
 ## 2026-11-25
 

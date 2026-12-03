@@ -1723,6 +1723,31 @@ class ProducerIntegrationTests(unittest.TestCase):
             self.assertTrue(selected.parent.is_symlink())
         self.assert_clean()
 
+    def test_missing_hook_health_client_preserves_typed_remedy_and_original_bytes(self):
+        specs, selected, storage, inventory, original, _foreign = self.hook_fixture()
+        transaction = self.transaction([storage, inventory])
+        primary = ValueError("fixture-private-path-do-not-render")
+        with self.hook_support(specs) as invocations:
+            with (patch.object(I, "resolve_codex_command", side_effect=primary),
+                  patch.object(PI, "_transform_hook_registration",
+                               wraps=PI._transform_hook_registration) as mutate):
+                with self.assertRaises(PI._InstallFailure) as caught:
+                    with transaction:
+                        PI._install_hooks(self.source, "codex", selected, self.source,
+                                          "target", inventory, transaction=transaction,
+                                          mutable_owner=self.owner(transaction))
+        self.assertEqual("E_HOOK_HEALTH_FAILED", caught.exception.stable_id)
+        self.assertEqual("health-client-resolution", caught.exception.context)
+        mutate.assert_not_called()
+        self.assertIs(primary, caught.exception.cause)
+        diagnostic = PI._installer_failure_text(caught.exception)
+        self.assertIn("CODEX_BIN", diagnostic)
+        self.assertNotIn("fixture-private-path-do-not-render", diagnostic)
+        self.assertEqual(original, storage.read_bytes())
+        self.assertFalse(inventory.exists())
+        self.assertFalse(any("--remove" in command for command in invocations))
+        self.assert_clean()
+
     def test_real_hook_transform_inventory_and_later_inverse(self):
         self.receive_hooks()
 

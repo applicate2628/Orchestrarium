@@ -1246,11 +1246,9 @@ class _WindowsBoundNode:
         return self
 
     @classmethod
-    @contextmanager
-    def create(cls, path: Path, *, directory: bool, mode: int = 0o777,
-               parent_reference: "_WindowsBoundNode | None" = None,
-               security_image: _WindowsSecurityImage | None = None):
-        ctypes, wintypes, kernel, *_rest = cls._api()
+    def _creation_api(cls):
+        """Bind creation types without acquiring or creating a filesystem object."""
+        ctypes, wintypes, *_rest = cls._api()
         if cls._creation_bindings is None:
             class UnicodeString(ctypes.Structure):
                 _fields_ = [("length", wintypes.WORD), ("maximum_length", wintypes.WORD),
@@ -1272,7 +1270,15 @@ class _WindowsBoundNode:
                                  wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG)
             function.restype = ctypes.c_long
             cls._creation_bindings = (nt, function, UnicodeString, ObjectAttributes, IoStatus)
-        _nt, function, UnicodeString, ObjectAttributes, IoStatus = cls._creation_bindings
+        return cls._creation_bindings
+
+    @classmethod
+    @contextmanager
+    def create(cls, path: Path, *, directory: bool, mode: int = 0o777,
+               parent_reference: "_WindowsBoundNode | None" = None,
+               security_image: _WindowsSecurityImage | None = None):
+        ctypes, wintypes, kernel, *_rest = cls._api()
+        _nt, function, UnicodeString, ObjectAttributes, IoStatus = cls._creation_api()
         name = path.name
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("E_MUTABLE_PATH_ESCAPE: invalid native creation leaf")
@@ -1593,9 +1599,7 @@ class _WindowsBoundNode:
         """Let the OS name the target; encode the documented reparse metadata layout."""
         import struct
         ctypes, wintypes, kernel, *_rest = cls._api()
-        if cls._creation_bindings is None:
-            raise ValueError("E_MUTABLE_PATH_POSTCONDITION: native creator ABI not acquired")
-        nt, _function, UnicodeString, *_rest = cls._creation_bindings
+        nt, _function, UnicodeString, *_rest = cls._creation_api()
         if cls._target_bindings is None:
             canonical = kernel.GetFinalPathNameByHandleW
             canonical.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
@@ -2017,7 +2021,7 @@ def _installer_failure_text(error: BaseException) -> str:
         attributes = _passive_owner_storage(BaseException, error)
         def stable(value):
             return value if type(value) is str and value in SLICE_A_FAILURE_IDS else "unavailable"
-        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "inventory", "verify",
+        contexts = {"rollback", "backup", "migration", "transaction", "direct", "health", "health-client-resolution", "inventory", "verify",
                     "native-acquisition", "native-security-release", "native-close", "creator-capture", "borrowed-content",
                     "copy-close", "scalar-parent-close", "descriptor-read-reset", "scalar-close", "scalar-acquisition",
                     "file-copy", "file-acquisition", "file-close", "construction", "disposal-close", "snapshot-acquisition",
@@ -2108,7 +2112,10 @@ def _installer_failure_text(error: BaseException) -> str:
                 "E_ROLLBACK_CREATED_IDENTITY_CHANGED", "E_RUNTIME_SUBROOT_ROLLBACK_UNSAFE"} else "operation-failed"
             original = f"{identity} | context={context} | cause={cause}"
         elif type(error) is _AtomicTransportProjectionStateError:
-            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=atomic-projection-state"
+            phase = dict.get(attributes, "_projection_phase") if type(attributes) is dict else None
+            cause = ("projection-" + phase if type(phase) is str and phase in {"preflight", "committed"}
+                     else "atomic-projection-state")
+            original = "E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | cause=" + cause
         else:
             cause = "filesystem-operation-failed" if isinstance(error, OSError) else (
                 "validation-failed" if isinstance(error, ValueError) else "operation-failed")
@@ -2142,6 +2149,8 @@ def _installer_failure_text(error: BaseException) -> str:
                     additions.append("hook-health-cleanup=" + ",".join(details))
         if typed and attributes is not None and identity == "E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED":
             additions.append("filesystem cannot safely publish a directory without replacing an existing target")
+        if typed and identity == "E_HOOK_HEALTH_FAILED" and context == "health-client-resolution":
+            additions.append("Make Codex available on PATH or set CODEX_BIN to its executable")
         def render(context):
             try:
                 return _CopySetterDiagnostic.render(context) if type(context) is _CopySetterDiagnostic else "unavailable"
@@ -2227,10 +2236,17 @@ def _installer_failure_text(error: BaseException) -> str:
 
 
 class _AtomicTransportProjectionStateError(ValueError):
-    """An existing Claude transport is not an admitted atomic projection."""
+    """This atomic transport operation did not establish projection parity."""
 
-    def __init__(self) -> None:
-        super().__init__("E_TRANSPORT_PROJECTION_PARITY: atomic projection state")
+    _MESSAGES = {
+        "state": "atomic projection state",
+        "preflight": "source or staged projection failed verification",
+        "committed": "committed projection failed verification",
+    }
+
+    def __init__(self, phase: str = "state") -> None:
+        super().__init__("E_TRANSPORT_PROJECTION_PARITY: " + self._MESSAGES[phase])
+        self._projection_phase = phase
 
 
 @dataclass(frozen=True)
@@ -8121,10 +8137,7 @@ def _stage_claude_transport_projection(
         )
         manifest_payload = manifest_path.read_bytes()
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("preflight") from exc
 
     manifest_target = projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST
     witness_paths = tuple(projection_root / name for name in TRANSPORT_PROJECTION_FILES) + (
@@ -8284,17 +8297,17 @@ def _validate_committed_transport_projection(
 
     for name, payload in stage.files:
         if _projection_file_state(canonical_transport_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: canonical commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
         if _projection_file_state(projection_root / name, payload) != "current":
-            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude commit drift")
+            raise _AtomicTransportProjectionStateError("committed")
     manifest_path = Path(root) / "shared" / TRANSPORT_PROJECTION_MANIFEST
     if _projection_file_state(manifest_path, stage.manifest_payload) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     if _projection_file_state(
         projection_root.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST,
         stage.manifest_payload,
     ) != "current":
-        raise ValueError("E_TRANSPORT_PROJECTION_PARITY: Claude manifest commit drift")
+        raise _AtomicTransportProjectionStateError("committed")
     try:
         _projection_validator(Path(root)).validate_projection_manifest(
             manifest_path,
@@ -8302,10 +8315,7 @@ def _validate_committed_transport_projection(
             (("canonical", canonical_transport_root), ("claude-host", projection_root)),
         )
     except (OSError, ValueError) as exc:
-        detail = str(exc)
-        if not detail.startswith("E_TRANSPORT_PROJECTION_PARITY:"):
-            detail = f"E_TRANSPORT_PROJECTION_PARITY: {detail}"
-        raise ValueError(detail) from exc
+        raise _AtomicTransportProjectionStateError("committed") from exc
 
 
 def _stage_tree_manifest(
@@ -13642,6 +13652,13 @@ def _install_hooks(
         except (OSError, ValueError, SystemExit) as exc:
             raise RuntimeError(f"hook registration failed for {marker}") from exc
 
+    # Resolve this read-only prerequisite before retiring or replacing any hook.
+    codex_command = None
+    if health_module is not None and not preview:
+        try:
+            codex_command = health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
+        except (OSError, ValueError) as exc:
+            raise _InstallFailure("E_HOOK_HEALTH_FAILED", "health-client-resolution", exc) from exc
     selected_by_marker = {spec[0]: spec for spec in selected_specs}
     relocated = set()
     for marker, event, expected_entry in scoped_transitions:
@@ -13688,11 +13705,6 @@ def _install_hooks(
         )
         if proc.returncode:
             raise RuntimeError(f"obsolete hook removal failed for {marker}")
-    codex_command = (
-        health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
-        if health_module is not None and not preview
-        else None
-    )
     if inventory_path is None:
         inventory_path = (
             health_module._codex_inventory_sidecar(registration)

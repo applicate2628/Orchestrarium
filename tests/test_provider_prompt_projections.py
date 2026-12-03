@@ -3180,6 +3180,8 @@ def test_global_claude_declared_linked_subroots_are_bound_and_dry_run_is_read_on
     # A linked skills root is a separate, explicitly refused migration input.
     shutil.move(str(logical / "skills"), str(backing / "skills"))
     os.symlink(backing / "skills", logical / "skills", target_is_directory=True)
+    skills_link = os.readlink(logical / "skills")
+    assert os.path.samefile(logical / "skills", backing / "skills")
     failures = []
     render = installer._installer_failure_text
     def capture_failure(error):
@@ -3188,7 +3190,8 @@ def test_global_claude_declared_linked_subroots_are_bound_and_dry_run_is_read_on
     monkeypatch.setattr(installer, "_installer_failure_text", capture_failure)
     assert installer.install("claude", ["--global", "--dry-run", "--no-hypothesis-hook"]) == 1
     assert any(message.startswith("E_PROVIDER_SKILLS_MIGRATION_REQUIRED:") for message in failures)
-    assert os.readlink(logical / "skills") == str(backing / "skills")
+    assert os.readlink(logical / "skills") == skills_link
+    assert os.path.samefile(logical / "skills", backing / "skills")
     assert _tree_bytes(backing / "skills") == ordinary_skills
     assert {name: _tree_bytes(backing / name) for name in before} == before
 
@@ -3289,3 +3292,29 @@ def test_only_exact_historical_claude_skill_tree_may_migrate_to_projection(
         installer._preflight_claude_skill_projections(
             canonical_source, historical_source, canonical_target, projection_root
         )
+
+
+@pytest.mark.parametrize("phase", ("preflight", "committed"))
+def test_installer_projection_failure_reports_safe_phase(tmp_path, phase):
+    installer = _load_installer()
+    source, canonical, claude, _ = _fixture(tmp_path)
+    manifest = source / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    private = b"PRIVATE-SYNTHETIC-MARKER"
+    if phase == "preflight":
+        (source / "shared" / "external-prompt-governance.md").write_bytes(private)
+        attempt = lambda: installer._stage_claude_transport_projection(source, canonical, claude)
+    else:
+        received = claude.parent / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+        received.parent.mkdir(parents=True)
+        received.write_bytes(manifest.read_bytes())
+        stage = installer._stage_claude_transport_projection(source, canonical, claude)
+        (canonical / "provider_prompt.py").write_bytes(private)
+        attempt = lambda: installer._validate_committed_transport_projection(source, stage, canonical, claude)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file() and p.suffix != ".pyc"}
+    with pytest.raises(ValueError, match="E_TRANSPORT_PROJECTION_PARITY") as caught:
+        attempt()
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file() and p.suffix != ".pyc"} == before
+    text = installer._installer_failure_text(caught.value)
+    assert text.startswith("E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | ")
+    assert f"cause=projection-{phase}" in text
+    assert str(tmp_path) not in text and private.decode() not in text
