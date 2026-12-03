@@ -97,6 +97,29 @@ dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
 
+## Detached full-payload seal
+
+After building the completed release and before running its interpreter, emit
+the exact payload inventory with `python -B scripts/distribution/build.py
+seal-payload BUNDLE_DIRECTORY`. Capture stdout as bytes into a detached file,
+outside the bundle directory. Bind its SHA-256 to the published release record;
+reading a checksum from the same untrusted transport does not establish this
+identity.
+
+On the receiving host, use an independently admitted verifier checkout and run
+`python -B scripts/distribution/build.py verify-payload LOCAL_DIRECTORY
+DETACHED_SEAL EXPECTED_SHA256`. Verify both the received bundle and, separately,
+any settled retained copy before activation. Verification does not load code
+from the selected directory or change it. Use exclusive owner-controlled
+storage: this is a readback of settled contents, not a lock or a live writer
+guard. Start any interpreter used during retention with `-B`; generated caches
+would otherwise change the tree. A seal containing caches from prior runs is not
+a seal of the freshly produced artifact. Do not hide these differences.
+
+A passing seal is evidence of exact whole-tree equality to the independently
+pinned inventory, not provider trust, approval to activate, interrupted-install
+recovery, or proof that an installed client consumed the release.
+
 ## Shared Codex hook file
 
 Use this only when multiple global Codex profiles already link to a synchronized

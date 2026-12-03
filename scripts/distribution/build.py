@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 
 TARGETS = {
     'linux-x64': 'bin/python3', 'linux-arm64': 'bin/python3',
@@ -289,7 +290,51 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     return output
 
 
+def payload_seal(root: Path) -> bytes:
+    """Describe the exact complete payload in a settled, owner-controlled directory."""
+    root = root.absolute()
+    _ordinary_directory_path(root)
+    _validate_tree(root, root.resolve(strict=True))
+    if not stat.S_ISREG((root / 'bundle.json').lstat().st_mode):
+        raise ValueError('Bundle manifest must be an ordinary file')
+    return (json.dumps({'schema': 'orche-bundle-payload-seal.v1',
+                        'members': _payload_inventory(root)},
+                       sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+
+
+def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
+    """Verify exact bytes without executing or changing the selected payload."""
+    if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
+        raise ValueError('Expected an independently pinned lowercase SHA-256')
+    if hashlib.sha256(seal).hexdigest() != expected_sha256:
+        raise ValueError('Payload seal differs from its expected SHA-256')
+    if payload_seal(root) != seal:
+        raise ValueError('Bundle payload differs from its verified seal')
+
+
+def _seal_cli(argv: list[str]) -> bool:
+    match argv[:1]:
+        case ['seal-payload']:
+            parser = argparse.ArgumentParser(prog='build.py seal-payload')
+            parser.add_argument('root', type=Path)
+            args = parser.parse_args(argv[1:])
+            sys.stdout.buffer.write(payload_seal(args.root))
+        case ['verify-payload']:
+            parser = argparse.ArgumentParser(prog='build.py verify-payload')
+            parser.add_argument('root', type=Path)
+            parser.add_argument('seal', type=Path)
+            parser.add_argument('sha256')
+            args = parser.parse_args(argv[1:])
+            verify_payload_seal(args.root, args.seal.read_bytes(), args.sha256)
+            print('Orche: full payload seal verified; no installation started.')
+        case _:
+            return False
+    return True
+
+
 def main() -> None:
+    if _seal_cli(sys.argv[1:]):
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument('--runtime', type=Path, required=True)
