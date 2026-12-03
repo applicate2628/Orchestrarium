@@ -66,6 +66,15 @@ push remained non-creditable. All six installed range checks report an exact
 equal tip as informational (exit 3, no receipt). Next: normal approved
 publication and Wave receiving; neither is proved by the isolated fixture.
 
+**Standalone scanner notice correction before shipment.** The isolated V4
+manifest and file hashes match, but the notice document names matcher
+614b004c while the included matcher is 2543fa2e. Do not release that
+package. The Distribution owner must recover or produce an exact matcher
+receipt and validate the selected crate/native/runtime texts against it.
+Rebuild and verify the package manifest and ordinary retained receiving;
+reuse evidence only for unchanged artifact bytes and runtime inputs. Source
+and tested scan behavior are unchanged. Evidence SHA-256 afffbab53a7f559603024d78e59c3736556c6c2e2bf276dba52b743b33b874b0.
+
 The #73 published
 failed-launch candidate is not the later runner settlement follow-up. Qualify
 #74's existing cold-install correction independently from broader recovery and
@@ -264,6 +273,14 @@ V4 legacy invocation and V5 development isolation; refuse unknown or mixed
 claims before writes or launch. Test altered digest, wrong capability or
 selector, and duplicate fields alongside both positive consumers and the
 normal installer retention path.
+
+The exact combined prototype also has a Cargo JSON build receipt
+(1cff5187552d032d1517cb8e3a99d2399adb635ae98e5cd5fcf95491adc2bd76),
+with matching executable bytes, 68 compiled dependency rows, a static
+PCRE2 link declaration, and observed Windows PE imports. An existing
+scanner-only notice set is not automatically the combined notice set.
+Distinguish measured compile inputs, native imports and distribution duties;
+check actual shipped components and their text hashes before package admission.
 
 **A/F - release boundaries.** Pre-push review and release-note checks bind the
 actual agreed source, destination and outgoing range, not an empty or unrelated
