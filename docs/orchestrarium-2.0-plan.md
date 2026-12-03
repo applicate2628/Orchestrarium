@@ -110,8 +110,16 @@ failures through the existing typed diagnostic owner, without printing raw
 exceptions or changing the fail-closed contract. Twenty-one focused
 checks passed; a stock isolated CLI refused stale governance with
 `E_TRANSPORT_PROJECTION_PARITY` / `projection-preflight` and left its
-destination and staging unchanged. Publication and live install remain
-separate.
+destination and staging unchanged. The exact `7822691b` Windows migration
+and rollback slice also passed nine checks. `972b73a9` already carries the
+cold native-ABI correction and correctly checks the link identity; do not
+reapply the parallel equivalent patch.
+
+Local follow-up `e8554de2` resolves the required Codex CLI before changing
+hook registration and gives the normal PATH / CODEX_BIN remedy if it cannot
+be resolved. Five focused tests passed; a stock Windows CLI preview succeeded
+without writes, then apply correctly refused and preserved the original target.
+No change to the trust checks or working profiles. Publication remains separate.
 
 **Current Rust scanner comparison.** On retained source `c785fbfc`, the
 Python and packaged Rust matcher produced identical clean output and native
