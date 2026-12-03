@@ -4897,6 +4897,36 @@ def _append_findings(target: list[Finding], rows: Iterable[Finding]) -> None:
         target.extend(list(rows)[:remaining])
 
 
+
+def _scan_tree_path(
+    path: bytes, tree_oid: str, find_machine_paths, findings: list[Finding],
+    review_capture, clean_paths: OrderedDict[bytes, None],
+) -> None:
+    # The scope owner still records every tree/path pair. Only clean lexical
+    # results can be reused: tree identity affects finding locators, and review
+    # capture has per-occurrence effects. A truncated display proves nothing.
+    if review_capture is None and path in clean_paths:
+        clean_paths.move_to_end(path)
+        return
+    kind = "tree-path"
+    decoded_path = path.decode("utf-8", "surrogateescape")
+    names = _filename_findings(decoded_path, kind)
+    _append_findings(findings, names)
+    if review_capture is not None:
+        review_capture.metadata(decoded_path, kind, find_machine_paths)
+        if names:
+            review_capture.unsupported.add("filename-finding")
+    room = max(0, _MAX_FINDINGS - len(findings))
+    contents = _content_hits(
+        decoded_path, tree_oid, find_machine_paths, subject_kind=kind, max_findings=room,
+    )
+    _append_findings(findings, contents)
+    if review_capture is None and room and not (names or contents):
+        clean_paths[path] = None
+        if len(clean_paths) > 4096:
+            clean_paths.popitem(last=False)
+
+
 def _subject_set_digest(subjects: Iterable[tuple[str, bytes, str]]) -> str:
     rows = (
         _length_frame(commit.encode("ascii"))
@@ -6050,6 +6080,7 @@ async def _acquire_indexed_history(
     traversal_progress = _VerifiedWorkPhase("traversed", enabled=observe_work, budget=scan_deadline)
     compact_frontier = indexed_objects
     stack = _PendingTrees(index.db) if compact_frontier else []
+    clean_tree_paths: OrderedDict[bytes, None] = OrderedDict()
     for commit_oid, root_tree in chain(commit_roots, direct_trees):
         guard = _tree_traversal_guard(
             deadline=scan_deadline,
@@ -6085,17 +6116,8 @@ async def _acquire_indexed_history(
                     return _refusal("PS-MSG-LIMIT", "path-bytes")
                 if (native and (unpublished_tree or index.had_receiver_tree_candidate(tree_oid))
                         and index.add_metadata(tree_oid, path)):
-                    decoded_path = path.decode("utf-8", "surrogateescape")
-                    filename_findings = _filename_findings(decoded_path, "tree-path")
-                    _append_findings(findings, filename_findings)
-                    if review_capture is not None:
-                        review_capture.metadata(decoded_path, "tree-path", find_machine_paths)
-                        if filename_findings:
-                            review_capture.unsupported.add("filename-finding")
-                    _append_findings(findings, _content_hits(
-                        decoded_path, tree_oid, find_machine_paths, subject_kind="tree-path",
-                        max_findings=max(0, _MAX_FINDINGS - len(findings)),
-                    ))
+                    _scan_tree_path(path, tree_oid, find_machine_paths, findings,
+                                    review_capture, clean_tree_paths)
                 if entry.kind == "tree":
                     guard = _tree_traversal_guard(
                         deadline=scan_deadline,

@@ -148,3 +148,59 @@ def test_ordered_text_owner_frames_bound_rows_and_do_not_return_partial_findings
         assert matcher.sizes == [8192, 1]
 
     asyncio.run(verify())
+
+
+def test_tree_path_cache_reuses_only_proven_clean_text_and_keeps_occurrence_identity():
+    from collections import OrderedDict
+
+    scanner = runpy.run_path(str(SCANNER))
+    from_id, to_id = "a" * 64, "b" * 64
+    marker = ("AK" + "IA" + "A" * 16).encode()
+    calls = []
+    clean = OrderedDict()
+    findings = []
+
+    def detector(text):
+        calls.append(text)
+        return []
+
+    def scan(path, tree, review=None):
+        scanner["_scan_tree_path"](path, tree, detector, findings, review, clean)
+
+    scan(b"known/clean.txt", from_id)
+    scan(b"known/clean.txt", to_id)
+    assert calls == ["known/clean.txt"]
+    assert not findings
+
+    scan(b"nested/" + marker + b".txt", from_id)
+    scan(b"nested/" + marker + b".txt", to_id)
+    assert len(findings) == 2
+    assert findings[0].locator != findings[1].locator
+    assert findings[0].detector_class == findings[1].detector_class
+    assert len(clean) == 1  # Positive text is verified at each occurrence.
+
+    scan(b"another/.env", from_id)
+    scan(b"another/.env", to_id)
+    assert [item.detector_class for item in findings[-2:]] == ["filename-env", "filename-env"]
+    assert len(clean) == 1
+
+    class Review:
+        def __init__(self):
+            self.paths = []
+            self.unsupported = set()
+
+        def metadata(self, path, kind, pattern_finder):
+            self.paths.append((path, kind, pattern_finder))
+
+    review = Review()
+    scan(b"known/clean.txt", to_id, review)
+    assert review.paths == [("known/clean.txt", "tree-path", detector)]
+    assert calls.count("known/clean.txt") == 2  # Lexical cache cannot suppress review.
+
+    saved = tuple(findings)
+    findings[:] = [saved[0]] * scanner["_MAX_FINDINGS"]
+    scan(b"nested/" + marker + b".txt", to_id)
+    assert len(clean) == 1  # A truncated display is not proof of a clean path.
+    findings[:] = []
+    scan(b"nested/" + marker + b".txt", to_id)
+    assert len(findings) == 1 and findings[0].locator == saved[1].locator
