@@ -156,9 +156,16 @@ accounting, positive locators and review capture, and passed 13 focused
 tests, five subchecks, and eight actual local SHA-1/SHA-256 callbacks.
 On three paired large-fixture iterations, Rust fell from 7.04 to 4.64 s;
 Python with the same shared fix measured 4.49 s. All exact proofs matched.
-Do not pass this as a general Rust lead. The next measured seam is verified
-blob rereading; try the existing bounded Git request owner before adding a
-second object database. Preserve proof, consent, budget and source binding.
+Do not pass this as a general Rust lead. Local fa0fc6c6 reuses the existing
+bounded Git request owner for verified blob rereads, drains the previous
+request plan, and preserves path order and duplicate-blob semantics. Nineteen
+focused native and text checks passed. In three balanced exact-proof runs
+per size and backend, large Rust measured 4.01 s against 4.44 s Python on
+the same source; before this change, Rust measured 4.54 s. Small medians
+were 0.88 s Rust and 0.81 s Python; investigate the small-run difference
+separately. No live pilot, installed hook change, or benchmark release claim.
+Confirm the small latency cause and the larger-sample advantage before
+selecting the next package; preserve proof, budget and source binding.
 
 **Current Rust reminder boundary.** On the intended f6154aa5 receiving source,
 canonical and both client Python projections emit the same exact payload for
