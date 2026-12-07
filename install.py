@@ -40,7 +40,8 @@ def _show_clients() -> None:
     print("Detection is informational; installation does not log in or run models.")
 
 
-def _run_selected(selected: tuple[str, ...], forwarded: list[str]) -> int:
+def _run_selected(selected: tuple[str, ...], forwarded: list[str], *,
+                  owned_skill_update: bool = False) -> int:
     dry_run = any(flag in forwarded for flag in ("--dry-run", "-DryRun"))
     preview = dry_run or (
         any(flag in forwarded for flag in ("--uninstall", "--materialize-legacy-skills"))
@@ -50,7 +51,8 @@ def _run_selected(selected: tuple[str, ...], forwarded: list[str]) -> int:
     for index, name in enumerate(selected):
         status = _run_production(name, forwarded)
         label = ("PREVIEW COMPLETE" if preview else "COMPLETE") if status == 0 else "STOPPED"
-        print(f"{name}: {label} ({status})")
+        if not owned_skill_update or status or preview:
+            print(f"{name}: {label} ({status})")
         if status:
             # Exit 2 can mean partial removal or invalid arguments. The
             # operation's own report establishes which; do not invent success.
@@ -97,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if options.sdk_python is not None or options.sdk_venv is not None:
         parser.error("--sdk-python and --sdk-venv require --sdk-setup.")
+    if any(arg.partition("=")[0] == "--update-owned-skill" for arg in forwarded):
+        if options.list_clients or (options.clients is not None and set(options.clients) != {"codex"}):
+            parser.error("An owned skill update is a separate Codex-only installation.")
+        return _run_selected(("codex",), forwarded, owned_skill_update=True)
     if options.list_clients:
         _show_clients()
         return 0

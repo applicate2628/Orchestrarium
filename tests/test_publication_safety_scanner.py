@@ -6432,3 +6432,156 @@ def test_binary_matcher_batches_preserve_complete_findings_and_reject_short_outp
             )
 
     asyncio.run(verify())
+
+
+def test_standalone_history_diagnostic_retains_verified_inactivity_budget(monkeypatch, capsys):
+    scanner = _load_canonical_scanner("_orche_standalone_inactivity_test")
+    root = Path("ordinary-diagnostic-fixture")
+    policy = SimpleNamespace(repository_digest=lambda repository: "fixture",
+                             C=lambda value: json.dumps(value, sort_keys=True).encode("ascii"))
+    observation = {"status": "captured", "repository": "fixture"}
+    selection = scanner.RangeSelection("origin", "destination", "source", "a" * 40, (),
+                                       destination_endpoint_sha256="b" * 64)
+    settled = scanner.ScanOutcome("clean", "range", selection=selection, coverage=object(),
+                                  history=SimpleNamespace(commit_ids=(), commit_set="c" * 64))
+    earlier = scanner.ScanOutcome("refusal", "range",
+                                  refusal=scanner._refusal("PS-MSG-READ", "reader"))
+
+    for state in ("settled", "expired-during-formatting", "earlier-refusal"):
+        with monkeypatch.context() as local:
+            tick = [10.0]
+            captures = []
+            refusals = []
+
+            def capture(actual_policy, actual_root, budget):
+                assert actual_policy is policy and actual_root == root
+                assert isinstance(budget, scanner._ScanInactivity)
+                captures.append(budget)
+                return observation, ()
+
+            def range_scan(remote, destination, finder, *, source_revision, scan_timeout, work_budget):
+                assert (remote, destination, source_revision, finder) == ("origin", "destination", "source", None)
+                assert work_budget is captures[0]
+                assert scan_timeout == 1.0
+                if state == "earlier-refusal":
+                    tick[0] = 12.0
+                    return earlier
+                tick[0] = 10.75
+                scanner._VerifiedWorkPhase("classified", budget=work_budget).step()
+                tick[0] = 11.25  # Past the original cutoff; the completed unit renewed it.
+                assert work_budget.remaining() == 0.5
+                return settled
+
+            def format_report(value, **kwargs):
+                if state == "expired-during-formatting":
+                    tick[0] = 11.75
+                return json.dumps(value, **kwargs)
+
+            def emit_refusal(outcome):
+                refusals.append(outcome)
+                return 2
+
+            local.setattr(scanner, "_SCAN_DEADLINE_SECONDS", 1.0)
+            local.setattr(scanner, "time", SimpleNamespace(monotonic=lambda: tick[0]))
+            local.setattr(scanner, "json", SimpleNamespace(dumps=format_report))
+            local.setattr(scanner, "_load_review_policy_module", lambda: policy)
+            local.setattr(scanner, "_capture_review_repository", capture)
+            local.setattr(scanner, "_scan_range", range_scan)
+            local.setattr(scanner, "_emit_outcome", emit_refusal)
+            status = scanner._emit_history_diagnostics(root, "origin", "destination", "source", None)
+            stdout = capsys.readouterr().out
+
+            if state == "earlier-refusal":
+                assert status == 2 and len(captures) == 1 and not stdout
+                assert len(refusals) == 1 and refusals[0] is earlier
+            else:
+                assert len(captures) == 2 and captures[0] is captures[1]
+                if state == "settled":
+                    assert status == 0 and not refusals
+                    parsed = json.loads(stdout)
+                    assert parsed["reportComplete"] is True and parsed["publicationAuthority"] is False
+                else:
+                    assert status == 2 and not stdout and len(refusals) == 1
+                    assert refusals[0].kind == "refusal"
+                    assert refusals[0].refusal.failure_id == "PS-MSG-READ-TIMEOUT"
+
+
+def test_standalone_range_selection_uses_remaining_time_for_each_loop_deadline(monkeypatch):
+    scanner = _load_canonical_scanner("_orche_range_selection_inactivity_test")
+    request = scanner.RangeRequest("origin", "refs/heads/ordinary", "HEAD")
+    tip, prior, blob = ("a" * 40, "b" * 40, "c" * 40)
+    object_format = scanner._SHA1_OBJECT_FORMAT
+    endpoint = "ordinary-fixture-receiver"
+    timeout = scanner._refusal("PS-MSG-READ-TIMEOUT", "deadline")
+    revisions = f"{tip}\n^{prior}\n".encode("ascii")
+    parents = ((tip, (prior,)),)
+    objects = (tip, blob)
+
+    for kind in ("inactivity", "fixed", "expired-in-setup"):
+        with monkeypatch.context() as local:
+            tick = [10.0]
+            clock = lambda: tick[0]
+            budget = 13.0 if kind == "fixed" else scanner._ScanInactivity(13.0, 3.0, clock=clock)
+            expired = kind == "expired-in-setup"
+            fake_loop = SimpleNamespace(time=lambda: 100.0)
+
+            def resolve(source, timeout_seconds, *, object_format):
+                assert source == request.source and timeout_seconds == 3.0
+                assert object_format is scanner._SHA1_OBJECT_FORMAT
+                tick[0] = 13.0 if expired else 10.5
+                return tip
+
+            async def choose(remote, *, deadline):
+                assert remote == request.remote
+                assert deadline == (100.0 if expired else 102.5)
+                tick[0] += 0.5
+                return timeout if expired else endpoint
+
+            async def read_graph(*args, **kwargs):
+                tick[0] = 11.5
+                return parents
+
+            remotes = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout="origin\n"))
+            choose_destination = mock.AsyncMock(side_effect=choose)
+            destination_oid = mock.AsyncMock(return_value=prior)
+            graph = mock.AsyncMock(side_effect=read_graph)
+            object_ids = mock.AsyncMock(return_value=objects)
+            local.setattr(scanner, "time", SimpleNamespace(monotonic=clock))
+            local.setattr(scanner, "asyncio", SimpleNamespace(get_running_loop=lambda: fake_loop))
+            local.setattr(scanner, "_run_range_git", remotes)
+            local.setattr(scanner, "_detect_git_object_format", mock.Mock(return_value=object_format))
+            local.setattr(scanner, "_graft_overlay_present", mock.Mock(return_value=False))
+            local.setattr(scanner, "_resolve_commit", resolve)
+            local.setattr(scanner, "_unique_push_destination", choose_destination)
+            local.setattr(scanner, "_remote_destination_oid", destination_oid)
+            local.setattr(scanner, "_read_parent_graph_bounded", graph)
+            local.setattr(scanner, "_read_git_oid_lines_bounded", object_ids)
+
+            selection = asyncio.run(scanner._range_selection(request, budget))
+            remotes.assert_called_once_with(["remote"], text=True, timeout=3.0)
+            choose_destination.assert_awaited_once_with(
+                request.remote, deadline=100.0 if expired else 102.5,
+            )
+            if expired:
+                assert selection is timeout
+                destination_oid.assert_not_awaited()
+                graph.assert_not_awaited()
+                object_ids.assert_not_awaited()
+                continue
+            destination_oid.assert_awaited_once_with(
+                endpoint, request.destination, deadline=102.5, object_format=object_format,
+            )
+            graph.assert_awaited_once_with(
+                scanner._range_git_argv("rev-list", "--parents", "--topo-order", "--stdin"),
+                deadline=102.0, object_format=object_format, input_bytes=revisions,
+            )
+            object_ids.assert_awaited_once_with(
+                scanner._range_git_argv("rev-list", "--objects", "--no-object-names", "--stdin"),
+                count_cap=scanner._MAX_OBJECTS, byte_cap=object_format.list_byte_cap(scanner._MAX_OBJECTS),
+                deadline=101.5, object_format=object_format, input_bytes=revisions,
+            )
+            assert isinstance(selection, scanner.RangeSelection)
+            assert (selection.tip, selection.destination_oid, selection.expected_oids) == (tip, prior, (tip,))
+            assert (selection.object_oids, selection.expected_parents, selection.prior_receiver_roots) == (
+                objects, parents, (prior,),
+            )

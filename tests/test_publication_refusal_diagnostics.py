@@ -31,6 +31,38 @@ class TestRefusalDiagnostics(unittest.TestCase):
     def setUpClass(cls):
         cls.gate = load_owner()
 
+    def test_unbound_remote_names_the_supported_next_action(self):
+        gate = self.gate
+        envelope = gate.PreflightResult(
+            "DEFER", "PFP-DENY-KNOWN", "RENDER_DENY",
+            failure_id="PGG-REMOTE-EXECUTION-UNBOUND",
+        )
+        with (
+            mock.patch.object(gate, "evaluate_heavy") as heavy,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            gate.compose_gate_result(envelope)
+        heavy.assert_not_called()
+        hook = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(hook["permissionDecision"], "deny")
+        reason = hook["permissionDecisionReason"]
+        self.assertTrue(
+            reason.startswith(
+                "PGG-REMOTE-EXECUTION-UNBOUND: This invocation did not send a push."
+            )
+        )
+        refusal = reason.index("do not retry through this unbound carrier")
+        target = reason.index("authorized execution context on the target machine")
+        verified = reason.index("verify the actual host, session, and repository there")
+        preview = reason.index("--target-local-push --dry-run")
+        self.assertLess(refusal, target)
+        self.assertLess(target, verified)
+        self.assertLess(verified, preview)
+        self.assertIn(
+            "NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH", reason
+        )
+        self.assertIn("A successful dry-run is not permission to push", reason)
+
     def test_field_orders_and_line_endings(self):
         g = self.gate
         for identifier in g._ScannerRefusalDenied._IDS:

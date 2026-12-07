@@ -344,11 +344,10 @@ not interchangeable. No runtime root cause is established by this plan.
   explicitly marks carried-over rankings `ASSUMPTION (UNVERIFIED)` after model
   changes. Requalification and measured preference are separate from permission
   and actual execution availability.
-- Kimi is explicit-only through fixed `kimi-code/k3`, for policy-admitted read work
-  or scoped engineering mapped to the existing external worker. It remains
-  independently verified, nonauthorizing and outside `auto`. Grok is a
-  classifier-only policy realization with execution unavailable, not an enabled
-  worker. The [external dispatch contract](../src.codex/skills/lead/external-dispatch.md)
+- Kimi is explicit-only: fixed `kimi-code/k3` for policy-admitted read-only work or scoped `external-worker` engineering.
+  Kimi results remain independently verified and nonauthorizing; Kimi stays outside `auto`.
+  Grok is classifier-only and unavailable for execution; no launch or probe is permitted.
+  The [external dispatch contract](../src.codex/skills/lead/external-dispatch.md)
   controls real paths. A native-profile comparator cannot automatically cover them.
 - [PR62](https://github.com/applicate2628/Orchestrarium/pull/62), merged on
   November 24, reconciled the `externalProvider` comment in

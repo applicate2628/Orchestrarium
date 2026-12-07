@@ -66,7 +66,9 @@ def test_vak_norm_download_and_reviews_do_not_assume_authority():
     assert "degree type" in norms and "effective date" in norms
     assert "Typical threshold" not in norms and "действ. ред." not in norms
     assert "permission-scoped reviewer" in text and "readiness remains unverified" in text
-    assert "only when DOCX output is requested" in text
+    workflow = " ".join(text.split())
+    assert "Run DOCX assembly only for a requested DOCX" in workflow
+    assert "Do not add a DOCX requirement for PDF, XLSX or HTML output alone" in workflow
 
 
 def test_near_collinear_orientation_fixture_exposes_roundoff():
@@ -109,4 +111,6 @@ def test_vak_one_verification_owner_no_tool_or_count_shortcut():
     assert "authorized independent reviewer" in discipline
     assert "Bash `grep`, not PowerShell" not in body + discipline + pipeline
     assert "edit the canonical `gen_*.js`" not in body
-    assert "selected DOCX toolchain" in body
+    workflow = " ".join(body.split())
+    assert "reuse the selected toolchain and its source of truth" in workflow
+    assert "keeping requested equations editable" in workflow

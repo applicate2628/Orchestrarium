@@ -16,6 +16,21 @@ The universal source is `scripts/universal-hooks/scripts/`. Run the existing `sc
 
 This is not admission for Remote Desktop Commander or another remote carrier. `PGG-REMOTE-EXECUTION-UNBOUND` remains in force. A wrapper command name, device/account field or caller-supplied token is not proof that an external evaluator is bound to the target host. Do not disguise a denied remote push as this entry. A supported target-local execution boundary or separately reviewed explicit transport admission remains necessary.
 
+This invocation did not send a push or approve another route. First enter an
+authorized execution context on the target machine and verify the actual host,
+session, and repository there. Only then use that installation's interpreter
+and gate to preview the exact transfer:
+
+    python "PATH_TO_INSTALLED_GATE" --target-local-push --dry-run "ABSOLUTE_REPOSITORY" NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH
+
+Use the verified interpreter for that installation in place of `python` if
+needed. Substitute the exact repository, configured remote, full source object
+ID, and destination. Preview contacts the configured receiver but does not
+update its refs. A successful preview is not authorization. A physical console
+is not required; a connection alone does not authorize an execution context.
+If that context cannot be verified, stop. Do not retry through the refused
+carrier or retry automatically.
+
 ## Verification evidence
 
 Unit coverage includes exact argv dispatch, malformed arguments, native qualification refusal, Git identity/PATH drift, failure propagation, old-entry compatibility and rejection of nested/decorated DIRECT_ARGV provenance. A real isolated Linux test used a synthetic sender and local bare receiver: clean content produced fresh V3/V4 receipts and the exact requested destination object; a synthetic machine-path finding stopped the callback and left the receiver unchanged. No network, model or production repository was used. Windows receiving was independently repeated on 2026-11-11 with Git 2.56.0.windows.4, both a full Python 3.15 runtime and the candidate bundled minimal Python: clean transfer produced fresh V3/V4 results and the exact requested receiver OID; a following synthetic machine-path finding was refused and left the receiver unchanged. These isolated source-entry tests do not establish remote-carrier admission, installed hook dispatch, deployment readiness, or eliminate all filesystem replacement races.

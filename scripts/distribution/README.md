@@ -3,7 +3,7 @@
 The optional builder packages the existing installers and an independently
 qualified standalone CPython runtime. It does not fetch Python, run a package
 manager, activate a provider, or install either client. The ordinary source
-installer is unchanged and does not require this bundle.
+installer does not require this bundle.
 
 ## SDK integration boundary
 
@@ -63,7 +63,13 @@ Ordinary source installs do not use these notice trees.
 
 Invoke the local builder with --runtime, --runtime-evidence, --target, --release,
 and --output. Prepare all inputs independently before assembly. The destination
-must be new, and no operation changes the existing source or runtime inputs.
+must be new, and assembly does not change the source or runtime inputs.
+
+To assemble the exact committed release source, add `--source REPOSITORY` and
+`--source-commit COMMIT_ID`. This uses the selected Git archive, not uncommitted
+checkout changes, and validates the archived provider projections before
+creating the bundle. The output must be outside the source repository and
+runtime. Omit `--source-commit` for ordinary directory-based local assembly.
 
 Launch the bundle with its generated shell or PowerShell entry. The launcher
 checks bundle-relative identity and evidence consistency before passing arguments
@@ -72,6 +78,19 @@ an argument sequence without a shell, waits, and returns the child exit status.
 Applying an installation requires explicit
 --retain-to ABSOLUTE_DIRECTORY or --permanent-runtime; retain the selected
 interpreter while installed hooks reference it.
+
+### Detached payload seal
+
+From a trusted source checkout, `python scripts/distribution/build.py
+seal-payload BUNDLE` writes the exact complete payload seal to standard output.
+Save those bytes unchanged to a separate file outside the settled bundle.
+Give the receiver the expected SHA-256 through an independently trusted
+handoff tied to the selected release. Do not derive it from the received seal.
+
+The receiver runs `python scripts/distribution/build.py verify-payload BUNDLE
+SEAL EXPECTED_SHA256` from a trusted verifier checkout. This checks the detached
+seal bytes and the complete bundle without executing it. A matching seal does
+not authenticate its producer, install a pack, or qualify a native run.
 
 ### Optional Windows x64 publication matcher
 
@@ -96,6 +115,34 @@ A passing package check is not build provenance, publisher authentication,
 dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
+
+### Optional Windows x64 private retention
+
+A Windows x64 build may include an independently qualified retained-copy module
+and its notices. Supply all four producer inputs: `--retained-copy FILE`,
+`--retained-copy-sha256 SHA256`, `--retained-copy-notices FILE`, and
+`--retained-copy-notices-sha256 SHA256`. Manifest version 6 binds the selected
+copy component. Without it, the ordinary version 3 and matcher version 4
+formats and retention commands stay unchanged.
+
+The optional launcher operation is separate from installation:
+
+```powershell
+.\orche.ps1 --retain-private-slot PREPARATION_NEW_DIR RECEIVER_NEW_DIR DETACHED_SEAL EXPECTED_SHA256
+```
+
+All three path arguments must be ordinary absolute Windows drive paths on
+direct local volumes. Universal Naming Convention (UNC) paths, mapped drives
+and substituted drives are not accepted. The preparation and receiver
+directories must be absent, on two distinct supported local volumes, and
+under existing private parents owned by the current user outside the original
+bundle. The detached seal must be an ordinary file on a direct local drive;
+it does not need a third volume. Use the independently received expected
+digest, as above. The operation creates a verified retained copy without moving the
+original bundle, installing a pack, or registering hooks. It accepts no
+installer options. Preserve any reported incomplete private attempt for
+diagnosis. An isolated source fixture is not native qualification for the
+exact assembled bundle or a working profile.
 
 ## Shared Codex hook file
 
@@ -176,3 +223,5 @@ to cover the risk; it is not a dependency of this installer.
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.
+- NTFS: New Technology File System, a native Windows filesystem.
+- SHA-256: the 256-bit Secure Hash Algorithm used for content digests.

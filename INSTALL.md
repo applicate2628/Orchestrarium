@@ -413,7 +413,7 @@ The bundle's `orche` shell entry or `orche.ps1` Windows entry invokes only its
 bundled Python and shared `launch.py`. All manifest paths are relative to the
 bundle, independent of caller CWD. The shared entry rejects a missing/mismatched
 interpreter/target and normalizes Python-specific environment for child processes;
-there is no system-Python fallback. It delegates to the unchanged pack installer:
+there is no system-Python fallback. It delegates to the existing pack installer:
 
 ```sh
 ./orche --clients codex --target /path/to/project --allow-unsafe-target --dry-run
@@ -442,6 +442,10 @@ explicit re-registration; relative archive paths alone do not make that safe.
 Automatic retained-release placement, remote authenticity verification and npm/irm
 acquisition are not implemented. Do not use this as an authenticated internet
 bootstrap.
+
+See the [distribution guide](scripts/distribution/README.md) for assembly from
+a committed source, independent payload verification, and the optional Windows
+private retention route. None of those operations installs a pack.
 
 Local assembly and retention require verified, quiescent source/runtime trees and
 an exclusively controlled destination-parent hierarchy throughout copying and
@@ -645,6 +649,34 @@ Notes:
 - If a repo-local lane policy explicitly asks for consultant input at closeout, it follows the configured `consultantMode`. `consultantMode: disabled` waives consultant closeout instead of blocking the batch, and any requested consultant sweep stays advisory-only rather than replacing review or human gates.
 - The design-panel technique installs as `$HOME/.agents/skills/design-panel/` (global) or `<project>/.agents/skills/design-panel/` (project), source `src.codex/skills/design-panel/`. No dedicated panel-state validator is installed; the pack validator checks only file presence and invariant markers (`DP1`-`DP8`).
 - Validation commands: `python src.codex/skills/lead/scripts/validate-skill-pack.py` or its POSIX launcher `bash src.codex/skills/lead/scripts/validate-skill-pack.sh`.
+
+### Update one already owned global Codex skill
+
+Use the selected-skill route to preview a hotfix without reinstalling the pack.
+For example, from the intended source version:
+
+```sh
+python install.py --clients codex --global --update-owned-skill vak-dissertation-review --dry-run
+```
+
+This operation selects one existing non-Lead skill in the global Codex pack.
+Both the managed-member and provider ownership receipts must match the installed
+files. The update must keep the same managed paths and file types. Missing or
+changed ownership evidence, modified managed files, a changed layout, or a
+legacy client still using the shared storage cause refusal before installed
+changes. This route does not adopt or migrate an installation.
+
+A supported global `~/.agents` directory link, including one to a synchronized
+location, uses the same path binding as a full install and is preserved. The
+resolved `skills` directory, selected skill, `.codex` receipt root and packaged
+skill must still satisfy the ordinary-path checks.
+
+After preview, stop affected readers and writers before applying the same
+command without `--dry-run`. An already current skill is a no-op. An update
+touches only the selected managed skill and its two ownership receipts; user
+files, other skills, settings, hooks and trust are not updated. `RESULT: OK`
+does not restart Codex or prove live skill discovery. Isolated fixture checks
+are not acceptance of a particular package or working profile.
 
 ## Claude Code install details
 

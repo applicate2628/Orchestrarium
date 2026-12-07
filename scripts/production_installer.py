@@ -846,6 +846,8 @@ def _parser(provider: str) -> argparse.ArgumentParser:
             ".codex/skills/NAME tree or absolute directory link"
         ),
     )
+    parser.add_argument("--update-owned-skill", action="append", default=[], metavar="NAME",
+                        help="Global Codex only: update one already owned non-Lead skill and its receipts")
     parser.add_argument("--dry-run", "-DryRun", action="store_true")
     parser.add_argument("--allow-unsafe-target", "-AllowUnsafeTarget", action="store_true")
     parser.add_argument("--no-hypothesis-hook", "-NoHypothesisHook", action="store_true")
@@ -2330,6 +2332,7 @@ SLICE_A_FAILURE_IDS = frozenset(
         "E_CANONICAL_SKILL_ADOPTION_REQUIRED",
         "E_CANONICAL_LEAD_STAGE_INVALID",
         "E_CANONICAL_LEAD_POSTWRITE",
+        "E_CANONICAL_SKILLS_RECEIPT_DRIFT",
         "E_HOOK_INVENTORY_TARGET_INVALID",
         "E_HOOK_HEALTH_FAILED",
         "E_GLOBAL_HOME_AMBIGUOUS",
@@ -8735,7 +8738,7 @@ def _canonical_skill_snapshot_paths(
     target: Path, plan: _CanonicalSkillsPlan,
 ) -> tuple[Path, ...]:
     """Snapshot selected Orchestrarium owners, not their shared container."""
-    paths = {target / "lead"}  # Final manifest is always received from the transaction.
+    paths = set() if plan.stage is None else {target / "lead"}
     selected_members = {skill.name for skill in plan.skills if skill.managed_before is not None}
     for skill in plan.skills:
         root = target / skill.name
@@ -10122,7 +10125,7 @@ class _LeadReceiptPlan:
 
 @dataclass(frozen=True)
 class _CanonicalSkillsPlan:
-    stage: _CanonicalLeadStage
+    stage: _CanonicalLeadStage | None
     skills: tuple[_CanonicalSkillPlan, ...]
     transport_stage: _ClaudeTransportProjectionStage | None
     lead_receipt: _LeadReceiptPlan | None = None
@@ -10135,7 +10138,7 @@ class _CanonicalSkillsPlan:
 
 def _plan_canonical_skill_members(
     skill: _CanonicalSkillPlan, installed: Path, managed_before: tuple[tuple[str, str], ...],
-    selected: tuple[str, ...] | None,
+    selected: tuple[str, ...] | None, *, require_source_binding: bool = False,
 ) -> _CanonicalSkillPlan:
     """Derive the one B/S/D transition; physical extras supply no ownership."""
     if _tree_sha256(installed, ignore_runtime_cache=True) != skill.installed_digest:
@@ -10144,7 +10147,15 @@ def _plan_canonical_skill_members(
     observed = dict(_stage_tree_manifest(installed, ignore_runtime_cache=True))
     if any(observed.get(relative) != value for relative, value in before.items()):
         raise ValueError(f"E_CANONICAL_SKILLS_RECEIPT_DRIFT: {skill.name}")
-    source = dict(_stage_tree_manifest(skill.source, ignore_runtime_cache=True))
+    try:
+        source_manifest = _stage_tree_manifest(skill.source, ignore_runtime_cache=True)
+    except FileNotFoundError as exc:
+        if not require_source_binding:
+            raise
+        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify", exc) from exc
+    if require_source_binding and _tree_manifest_sha256(source_manifest) != skill.source_digest:
+        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify", "source manifest")
+    source = dict(source_manifest)
     _validate_nonlead_members(source)
     if selected is None:
         names = set(before) | set(source)
@@ -10195,8 +10206,18 @@ def _plan_canonical_skill_members(
         source_paths.update(parent for parent in candidate.parents if parent == skill.source or skill.source in parent.parents)
         if value is not None:
             source_paths.add(candidate)
-    source_witnesses = tuple((path, _InstallTransaction._capture_node(path))
-                             for path in sorted(source_paths) if path.exists())
+    try:
+        source_witnesses = tuple((path, _InstallTransaction._capture_node(path))
+                                 for path in sorted(source_paths) if path.exists())
+    except FileNotFoundError as exc:
+        if not require_source_binding:
+            raise
+        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify", exc) from exc
+    if require_source_binding:
+        required_source = {skill.source, *(skill.source / relative
+                                         for relative, value in selection if value is not None)}
+        if not required_source.issubset(path for path, _node in source_witnesses):
+            raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify", "source selection unavailable")
     for path, node in source_witnesses:
         if path == skill.source:
             continue
@@ -10801,11 +10822,12 @@ def _assert_canonical_skills_plan_current(
         finally:
             shutil.rmtree(restaged.path, ignore_errors=True)
     if plan.nonlead_expected is not None:
-        assert plan.nonlead_source is not None
-        names = {path.name for path in plan.nonlead_source.iterdir()
-                 if path.name != "lead" and path.is_dir() and not path.is_symlink()}
-        if plan.member_selection is None and names != {name for name, _digest in plan.nonlead_expected}:
-            raise ValueError("E_CANONICAL_SKILLS_RECEIPT_DRIFT: source membership preflight drift")
+        if plan.stage is not None or plan.member_selection is None:
+            assert plan.nonlead_source is not None
+            names = {path.name for path in plan.nonlead_source.iterdir()
+                     if path.name != "lead" and path.is_dir() and not path.is_symlink()}
+            if plan.member_selection is None and names != {name for name, _digest in plan.nonlead_expected}:
+                raise ValueError("E_CANONICAL_SKILLS_RECEIPT_DRIFT: source membership preflight drift")
         if _read_nonlead_receipt(target / _NONLEAD_RECEIPT_NAME) != plan.nonlead_receipt:
             raise ValueError("E_CANONICAL_SKILLS_RECEIPT_DRIFT: preflight drift")
     if plan.transport_stage is not None:
@@ -10827,6 +10849,15 @@ def _assert_canonical_skills_plan_current(
                     _InstallTransaction._image_matches(target / "lead", dict(predecessor.canonical_state))
                     or _same_transaction_lead_update(plan, target, transaction))):
                 raise ValueError("E_TRANSPORT_PROJECTION_PARITY: predecessor root or tree drift")
+
+
+def _canonical_nonlead_receipt_payload(plan: _CanonicalSkillsPlan) -> bytes:
+    assert plan.nonlead_expected is not None
+    entries = {name: ({"members": dict(value)} if isinstance(value, tuple) else value)
+               for name, value in plan.nonlead_expected}
+    schema = (_NONLEAD_MEMBER_RECEIPT_SCHEMA if plan.nonlead_receipt is not None
+              and plan.nonlead_receipt.schema == _NONLEAD_MEMBER_RECEIPT_SCHEMA else None)
+    return _nonlead_receipt_bytes(entries, schema=schema)
 
 
 def _apply_canonical_skills_plan(
@@ -10859,6 +10890,7 @@ def _apply_canonical_skills_plan(
         if skill.managed_before is not None:
             assert skill.selection is not None and skill.managed_after is not None
             before = dict(skill.managed_before)
+            source_nodes = dict(skill.source_witnesses) if plan.stage is None else None
             relative_root = target_relative / skill.name
             if owner.dry_run:
                 pending = sum(before.get(relative) != value
@@ -10882,11 +10914,15 @@ def _apply_canonical_skills_plan(
                     # A container is a witness, never recursive deletion authority.
                     if before.get(relative) != "directory":
                         owner.remove_exact_file(member, before[relative])
-                elif relative in before:
-                    owner.migrate_exact_file(member, before[relative], (skill.source / relative).read_bytes(),
-                                             retention_parent=target_relative.parent)
                 else:
-                    owner.create_file(member, (skill.source / relative).read_bytes())
+                    source = skill.source / relative
+                    payload = (source.read_bytes() if source_nodes is None else
+                               _InstallTransaction._image_file_bytes(source, source_nodes.get(source)))
+                    if relative in before:
+                        owner.migrate_exact_file(member, before[relative], payload,
+                                                 retention_parent=target_relative.parent)
+                    else:
+                        owner.create_file(member, payload)
             if not owner.dry_run:
                 _assert_canonical_member_state(skill, target / skill.name, after=True, transaction=owner.transaction)
             continue
@@ -10965,11 +11001,7 @@ def _apply_canonical_skills_plan(
                     raise ValueError("E_LEGACY_TREE_WITNESS_UNAVAILABLE: " + name)
         if _read_nonlead_receipt(target / _NONLEAD_RECEIPT_NAME) != plan.nonlead_receipt:
             raise ValueError("E_CANONICAL_SKILLS_RECEIPT_DRIFT: before receipt effect")
-        expected_entries = {name: ({"members": dict(value)} if isinstance(value, tuple) else value)
-                            for name, value in plan.nonlead_expected}
-        schema = (_NONLEAD_MEMBER_RECEIPT_SCHEMA if plan.nonlead_receipt is not None
-                  and plan.nonlead_receipt.schema == _NONLEAD_MEMBER_RECEIPT_SCHEMA else None)
-        payload = _nonlead_receipt_bytes(expected_entries, schema=schema)
+        payload = _canonical_nonlead_receipt_payload(plan)
         relative = target_relative / _NONLEAD_RECEIPT_NAME
         prior_receipt = plan.nonlead_receipt
         if owner.dry_run and (prior_receipt is None or prior_receipt.payload != payload):
@@ -12700,6 +12732,23 @@ def _linked_runtime_subroots_module(root: Path):
         "orchestrarium_linked_runtime_subroots",
         root / "scripts" / "linked_runtime_subroots.py",
     )
+
+
+def _canonical_agents_binding(root: Path, logical_root: Path, mode: str) -> tuple[Path, Any | None]:
+    """Select the same canonical storage for full and selected installation."""
+    if mode != "global":
+        return logical_root, None
+    authority = _linked_runtime_subroots_module(root).LinkedRuntimeSubrootAuthority.bind(
+        logical_root, scope=mode, trusted_global_roots=(logical_root,))
+    return (authority.resolved_root, authority) if authority is not None else (logical_root, None)
+
+
+def _canonical_agents_writer(authority, default: _CreateOnlyMutablePath) -> _CreateOnlyMutablePath:
+    if authority is None:
+        return default
+    return _CreateOnlyMutablePath(
+        authority.resolved_root, default.transaction,
+        dry_run=default.dry_run, linked_authority=authority)
 
 
 def _resolve_global_claude_linked_subroot(
@@ -14716,6 +14765,15 @@ def _apply_selected_replacement(
     batch.received[key] = node
 
 
+def _publish_bound_provider_receipt(owner, receipt, node, parents, before, payload):
+    if owner._assert_bound_file(receipt, node, parents) != before:
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt preimage")
+    if payload != before:
+        owner.replace_exact_file(receipt.relative_to(owner.anchor),
+                                 hashlib.sha256(before).hexdigest(), payload)
+    return _admitted_mutation_image(owner.transaction, receipt).get(receipt)
+
+
 def _record_selected_provider_receipt(batch: _SelectedProviderUpdates) -> None:
     owner, transaction = batch.owner, batch.owner.transaction
     if owner.dry_run:
@@ -14755,13 +14813,8 @@ def _record_selected_provider_receipt(batch: _SelectedProviderUpdates) -> None:
         if owner._assert_fresh_file(created[0]) != payload:
             raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt creation readback")
     else:
-        if owner._assert_bound_file(batch.receipt, batch.receipt_node,
-                                    batch.receipt_parents) != batch.receipt_before:
-            raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt preimage")
-        if payload != batch.receipt_before:
-            owner.replace_exact_file(batch.receipt.relative_to(owner.anchor),
-                                     hashlib.sha256(batch.receipt_before).hexdigest(), payload)
-        receipt_after = _admitted_mutation_image(transaction, batch.receipt).get(batch.receipt)
+        receipt_after = _publish_bound_provider_receipt(
+            owner, batch.receipt, batch.receipt_node, batch.receipt_parents, batch.receipt_before, payload)
     for key, selected in batch.items.items():
         _assert_selected_replacement(selected, selected.owner, batch.received[key], batch.provider)
     for witness in fresh.values():
@@ -14773,6 +14826,129 @@ def _record_selected_provider_receipt(batch: _SelectedProviderUpdates) -> None:
         actual = owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)
     if actual != payload:
         raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")
+
+
+def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
+    """Update one existing, jointly receipted Codex skill without a pack install."""
+    if not _safe_nonlead_name(name) or len(name) > 128:
+        raise ValueError("E_CANONICAL_SKILLS_RECEIPT_INVALID: selected skill name")
+    home = _resolve_global_home()
+    target = home / ".codex"
+    agents, authority = _canonical_agents_binding(root, home / ".agents", "global")
+    skills = agents / "skills"
+    source = root / "src.codex" / "skills"
+    installed = skills / name
+    factory = next((path for path in source.iterdir() if path.name == name), None)
+    if (factory is None or any(_contains_reparse(path) or not path.is_dir()
+                               for path in (target, skills, installed, factory))):
+        raise ValueError("E_CANONICAL_SKILLS_RECEIPT_INVALID: ordinary selected roots required")
+    _require_provider_copy_isolation(root, "codex", "global", target, None)
+    codec = _provider_ownership_module(root)
+    map_path, receipt = skills / _NONLEAD_RECEIPT_NAME, target / codec.RECEIPT_NAME
+    read_transaction = _InstallTransaction([], enabled=False)
+    read_owner = _CreateOnlyMutablePath(home, read_transaction, dry_run=True)
+    skills_reader = _canonical_agents_writer(authority, read_owner)
+    bindings = _provider_payload_bindings(
+        "codex", "global", target, read_transaction, (skills_reader,))
+    prior = _read_nonlead_receipt(map_path)
+    before_members = dict(prior.entries).get(name) if prior is not None else None
+    if (prior is None or prior.native_node is None or prior.schema != _NONLEAD_MEMBER_RECEIPT_SCHEMA
+            or not isinstance(before_members, tuple)):
+        raise ValueError("E_CANONICAL_SKILLS_RECEIPT_INVALID: selected member receipt required")
+    if _contains_reparse(receipt) or not receipt.is_file() or receipt.stat().st_size > codec.MAX_BYTES:
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected provider receipt required")
+    receipt_node = _InstallTransaction._capture_node(receipt)
+    receipt_parents = read_owner._file_parent_identities(receipt)
+    map_parents = skills_reader._file_parent_identities(map_path)
+    receipt_before = read_owner._assert_bound_file(receipt, receipt_node, receipt_parents)
+    record = codec.decode_record(receipt_before, "codex", "global")
+    if record.get("layout") != codec.LAYOUT:
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: ordinary provider layout required")
+
+    observed = _tree_sha256(installed, ignore_runtime_cache=True)
+    intended = _tree_sha256(factory, ignore_runtime_cache=True)
+    if observed is None or intended is None:
+        raise ValueError("E_CANONICAL_SKILLS_RECEIPT_DRIFT: selected tree")
+    member = _plan_canonical_skill_members(
+        _CanonicalSkillPlan(name, factory, intended, observed, None, True),
+        installed, before_members, None, require_source_binding=True)
+    before, after = dict(before_members), dict(member.managed_after)
+    if (before.keys() != after.keys()
+            or any((value == "directory") != (after[key] == "directory")
+                   for key, value in before.items())):
+        raise ValueError("E_CANONICAL_SKILLS_RECEIPT_INVALID: selected shape changed")
+    expected = tuple((key, member.managed_after if key == name else value)
+                     for key, value in prior.entries)
+    plan = _CanonicalSkillsPlan(None, (member,), None,
+        nonlead_receipt=prior, nonlead_expected=expected, nonlead_source=source,
+        member_selection=((name, tuple(before)),))
+    map_after = _canonical_nonlead_receipt_payload(plan)
+    map_key = _provider_payload_path(map_path, bindings, logical=True).relative_to(home).as_posix()
+    if record["files"].get(map_key) != hashlib.sha256(prior.payload).hexdigest():
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected member receipt mismatch")
+    installed_nodes, source_nodes = dict(member.installed_witnesses), dict(member.source_witnesses)
+    outcomes = []
+    for member_path, digest in before_members:
+        path = installed / member_path
+        relative = _provider_payload_path(path, bindings, logical=True).relative_to(home).as_posix()
+        if digest == "directory":
+            if relative not in record.get("directories", ()):
+                raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected member directory")
+            continue
+        if record["files"].get(relative) != digest:
+            raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected member preimage")
+        if digest != after[member_path]:
+            staged = factory / member_path
+            outcomes.append(_ReceiptOutcome(relative, "file",
+                _InstallTransaction._image_file_bytes(path, installed_nodes[path]),
+                _InstallTransaction._image_file_bytes(staged, source_nodes.get(staged),
+                    bytes_changed_message="E_CANONICAL_SKILLS_RECEIPT_DRIFT: source bytes")))
+    pending = len(outcomes)
+    if pending:
+        outcomes.append(_ReceiptOutcome(map_key, "file", prior.payload, map_after))
+    delta = _plan_receipt_changes(receipt_before, "codex", "global",
+                                 tuple(outcomes), _markdown_document_context)
+    if {item.path: item.route for item in delta.artifacts} != {
+            outcome.path: "recorded-proposal" for outcome in outcomes}:
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt proposal")
+    receipt_after = _serialize_receipt_delta(receipt_before, delta)
+
+    def assert_receipts(owner, skills_owner, aggregate_node, nonlead_node, aggregate_bytes, nonlead_bytes):
+        if (owner._assert_bound_file(receipt, aggregate_node, receipt_parents) != aggregate_bytes
+                or skills_owner._assert_bound_file(map_path, nonlead_node, map_parents) != nonlead_bytes):
+            raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")
+
+    if dry_run or not pending:
+        _assert_canonical_skills_plan_current(
+            plan, skills, root=root, claude_transport_root=None, dry_run=True)
+        assert_receipts(read_owner, skills_reader, receipt_node, prior.native_node, receipt_before, prior.payload)
+        if dry_run:
+            print(f"RESULT: DRY-RUN complete ({pending} selected skill files; no installed changes).")
+        else:
+            print("RESULT: OK - selected skill and receipts already current.")
+        return 0
+
+    paths = (*_canonical_skill_snapshot_paths(skills, plan), receipt)
+    if authority is not None:
+        authority.assert_current()
+    transaction = _InstallTransaction(paths, enabled=True)
+    try:
+        with transaction:
+            owner = _CreateOnlyMutablePath(home, transaction, dry_run=False)
+            skills_owner = _canonical_agents_writer(authority, owner)
+            assert_receipts(owner, skills_owner, receipt_node, prior.native_node, receipt_before, prior.payload)
+            _apply_canonical_skills_plan(plan, skills, skills_owner, root=root)
+            final_node = _publish_bound_provider_receipt(
+                owner, receipt, receipt_node, receipt_parents, receipt_before, receipt_after)
+            _assert_canonical_member_state(member, installed, after=True, transaction=transaction)
+            assert_receipts(owner, skills_owner, final_node, _admitted_mutation_image(transaction, map_path).get(map_path),
+                            receipt_after, map_after)
+            transaction.commit()
+    except BaseException as exc:
+        applied = "commit-requested" if transaction.committed else False
+        return _finish_install_result("codex", target, dry_run, applied, exc, None)
+    print(f"RESULT: OK - updated {pending} selected skill files and their receipts.")
+    return 0
 
 def _finish_install_result(provider, target, dry_run, applied, primary, cleanup_error) -> int:
     """Receive terminal status after cleanup; no storage or rollback operation."""
@@ -15018,6 +15194,18 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.update_owned_skill:
+        defaults = vars(_parser(provider).parse_args([]))
+        allowed = {"global_install", "update_owned_skill", "dry_run"}
+        if (provider != "codex" or not args.global_install or len(args.update_owned_skill) != 1
+                or any(value != defaults[key] for key, value in vars(args).items() if key not in allowed)):
+            print("FAIL: --update-owned-skill is a separate global Codex operation.", file=sys.stderr)
+            return 1
+        try:
+            return _update_owned_skill(_repo_root(Path(__file__)), args.update_owned_skill[0],
+                                       dry_run=args.dry_run)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return _finish_install_result(provider, None, args.dry_run, False, exc, None)
     if args.reviewed_hook_snapshot is not None or args.reviewed_hook_snapshot_sha256 is not None:
         defaults = vars(_parser(provider).parse_args([]))
         allowed = {"reviewed_hook_snapshot", "reviewed_hook_snapshot_sha256", "apply", "dry_run"}
@@ -15148,17 +15336,8 @@ def install(provider: str, argv: list[str] | None = None) -> int:
         # canonical in src.codex/skills; no installed peer is a materialization owner.
         canonical_agents_root = (target if provider == "claude" else
             target.parent / ".agents" if mode == "global" else project / ".agents")
-        canonical_agents_authority: Any | None = None
-        if mode == "global":
-            canonical_agents_authority = _linked_runtime_subroots_module(
-                root
-            ).LinkedRuntimeSubrootAuthority.bind(
-                canonical_agents_root,
-                scope="global",
-                trusted_global_roots=(canonical_agents_root,),
-            )
-            if canonical_agents_authority is not None:
-                canonical_agents_root = canonical_agents_authority.resolved_root
+        canonical_agents_root, canonical_agents_authority = _canonical_agents_binding(
+            root, canonical_agents_root, mode)
         canonical_skills_target = canonical_agents_root / "skills"
         claude_link_authorities: tuple[Any, ...] = ()
         codex_agents_authority: Any | None = None
@@ -15563,16 +15742,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             claude_skills_owner: _CreateOnlyMutablePath | None = None
             claude_commands_owner: _CreateOnlyMutablePath | None = None
             codex_agents_owner: _CreateOnlyMutablePath | None = None
-            canonical_skills_owner = (
-                _CreateOnlyMutablePath(
-                    canonical_agents_authority.resolved_root,
-                    transaction,
-                    dry_run=args.dry_run,
-                    linked_authority=canonical_agents_authority,
-                )
-                if canonical_agents_authority is not None
-                else create_only
-            )
+            canonical_skills_owner = _canonical_agents_writer(canonical_agents_authority, create_only)
             owned_peer_transport_owner = create_only
             if owned_peer_transport_authority is not None:
                 owned_peer_transport_owner = _CreateOnlyMutablePath(

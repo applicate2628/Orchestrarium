@@ -441,6 +441,14 @@ _SUPPORTED_OBJECT_FORMATS = {
 }
 
 
+def _git_object_oid(algorithm: str, object_type: str, raw: bytes) -> str:
+    """Hash the canonical Git frame without copying its already-owned payload."""
+    header = f"{object_type} {len(raw)}\0".encode("ascii")
+    digest = hashlib.new(algorithm, header)
+    digest.update(raw)
+    return digest.hexdigest()
+
+
 @dataclass(frozen=True)
 class RangeRequest:
     remote: str
@@ -1659,13 +1667,36 @@ class _TextObservation:
         )
 
 
+_TEXT_LINE_FRAME_CHARS = 256 * 1024
+
+
 def _text_lines(text: str) -> Iterator[tuple[int, int, str]]:
-    """Keep original character coordinates across every splitlines separator."""
-    offset = 0
-    for number, segment in enumerate(text.splitlines(keepends=True), 1):
-        pieces = segment.splitlines()
-        yield number, offset, pieces[0] if pieces else ""
-        offset += len(segment)
+    """Yield complete logical lines with their original character coordinates."""
+    size = len(text)
+    frame_start = line_start = 0
+    number = 1
+    while frame_start < size:
+        # Bound only the temporary splitlines list, not the logical line width.
+        frame_end = min(frame_start + _TEXT_LINE_FRAME_CHARS, size)
+        if frame_end < size and text.startswith("\r\n", frame_end - 1):
+            frame_end += 1
+        segment_start = frame_start
+        for line in text[frame_start:frame_end].splitlines():
+            line_end = segment_start + len(line)
+            if line_end == frame_end:
+                # The last fragment has no terminator. Keep its original offset
+                # rather than retaining or joining fragments of a long line.
+                del line
+                break
+            if line_start != segment_start:
+                line = text[line_start:line_end]
+            yield number, line_start, line
+            number += 1
+            separator_width = 2 if text.startswith("\r\n", line_end) else 1
+            segment_start = line_start = line_end + separator_width
+        frame_start = frame_end
+    if line_start < size:
+        yield number, line_start, text[line_start:]
 
 
 def _selected_text_lines(text: str, path: str, subject_kind: str) -> Iterator[tuple[int, int, str]]:
@@ -2119,8 +2150,7 @@ def build_review_occurrences(raw: bytes, path: bytes, *, object_format: str,
                                          machine_path_lines=machine_path_lines)
     if not analysis["complete"] or analysis["refusal"] is not None or analysis["unresolved"]:
         raise ValueError("incomplete-review-candidates")
-    header = b"blob " + str(len(raw)).encode("ascii") + b"\0"
-    blob_oid = hashlib.new(object_format, header + raw).hexdigest()
+    blob_oid = _git_object_oid(object_format, "blob", raw)
     occurrences = []
     for row in analysis["candidates"]:
         candidate = row["candidate"]
@@ -3925,7 +3955,7 @@ def _revision_stdin(roots: tuple[str, ...], exclusions: tuple[str, ...]) -> byte
 
 async def _range_selection(
     request: RangeRequest,
-    deadline: float | None = None,
+    deadline: float | _ScanInactivity | None = None,
     *,
     history_index: "_HistoryIndex | None" = None,
     compact_graph: bool = False,
@@ -3975,7 +4005,7 @@ async def _range_selection(
     except (OSError, ValueError):
         return _refusal("PS-MSG-RANGE", "destination")
     loop_deadline = asyncio.get_running_loop().time() + max(
-        0.0, deadline - time.monotonic()
+        0.0, _time_left(deadline)
     )
     push_destination = await _unique_push_destination(
         request.remote, deadline=loop_deadline
@@ -4012,7 +4042,7 @@ async def _range_selection(
     parent_graph = await _read_parent_graph_bounded(
         _range_git_argv("rev-list", "--parents", "--topo-order", "--stdin"),
         deadline=asyncio.get_running_loop().time()
-        + max(0.0, deadline - time.monotonic()),
+        + max(0.0, _time_left(deadline)),
         object_format=object_format,
         input_bytes=revisions,
     )
@@ -4024,7 +4054,7 @@ async def _range_selection(
         count_cap=_MAX_OBJECTS,
         byte_cap=object_format.list_byte_cap(_MAX_OBJECTS),
         deadline=asyncio.get_running_loop().time()
-        + max(0.0, deadline - time.monotonic()),
+        + max(0.0, _time_left(deadline)),
         object_format=object_format,
         input_bytes=revisions,
     )
@@ -5755,8 +5785,7 @@ async def _acquire_indexed_history(
         if result.returned_oid != oid:
             return _refusal("PS-MSG-COVERAGE", "object-identity")
         if native:
-            actual_oid = hashlib.new(selection.object_format.name,
-                                     f"{result.object_type} {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest()
+            actual_oid = _git_object_oid(selection.object_format.name, result.object_type, result.raw)
             if actual_oid != oid:
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             coverage_recorder.record(CoverageEvent.ACQUIRED, oid)
@@ -5825,8 +5854,7 @@ async def _acquire_indexed_history(
         elif result.object_type == "tree":
             retain_tree(oid, result.raw)
         elif result.object_type == "blob":
-            if not native and hashlib.new(selection.object_format.name,
-                                          f"blob {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid:
+            if not native and _git_object_oid(selection.object_format.name, "blob", result.raw) != oid:
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             # Only the raw receipt path retains the full list of blob IDs.
             # The compact native receipt seals the exact SQLite-backed set.
@@ -5883,8 +5911,7 @@ async def _acquire_indexed_history(
             if isinstance(result, Refusal):
                 return result
             if (result.returned_oid != oid or result.object_type != "tree"
-                    or hashlib.new(selection.object_format.name,
-                                   f"tree {len(result.raw)}\0".encode("ascii") + result.raw).hexdigest() != oid):
+                    or _git_object_oid(selection.object_format.name, "tree", result.raw) != oid):
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
             raw = result.raw
         # Parse at first traversal, not during acquisition, so errors are not
@@ -7015,7 +7042,7 @@ def _emit_outcome(outcome: ScanOutcome, *, work_budget: _ScanInactivity | None =
 
 def _emit_history_diagnostics(repo_root, remote, destination, source_revision, find_machine_paths) -> int:
     """Report only redacted locations from an identity- and coverage-checked range."""
-    deadline = time.monotonic() + _SCAN_DEADLINE_SECONDS
+    deadline = _ScanInactivity(time.monotonic() + _SCAN_DEADLINE_SECONDS, _SCAN_DEADLINE_SECONDS)
     policy = _load_review_policy_module()
     observed, _ = _capture_review_repository(policy, repo_root, deadline)
 
@@ -7028,7 +7055,7 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
         return unqualified()
     outcome = _scan_range(
         remote, destination, find_machine_paths, source_revision=source_revision,
-        scan_timeout=_remaining_seconds(deadline),
+        scan_timeout=_remaining_seconds(deadline), work_budget=deadline,
     )
     if outcome.kind == "refusal":
         return _emit_outcome(outcome)
@@ -7070,7 +7097,7 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
             "source": selection.source,
         })
     ).hexdigest()
-    print(json.dumps({
+    report = json.dumps({
         "schemaVersion": 1,
         "status": outcome.kind,
         "publicationAuthority": False,
@@ -7085,7 +7112,12 @@ def _emit_history_diagnostics(repo_root, remote, destination, source_revision, f
             finding.detector_class for finding in outcome.findings
             if finding.subject_kind != "commit-message"
         ).items())),
-    }, ensure_ascii=True, sort_keys=True))
+    }, ensure_ascii=True, sort_keys=True)
+    if deadline.remaining() <= 0:
+        return _emit_outcome(ScanOutcome(
+            "refusal", "range", refusal=_refusal("PS-MSG-READ-TIMEOUT", "deadline"),
+        ))
+    print(report)
     return int(outcome.kind == "findings")
 
 

@@ -210,11 +210,46 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
 
     def test_existing_receipt_keeps_exact_bound_before_and_after(self):
         final = self.definition("_record_selected_provider_receipt")
-        self.require(final, "owner._assert_bound_file(batch.receipt, batch.receipt_node, batch.receipt_parents) != batch.receipt_before")
-        writer = self.one(final, "replace_exact_file")
-        self.require(writer, "owner.replace_exact_file(batch.receipt.relative_to(owner.anchor), hashlib.sha256(batch.receipt_before).hexdigest(), payload)")
-        self.require(final, "owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)")
-        self.assertEqual(calls(final, "replace_file_atomic"), [])
+        absent = next(node for node in final.body if isinstance(node, ast.If)
+                      and shape(node.test) == shape(expression("batch.receipt_node is None")))
+        existing = ast.Module(body=absent.orelse, type_ignores=[])
+        publish = self.one(existing, "_publish_bound_provider_receipt")
+        self.assertEqual(
+            ast.unparse(existing.body[0]),
+            "receipt_after = _publish_bound_provider_receipt(owner, batch.receipt, "
+            "batch.receipt_node, batch.receipt_parents, batch.receipt_before, payload)",
+        )
+        self.assertEqual(calls(existing, "create_file"), [])
+        writer = self.definition("_publish_bound_provider_receipt")
+        bound = self.branch(writer, "owner._assert_bound_file(receipt, node, parents) != before")
+        self.assertIsInstance(bound.body[0], ast.Raise)
+        replace = self.one(writer, "replace_exact_file")
+        self.require(
+            replace,
+            "owner.replace_exact_file(receipt.relative_to(owner.anchor), "
+            "hashlib.sha256(before).hexdigest(), payload)",
+        )
+        self.assertLess(bound.end_lineno, replace.lineno)
+        readback = final.body[-2]
+        self.assertIsInstance(readback, ast.If)
+        self.assertEqual(shape(readback.test), shape(expression("batch.receipt_node is None")))
+        self.assertEqual(
+            shape(readback.orelse[-1]),
+            shape(ast.parse(
+                "actual = owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)"
+            ).body[0]),
+        )
+        self.assertIs(readback.orelse[-1].value, self.one(final, "_assert_bound_file"))
+        self.assertLess(publish.lineno, readback.lineno)
+        self.assertEqual(
+            shape(final.body[-1]),
+            shape(ast.parse(
+                'if actual != payload: raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")'
+            ).body[0]),
+        )
+        self.assertEqual(calls(final, "replace_exact_file"), [])
+        for scope in (final, writer):
+            self.assertEqual(calls(scope, "replace_file_atomic"), [])
 
     def test_selection_precedes_ui_write_and_is_exclusive_with_legacy_merge(self):
         install = self.definition("install")

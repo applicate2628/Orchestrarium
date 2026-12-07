@@ -36,7 +36,9 @@ class CatalogEstimateTests(unittest.TestCase):
     def invoke(self, args, observation=None):
         output = io.StringIO()
         forbidden = AssertionError("offline estimate attempted client resolution")
-        with contextlib.redirect_stdout(output), patch.dict(os.environ, {"CODEX_HOME": str(self.home)}), \
+        with contextlib.redirect_stdout(output), patch.dict(os.environ, {
+                "CODEX_HOME": str(self.home), "HOME": str(self.root), "USERPROFILE": str(self.root),
+                "ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC": "1" if observation is not None else "0"}), \
                 patch.object(Path, "home", return_value=self.root):
             if observation is None:
                 with patch.object(self.globals["shutil"], "which", side_effect=forbidden):

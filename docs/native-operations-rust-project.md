@@ -69,11 +69,10 @@ any production implementation or activation.
 ## Existing behavior and target architecture
 
 Current host-led coordination remains a supported mode until an admitted replacement
-qualifies. External `auto` remains limited to current admitted Codex/Claude profiles;
-Kimi remains explicit-only through fixed `kimi-code/k3`, for policy-admitted read
-work or scoped engineering mapped to the existing external worker. External results
-remain independently verified and nonauthorizing. Grok remains classifier-only with
-execution unavailable; listing its upstream adapter is not launch/probe permission.
+qualifies. External `auto` remains limited to current admitted Codex/Claude profiles.
+Kimi is explicit-only: fixed `kimi-code/k3` for policy-admitted read-only work or scoped `external-worker` engineering.
+External results, including Kimi, remain independently verified and nonauthorizing. Kimi stays outside `auto`.
+Grok is classifier-only and unavailable for execution; an upstream adapter grants no launch or probe.
 
 The [process runner](../scripts/process_supervision/process_runner.py) already defines request/result,
 cancellation, settlement and Windows native parsing contracts. The generic Windows

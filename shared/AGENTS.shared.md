@@ -28,6 +28,8 @@ Retain immutable launch/terminal target/role/lane/observed IDs/exact obligations
 
 External manual execution keeps provider contracts: admitted direct route/identity/capabilities, bounded creator resources/cancellation/timeout and nonauthority. No new scope/active host-denial bypass/external-only-to-native switch/corridor/model/commission weakening/trust-publication bypass/human-review replacement.
 
+**Remote work:** On an authorized link, verify target host, session and scope before dispatch or queuing. Run work and resolve target paths only there. Reverify on change; check effects before retry. Setup and probes don't prove work ran.
+
 ## Artifact persistence
 Storage: canonical `work-items/`; optional `.reports/YYYY-MM/` standalone summary; explicitly requested `.plans/YYYY-MM/` plan.
 

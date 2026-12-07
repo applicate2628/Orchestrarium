@@ -26,6 +26,11 @@ confinement from a hook or path check. Worker results remain nonauthorizing and
 require independent verification of actual changes; uncertain effects are not
 a reason to replay or roll back automatically.
 
+For remote work, see the [shared remote execution rule](../AGENTS.shared.md#assistance-and-owner-equivalent-execution-binding).
+Scope includes the actual working directory or workspace where applicable; the
+connection label is not evidence of the host or session that will run the work.
+Preparing command text for transport does not run it on the target.
+
 Provider instruction kernels may route action-specific procedures to their existing installed responsibility owner while retaining universal safeguards, exact caller triggers, priority and permission boundaries. This is not an eager multi-file import, new policy framework, role activation or grant of delegation authority. Each already-authorized caller needs applicable current procedure content before the dependent decision/action, including receiving an outstanding result. Restore missing obligations after handoff or compaction; reuse unchanged content actually present under shared Context handoff economy. Missing, stale or conflicting selected-layout inputs hold only that action, without cross-layout fallback or installation authority. Source coverage and smaller entrypoint bytes do not establish native selection, effective budget, runtime reading or compliance. Codex native dispatch uses its existing Lead operating-model, as identified by the Codex addendum; shared universal engineering rules remain in the shared spine. Claude Agent and external-adapter routing keep their own contracts.
 
 Inline provider routing may consolidate repeated presentation against shared rules already composed in the same instruction document. This adds no procedure load or role activation: the shared quick-fix, primary-task continuity and physical-lifecycle owners remain binding, and missing actual context still requires restoration. The Codex addendum identifies the inline owner; this maintainer reference is not a runtime dependency.

@@ -314,7 +314,7 @@ def test_record_consumes_managed_member_image_without_expanding_mutation_paths(t
         INSTALL._CanonicalSkillPlan("demo", source, INSTALL._tree_sha256(source),
             INSTALL._tree_sha256(installed), None, True), installed, managed_before, None)
     plan = SimpleNamespace(skills=(member,), nonlead_expected=(("demo", member.managed_after),),
-        lead_receipt=None, member_selection=None)
+        stage=None, lead_receipt=None, member_selection=None)
     receipt = target / CODEC.RECEIPT_NAME
     paths = [receipt, *INSTALL._canonical_skill_snapshot_paths(skills, plan)]
     assert all(path != unchanged and path not in unchanged.parents for path in paths)
