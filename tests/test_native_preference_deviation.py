@@ -44,6 +44,7 @@ def test_equal_reason_text_and_unavailable_preference_do_not_create_false_refusa
     assert result["preferenceDeviation"] == {
         "preferredModel": "gpt-6.2-astra", "preferredEffort": "high", "reason": REASON,
     }
+    assert "preferenceDeviationChoices" not in result
 
 
 def test_preference_does_not_grant_approval_and_effort_changes_need_a_reason():
@@ -53,3 +54,35 @@ def test_preference_does_not_grant_approval_and_effort_changes_need_a_reason():
     same = select("gpt-6.2-astra", "high", "--user-approved-launch")
     assert same["status"] == "resolved"
     assert "preferenceDeviation" not in same
+
+
+def test_offered_deviation_reasons_are_advisory_and_use_the_same_argument():
+    result = subprocess.run(
+        [*CLI, "--ordinary-native-action", "describe"],
+        cwd=ROOT, capture_output=True, encoding="utf-8", check=True,
+    )
+    description = json.loads(result.stdout)
+    assert description["status"] == "available"
+    choices = description["preferenceDeviationChoices"]
+    reasons = {row["id"]: row["value"] for row in choices}
+    assert tuple(reasons) == ("task-fit", "independent-review", "user-preference")
+    assert len(choices) == len(reasons) == len(set(reasons.values()))
+    assert all(value.strip() for value in reasons.values())
+
+    missing = select("gpt-6.2-sol", "xhigh")
+    assert missing["status"] == "denied"
+    assert missing["stableId"] == REQUIRED
+    assert missing["fallback"] == "none"
+    assert "invocation" not in missing
+    assert missing["configurationDiagnostic"]["preferenceDeviationChoices"] == choices
+
+    selected = select("gpt-6.2-sol", "xhigh", "--preference-deviation-reason", reasons["task-fit"])
+    assert selected["status"] == "resolved"
+    assert selected["preferenceDeviation"]["reason"] == reasons["task-fit"]
+    assert "preferenceDeviationChoices" not in selected
+
+    denied = select("gpt-6.2-astra", "xhigh", "--preference-deviation-reason", reasons["user-preference"])
+    assert denied["status"] == "denied"
+    assert denied["configurationDiagnostic"]["stage"] == "model-launch-policy"
+    assert "preferenceDeviationChoices" not in denied["configurationDiagnostic"]
+    assert "invocation" not in denied

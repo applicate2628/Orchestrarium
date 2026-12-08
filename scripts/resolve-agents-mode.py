@@ -1405,6 +1405,18 @@ def _load_role_dispatch_contract(
         )
 
 
+# These values record the caller's reason; they never authorize a launch.
+_PREFERENCE_DEVIATION_CHOICES = (
+    ("task-fit", "This pair better matches the task's complexity and required depth."),
+    ("independent-review", "This pair provides a different model for an independent review."),
+    ("user-preference", "The user explicitly prefers this otherwise admissible pair."),
+)
+
+
+def _preference_deviation_choices() -> list[dict[str, str]]:
+    return [{"id": choice_id, "value": value} for choice_id, value in _PREFERENCE_DEVIATION_CHOICES]
+
+
 _ORDINARY_NATIVE_FAILURE_POLICY = {
     "hostRejection": "E_ORDINARY_NATIVE_SELECTION_REJECTED",
     "executionDrift": "E_ORDINARY_NATIVE_EXECUTION_DRIFT",
@@ -1748,10 +1760,13 @@ def _describe_ordinary_native_role_options_in_layout(
     values["modelCatalog"], basis = _advisory_model_catalog(policy, "codex", options)
     if basis is not None:
         values["modelCatalogBenchmark"] = basis
+    values["preferenceDeviationChoices"] = _preference_deviation_choices()
     values["decisionGuidance"] = (
         "The default is a fallback, not a priority. Choose the eligible profile that best meets "
         "the task's quality requirements at the lowest expected total time and cost, including rework. "
-        "Briefly justify the choice, even if it matches the default."
+        "Briefly justify the choice, even if it matches the default. For an eligible deviation, "
+        "use a matching preferenceDeviationChoices value or give your own reason. "
+        "A reason records the choice; it does not authorize a launch."
     )
     return _NativeRoleSelection(values, snapshots, linked_authority, carrier, launch_package)
 
@@ -1908,7 +1923,8 @@ def resolve_ordinary_native_dispatch(
                 "E_ORDINARY_NATIVE_PREFERENCE_DEVIATION_REASON_REQUIRED",
                 diagnostic={"stage": "preference-deviation", "reason": "separate-choice-reason-required",
                             "preferredModel": preferred[0], "preferredEffort": preferred[1],
-                            "requestedModel": resolved_model, "requestedEffort": resolved_effort},
+                            "requestedModel": resolved_model, "requestedEffort": resolved_effort,
+                            "preferenceDeviationChoices": _preference_deviation_choices()},
             )
         deviation = {"preferredModel": preferred[0], "preferredEffort": preferred[1],
                      "reason": preference_deviation_reason.strip()}
@@ -2705,7 +2721,8 @@ def main() -> int:
     parser.add_argument("--requested-effort")
     parser.add_argument("--caller-rationale")
     parser.add_argument("--preference-deviation-reason",
-                        help="Explain why the requested model or effort differs from the effective preferred pair")
+                        help="Use an offered preferenceDeviationChoices value or explain an eligible deviation; "
+                             "this does not authorize a launch")
     parser.add_argument("--approved-scope-json")
     parser.add_argument("--user-approved-max", action="store_true")
     parser.add_argument("--user-approved-launch", action="store_true")

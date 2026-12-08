@@ -144,12 +144,41 @@ class MatcherExchange:
     async def eof(self, deadline):
         return await self._reader.eof(deadline)
 
+def _is_sha256(value):
+    import re
+
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _v6_declares_matcher(data):
+    """Check the v6 declaration envelope without opening the copy payload."""
+    has_matcher = "publicationMatcher" in data
+    fields = {"schemaVersion", "product", "release", "target", "python", "entry",
+              "runtimeProfile", "runtimeEvidence", "runtimeEvidenceSha256", "retainedCopy"}
+    if has_matcher:
+        fields |= {"publicationMatcher", "publicationMatcherNoticesSha256"}
+    if (set(data) != fields or data.get("target") != "windows-x64"
+            or data["runtimeProfile"] != "cpython-stdlib-only"
+            or data["runtimeEvidence"] != "runtime-evidence.json"
+            or not _is_sha256(data["runtimeEvidenceSha256"])
+            or type(data["release"]) is not str or not data["release"].strip()):
+        raise ValueError("invalid retained matcher manifest")
+    copy = data["retainedCopy"]
+    if (not isinstance(copy, dict) or set(copy) != {"path", "sha256", "notices", "noticesSha256"}
+            or copy["path"] != "native/orche-retained-copy.dll"
+            or copy["notices"] != "native/RETAINED-COPY-NOTICES.txt"
+            or not _is_sha256(copy["sha256"]) or not _is_sha256(copy["noticesSha256"])):
+        raise ValueError("invalid retained copy declaration")
+    if has_matcher and not _is_sha256(data["publicationMatcherNoticesSha256"]):
+        raise ValueError("invalid retained matcher declaration")
+    return has_matcher
+
+
 def retained_matcher(interpreter):
     """Resolve only the matcher declared beside the selected bundled Python."""
     import hashlib
     import os
     from pathlib import Path
-    import re
     import stat
 
     if os.name != "nt":
@@ -189,14 +218,16 @@ def retained_matcher(interpreter):
             or data.get("python") != "python/python.exe" or data.get("entry") != "app/install.py"):
         raise ValueError("invalid retained matcher manifest")
     schema = data.get("schemaVersion")
-    if type(schema) is int and schema == 3 and "publicationMatcher" not in data:
-        return None
+    if type(schema) is int:
+        if schema == 3 and "publicationMatcher" not in data:
+            return None
+        if schema == 6 and not _v6_declares_matcher(data):
+            return None
     record = data.get("publicationMatcher")
     relative = "native/orche-publication-match.exe"
-    if (type(schema) is not int or schema != 4 or data.get("target") != "windows-x64"
+    if (type(schema) is not int or schema not in (4, 6) or data.get("target") != "windows-x64"
             or not isinstance(record, dict) or set(record) != {"path", "sha256"}
-            or record["path"] != relative or type(record["sha256"]) is not str
-            or re.fullmatch(r"[0-9a-f]{64}", record["sha256"]) is None):
+            or record["path"] != relative or not _is_sha256(record["sha256"])):
         raise ValueError("invalid retained matcher declaration")
     worker = root / relative
     ordinary(worker.parent, False)

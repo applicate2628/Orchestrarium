@@ -4127,12 +4127,13 @@ def compose_gate_result(preflight: PreflightResult) -> int:
         "PGG-OPTION-ARITY": "Use complete documented push options.",
         "PGG-PARSE-UNCERTAIN": "Provide an unambiguous command in the actual tool dialect.",
         "PGG-REMOTE-EXECUTION-UNBOUND": (
-            "No push was sent. Use an already admitted local terminal on the target machine "
-            "with the installed Orchestrarium gate. Do not retry through the same remote carrier. "
-            "Preview the exact transfer first: python \"PATH_TO_INSTALLED_GATE\" "
-            "--target-local-push --dry-run \"ABSOLUTE_REPOSITORY\" "
+            "This invocation did not send a push. Keep the original tool "
+            "identity and do not retry through this unbound carrier. First "
+            "enter an authorized execution context on the target machine and "
+            "verify the actual host, session, and repository there. Only then "
+            "use that installation's interpreter and gate to preview the exact "
+            "transfer: --target-local-push --dry-run \"ABSOLUTE_REPOSITORY\" "
             "NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH. "
-            "Substitute the installed gate path and exact transfer values. "
             "A successful dry-run is not permission to push."
         ),
         "PGG-REPOSITORY-REDIRECT": "Use the selected repository without unsupported command-local redirection.",

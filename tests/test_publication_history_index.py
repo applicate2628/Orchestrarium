@@ -1,12 +1,25 @@
 """The publication coverage inventory does not depend on index build order."""
 from contextlib import closing
 from pathlib import Path
+import hashlib
 import runpy
 import sqlite3
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCANNER = ROOT / "scripts/universal-hooks/scripts/check-publication-safety.py"
+
+
+def test_git_object_oid_matches_the_canonical_frame_in_both_formats():
+    object_oid = runpy.run_path(str(SCANNER))["_git_object_oid"]
+    for algorithm in ("sha1", "sha256"):
+        blob = b"ordinary text\n"
+        blob_hash = hashlib.new(algorithm, b"blob 14\0ordinary text\n")
+        assert object_oid(algorithm, "blob", blob) == blob_hash.hexdigest()
+
+        tree = b"100644 ordinary.txt\0" + blob_hash.digest()
+        tree_oid = hashlib.new(algorithm, b"tree %d\0" % len(tree) + tree).hexdigest()
+        assert object_oid(algorithm, "tree", tree) == tree_oid
 
 
 def test_path_query_index_is_built_after_admission_without_changing_coverage():

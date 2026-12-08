@@ -79,6 +79,22 @@ Verify the applicable version, clause and document form against the [Rosstandart
 and the standard itself. A [university-hosted full-text copy](https://msal.ru/upload/iblock/531/d1a0tkz6def313js6m9914evgcx1n0ij.pdf)
 allows the cited clauses to be read; its presence does not replace the authority/applicability check.
 
+### Required location and case-file evidence
+
+For each applicable requirement, establish the procedural phase and the prescribed location.
+Check a manuscript field in that location. Do not record a manuscript defect or open formatting
+question solely because a separate procedural document is absent from the manuscript unless the
+governing source requires it there. For example, verify a required consultant entry on the title page separately from a
+signed appointment document required in a proceeding's case file at another stage.
+
+An official public record can establish a fact, and a public template can establish that a form
+exists. Neither proves presence in the actual case file. For a copy required at the established
+phase, verify the signed case-file copy or an official inventory with an exact locator that identifies
+that required signed copy in the specific case. If the
+case file is unavailable, record its completeness as unverified and ask only for the missing
+required copy or its precise inventory locator. Update the dependent findings when that evidence
+arrives; do not turn absence of the case file into a formatting defect.
+
 ## Bibliographic profile — библиографическое оформление
 
 Select and record the applicable profile before marking formatting defects: requirement source,

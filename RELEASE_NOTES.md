@@ -5,6 +5,55 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-08
+
+- Preview a selected uninstall, migration or reviewed hook snapshot without
+  choosing or creating a retained runtime. Read-only commands leave an
+  optional retention directory untouched, and malformed installer arguments
+  report their own error before a copy is made. Applying changes still
+  requires an explicit runtime location or retention destination.
+
+- Include the license notices for the Intel macOS Python runtime in exact
+  committed-source builds. Verify the runtime bundle independently before
+  use; the notices do not qualify a native installation.
+
+## 2026-12-07
+
+- Assemble from an exact Git commit instead of a dirty checkout, and verify a
+  complete bundle against an independently pinned detached seal before using
+  it. The seal comparison verifies bytes, not installation or publisher
+  identity.
+
+- An explicitly prepared Windows x64 bundle can stage a verified private copy
+  across two local volumes while keeping the original and leaving client
+  installations alone. Ordinary retention still works as before; native
+  qualification applies to the exact assembled bundle.
+
+- The publication scanner reads Windows x64 bundles with the private-copy
+  helper, with or without the Rust matcher. Existing matcher integrity checks
+  remain in force.
+
+- Update just the already owned global Codex dissertation-review skill with
+  the same installer path binding for an ordinary or linked global location.
+  The update checks the existing files and both receipts without reinstalling
+  the pack. The review guidance handles incomplete document sets and verifies
+  the final reports against their applicable format and navigation checks.
+  A selected-source receipt-drift refusal reports its existing diagnostic code
+  without exposing the underlying exception.
+
+- Avoid extra copying during Git object hashing. Frame already decoded text
+  while preserving line numbers and character offsets. Standalone history
+  diagnostics keep the same inactivity budget through selection and reporting
+  without changing the publication gate.
+
+- Require a verified target session before dispatching remote work. A refusal
+  from an unbound carrier describes the supported preview from a separately
+  authorized, verified target context. The preview does not authorize a push.
+
+- Estimate the Codex skill catalog offline by default and attribute skills to
+  the pack only when installed ownership evidence matches. Native role
+  selection offers reasons for choosing an eligible model and effort other
+  than the preferred pair; those reasons record the choice, not launch approval.
 ## 2026-12-03
 
 - Review-loop recovery now preserves files whose ownership is uncertain. Snapshots are published without replacement and reused only when their contents match. Drain legacy writers that use alternate state filenames before switching this workflow.

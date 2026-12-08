@@ -29,6 +29,16 @@ Select the applicable structure and formatting profile using `vak-norms.md`. For
   A numbered conclusion list or conclusions at the end of every chapter need a separately
   identified applicable requirement; otherwise label them as reviewer recommendations.
 
+For formatting of a submission, the actual submitted PDF is the measurement target. Record the
+precise PDF version, applicable rule for each document form (dissertation and autoreferat
+separately), physical page and printed page label if present. Measure applicable page and text
+geometry, margins, page-number position, typeface, font size, paragraph indentation and spacing
+between comparable baselines. Give the observed values, units, method, coverage and accuracy;
+distinguish font size, baseline-to-baseline spacing, and editor line-spacing settings. A missing
+Word file is not itself a PDF defect. Judge the observed PDF even if the editor settings look
+correct; when precision is inadequate, only the dependent conclusion stays unverified, and
+independent checks continue.
+
 ## B. Научная новизна — form  → Новизна/ВАК-аудит
 
 - State novelty with a **result verb** (впервые установлено / доказано / получено / предложено и
@@ -109,8 +119,8 @@ page-pairs.
 
 ## J. Формулы — structure & typography  → Замечания к диссертации (formulas)
 
-- **Render-check** each non-trivial formula (rule §2): dimensional consistency, sign/operator errors,
-  an inverted or mis-placed quantity, a term attributed to the wrong part.
+- Follow the separate census, render and substantive coverage rules in §2 of
+  `verification-discipline.md`.
 - Broken cross-references to formula numbers.
 - Typography census: one consistent vector/scalar convention (not the same quantity set as
   plain/italic/overline/bold/arrow in different places); upright vs italic (`\mathrm{}` for
@@ -145,6 +155,17 @@ page-pairs.
   Form-check coverage follows the entry census; authenticity and correspondence to a primary
   edition require their own source checks. Use §8 of `verification-discipline.md`: bibliography
   entries are not automatically the author's unique publications.
+
+For a full audit, keep a reverse index from every physical bibliography entry to all located
+references, including unresolved references and entries with no located citation. Disambiguate
+identical printed numbers with occurrence anchors. A structural link is not a source-content
+check; independently verify the exact source passage that supports each substantive claim.
+
+For a single applicable attribution criterion, connect the exact manuscript use, its author or
+coauthor publication, the exact supporting place in that publication, and the attribution
+location in the manuscript. Record one finding for a verified omission of required attribution,
+with the two exact locators and controlling clause. Keep that content check separate from
+structural reverse-index observations; an unlocated citation is not by itself a defect.
 
 ## M. Публикации по перечню ВАК  → Новизна/ВАК-аудит
 

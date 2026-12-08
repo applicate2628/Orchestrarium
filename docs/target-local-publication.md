@@ -16,11 +16,20 @@ The universal source is `scripts/universal-hooks/scripts/`. Run the existing `sc
 
 This is not admission for Remote Desktop Commander or another remote carrier. `PGG-REMOTE-EXECUTION-UNBOUND` remains in force. A wrapper command name, device/account field or caller-supplied token is not proof that an external evaluator is bound to the target host. Do not disguise a denied remote push as this entry. A supported target-local execution boundary or separately reviewed explicit transport admission remains necessary.
 
-The refusal gives the next action without repeating remote command data. From an already admitted local terminal on the target machine, use the installed gate to preview the exact transfer:
+This invocation did not send a push or approve another route. First enter an
+authorized execution context on the target machine and verify the actual host,
+session, and repository there. Only then use that installation's interpreter
+and gate to preview the exact transfer:
 
     python "PATH_TO_INSTALLED_GATE" --target-local-push --dry-run "ABSOLUTE_REPOSITORY" NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH
 
-Use the interpreter and gate for that installation and substitute the exact repository, configured remote, full source object ID, and destination. A successful preview is not authorization. Do not run the preview through the same refused carrier.
+Use the verified interpreter for that installation in place of `python` if
+needed. Substitute the exact repository, configured remote, full source object
+ID, and destination. Preview contacts the configured receiver but does not
+update its refs. A successful preview is not authorization. A physical console
+is not required; a connection alone does not authorize an execution context.
+If that context cannot be verified, stop. Do not retry through the refused
+carrier or retry automatically.
 
 ## Verification evidence
 

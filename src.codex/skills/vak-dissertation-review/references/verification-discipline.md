@@ -58,6 +58,29 @@ wrong "error" reports.
 - The same holds for any visual artifact (figures, diagrams, exported drawings): inspect the render
   before claiming visual correctness.
 
+Keep three results distinct in the existing register: the object census (number and page), the
+permitted visual or typographic check of the rendered object, and substantive verification.
+For each kind of check, report its own applicable denominator and actual coverage. Do not remove
+unperformed in-scope checks from the denominator to make coverage look complete. For a check not
+performed, retain the permitted locator or coverage boundary and confirmed reason without disclosing
+restricted content. Continue separately permitted typography checks. A positive result requires
+a check that was actually performed; a visual check establishes layout only, not substantive correctness.
+
+When mathematical verification is requested, identify each permitted formula or linked group in the
+reader-facing document by exact locator. For each performed check, name the applicable recalculation,
+dimensional check, or review of derivation and assumptions, its actual result, and precisely what it
+covered. Use the calculation evidence in §4 where applicable. Leave an unperformed or unsupported
+substantive check open with its locator/boundary and reason. A bare verified or unverified label without
+its basis does not qualify.
+
+Synthetic acceptance: two numbered formulas are listed with their pages (census 2/2). The first
+has not been viewed because the permitted source cannot render that page; the second was viewed
+and has a confirmed typography defect, but substantive evidence is unavailable. Record render review
+at 1/2 and retain those reasons; substantive verification remains open. Reject a claim that both
+formulas were viewed or either was verified mathematically. In a separate variant with authorized
+mathematical evidence, a reader-facing entry could give “p. 4, Eq. (2): time divided by time is
+dimensionless”, confirmation of dimensions only—not confirmation of the derivation or other formulas.
+
 ## 3. No fabricated references
 
 Every DOI, ISBN, first-source-for-a-borrowing, and предшественник you cite must be one you actually
@@ -307,6 +330,10 @@ sufficient.
   category/eligibility verdicts, and key dates get echoed in the summary and cross-referenced elsewhere.
   List the sheets that mention the fact and verify each carries the *current* form — a half-propagated
   correction is worse than the original error because it looks settled.
+  For a category distribution, independently derive each category from its owning current rows and
+  compare every affected repetition, including prose cells and introductory sentences. An unchanged
+  total, or one correct summary, does not establish agreement of the other repetitions. Keep different
+  populations and classification fields separate; correct only repetitions of the same fact.
 - **Run the cross-check as a two-phase pass.** Phase one: scan each sheet and extract verbatim what it says
   on each hot fact (or "not mentioned here"). Phase two: an independent adversarial pass compares the
   extracts, re-reads the cited spots, and CONFIRMS or REJECTS each candidate drift (default REJECT). The
@@ -335,6 +362,15 @@ hypothesis.
   chapter, excerpt, sample or metadata only), available pages/sections, missing portions, readability,
   and the claims/anchors for which it was actually used. These fields describe the available artifact,
   not merely the scope promised by its filename.
+- **Localize source-file damage to the claimed use.** When opening, extraction or rendering reports
+  damage, identify the affected component and inspect the exact required passage. A claim about visible
+  page content requires inspecting its rendering; extracted text alone does not prove that the page is
+  readable. Record content readability and any claimed or affected navigation separately in the same
+  manifest. An observed passage supports only its contents, not a working link. A missing annotation
+  reference alone proves neither unreadability of the page nor the lost object's original purpose.
+  If the required content cannot be read, leave its dependent claim unverified and continue independent
+  checks. Preserve the original bytes; identify any repaired copy as a derivative with its provenance
+  and recheck the feature it is intended to restore, rather than suppressing the warning in the source.
 - **Track collected vs reference-only honestly.** Some sources (paywalled, rare) cannot be obtained; the
   manifest must say which are present as files and which remain DOI/ISBN references verified-but-not-attached.
   Do not let "cited" read as "collected" or "collected" read as "read in full". A source's available,

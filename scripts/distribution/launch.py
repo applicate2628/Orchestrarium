@@ -5,21 +5,27 @@ channel must authenticate the complete release before executing its interpreter.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.util
 import hashlib
 import json
+import ntpath
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
 import re
 import stat
 import subprocess
 import sys
+from typing import NamedTuple
 
 
 PUBLICATION_MATCHER_TARGET = 'windows-x64'
 PUBLICATION_MATCHER_PATH = 'native/orche-publication-match.exe'
 PUBLICATION_MATCHER_NOTICES = 'native/THIRD-PARTY-NOTICES.txt'
+RETAINED_COPY_TARGET = 'windows-x64'
+RETAINED_COPY_PATH = 'native/orche-retained-copy.dll'
+RETAINED_COPY_NOTICES = 'native/RETAINED-COPY-NOTICES.txt'
 _MANIFEST_V3_FIELDS = {'schemaVersion', 'product', 'release', 'target', 'python', 'entry',
                        'runtimeProfile', 'runtimeEvidence', 'runtimeEvidenceSha256'}
 
@@ -31,55 +37,73 @@ def _publication_matcher_record(target: str, digest: object) -> dict:
     return {'path': PUBLICATION_MATCHER_PATH, 'sha256': digest}
 
 
+def _retained_copy_record(target: str, digest: object, notices_digest: object) -> dict:
+    if (target != RETAINED_COPY_TARGET
+            or any(type(value) is not str or re.fullmatch(r'[0-9a-f]{64}', value) is None
+                   for value in (digest, notices_digest))):
+        raise ValueError('Retained copy requires a Windows x64 target and both qualified SHA-256 values')
+    return {'path': RETAINED_COPY_PATH, 'sha256': digest,
+            'notices': RETAINED_COPY_NOTICES, 'noticesSha256': notices_digest}
+
+
 def _direct_regular_file(info) -> bool:
     return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
             and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _ordinary_native_member(path: Path):
+def _ordinary_native_member(path: Path, *, label: str = 'Publication matcher'):
     # The release directory owner excludes competing writers. Observe ordinary
     # paths directly rather than following a static link/reparse substitution.
     for directory in path.parents:
         info = directory.lstat()
         if (not stat.S_ISDIR(info.st_mode)
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError('Publication matcher parent is not an ordinary directory')
+            raise ValueError(f'{label} parent is not an ordinary directory')
     info = path.lstat()
     if not _direct_regular_file(info):
-        raise ValueError('Publication matcher is not a direct ordinary file')
+        raise ValueError(f'{label} is not a direct ordinary file')
     return info
 
 
-def verify_publication_matcher_notices(path: Path, digest: str) -> Path:
-    info = _ordinary_native_member(path)
+def _verify_native_notices(path: Path, digest: str, *, label: str) -> Path:
+    info = _ordinary_native_member(path, label=label)
     with path.open('rb') as stream:
         if not info.st_size or hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-            raise ValueError('Publication matcher notices differ from the qualified SHA-256')
+            raise ValueError(f'{label} notices differ from the qualified SHA-256')
     return path
 
 
-def verify_publication_matcher(path: Path, digest: str) -> Path:
-    info = _ordinary_native_member(path)
+def verify_publication_matcher_notices(path: Path, digest: str) -> Path:
+    return _verify_native_notices(path, digest, label='Publication matcher')
+
+
+def _verify_windows_x64_executable(path: Path, digest: str, *, label: str,
+                                  dynamic_library: bool = False) -> Path:
+    info = _ordinary_native_member(path, label=label)
     with path.open('rb') as stream:
         dos = stream.read(64)
         if len(dos) != 64 or dos[:2] != b'MZ':
-            raise ValueError('Publication matcher is not a Windows x64 executable image')
+            raise ValueError(f'{label} is not a Windows x64 executable image')
         pe = int.from_bytes(dos[60:64], 'little')
         if pe < len(dos) or pe + 26 > info.st_size:
-            raise ValueError('Publication matcher has an invalid executable header')
+            raise ValueError(f'{label} has an invalid executable header')
         stream.seek(pe)
         image = stream.read(26)
         characteristics = int.from_bytes(image[22:24], 'little')
         if (len(image) != 26 or image[:4] != b'PE\0\0'
                 or int.from_bytes(image[4:6], 'little') != 0x8664
                 or int.from_bytes(image[20:22], 'little') < 2
-                or characteristics & 0x2002 != 0x0002
+                or characteristics & 0x2002 != (0x2002 if dynamic_library else 0x0002)
                 or int.from_bytes(image[24:26], 'little') != 0x20B):
-            raise ValueError('Publication matcher is not a Windows x64 executable image')
+            raise ValueError(f'{label} is not a Windows x64 executable image')
         stream.seek(0)
         if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-            raise ValueError('Publication matcher differs from the qualified SHA-256')
+            raise ValueError(f'{label} differs from the qualified SHA-256')
     return path
+
+
+def verify_publication_matcher(path: Path, digest: str) -> Path:
+    return _verify_windows_x64_executable(path, digest, label='Publication matcher')
 
 
 def publication_matcher(root: Path, data: dict) -> Path | None:
@@ -90,6 +114,23 @@ def publication_matcher(root: Path, data: dict) -> Path | None:
     verify_publication_matcher_notices(root / PUBLICATION_MATCHER_NOTICES,
                                        data['publicationMatcherNoticesSha256'])
     return matcher
+
+
+def verify_retained_copy(path: Path, digest: str) -> Path:
+    return _verify_windows_x64_executable(path, digest, label='Retained copy module', dynamic_library=True)
+
+
+def verify_retained_copy_notices(path: Path, digest: str) -> Path:
+    return _verify_native_notices(path, digest, label='Retained copy')
+
+
+def retained_copy(root: Path, data: dict) -> Path | None:
+    record = data.get('retainedCopy')
+    if record is None:
+        return None
+    module = verify_retained_copy(root / RETAINED_COPY_PATH, record['sha256'])
+    verify_retained_copy_notices(root / RETAINED_COPY_NOTICES, record['noticesSha256'])
+    return module
 
 
 def current_target() -> str:
@@ -128,15 +169,21 @@ def _manifest(root: Path) -> dict:
         return result
     data = json.loads(raw, object_pairs_hook=unique)
     version = data.get('schemaVersion') if type(data) is dict else None
-    if (type(version) is not int or version not in (3, 4)
-        or set(data) != (_MANIFEST_V3_FIELDS | {'publicationMatcher', 'publicationMatcherNoticesSha256'} if version == 4 else _MANIFEST_V3_FIELDS)
+    fields = _MANIFEST_V3_FIELDS
+    matcher = version == 4 or (version == 6 and 'publicationMatcher' in data)
+    if matcher:
+        fields = fields | {'publicationMatcher', 'publicationMatcherNoticesSha256'}
+    if version == 6:
+        fields = fields | {'retainedCopy'}
+    if (type(version) is not int or version not in (3, 4, 6)
+        or set(data) != fields
         or data['runtimeProfile'] != 'cpython-stdlib-only'
         or data['product'] != 'Orche' or type(data['release']) is not str or not data['release'].strip()
         or data['runtimeEvidence'] != 'runtime-evidence.json'
         or type(data['runtimeEvidenceSha256']) is not str
         or data['target'] != current_target() or data['entry'] != 'app/install.py'):
         raise ValueError('Unsupported or mismatched bundle manifest')
-    if version == 4:
+    if matcher:
         record = data['publicationMatcher']
         if (type(record) is not dict
                 or record != _publication_matcher_record(data['target'], record.get('sha256'))):
@@ -144,6 +191,11 @@ def _manifest(root: Path) -> dict:
         notice_digest = data['publicationMatcherNoticesSha256']
         if type(notice_digest) is not str or re.fullmatch(r'[0-9a-f]{64}', notice_digest) is None:
             raise ValueError('Invalid publication matcher notices record')
+    if version == 6:
+        record = data['retainedCopy']
+        if (type(record) is not dict or record != _retained_copy_record(
+                data['target'], record.get('sha256'), record.get('noticesSha256'))):
+            raise ValueError('Invalid retained copy record')
     evidence = _member(root, data['runtimeEvidence']).read_bytes()
     if hashlib.sha256(evidence).hexdigest() != data['runtimeEvidenceSha256']:
         raise ValueError('Runtime evidence bytes differ from the bundle manifest')
@@ -154,11 +206,41 @@ def resolve_launch(root: Path, executable: Path) -> tuple[Path, Path]:
     root = root.resolve(strict=True)
     data = _manifest(root)
     publication_matcher(root, data)
+    retained_copy(root, data)
     python = _member(root, data['python'])
     entry = _member(root, data['entry'])
     if not os.path.samefile(python, executable):
         raise ValueError('Launch with this bundle\'s Python; no system fallback')
     return python, entry
+
+
+def _distribution_module(root: Path, relative: str, name: str):
+    path = _member(root, relative)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _assemble_retained_bundle(root, destination, data, builder=None):
+    helper = publication_matcher(root, data)
+    helper_options = ({'publication_matcher': helper,
+                       'publication_matcher_sha256': data['publicationMatcher']['sha256'],
+                       'publication_matcher_notices': root / PUBLICATION_MATCHER_NOTICES,
+                       'publication_matcher_notices_sha256': data['publicationMatcherNoticesSha256']}
+                      if helper is not None else {})
+    adapter = retained_copy(root, data)
+    if adapter is not None:
+        record = data['retainedCopy']
+        helper_options.update(retained_copy=adapter, retained_copy_sha256=record['sha256'],
+                              retained_copy_notices=root / RETAINED_COPY_NOTICES,
+                              retained_copy_notices_sha256=record['noticesSha256'])
+    if builder is None:
+        builder = _distribution_module(root, 'app/scripts/distribution/build.py', 'orche_bundle_build')
+    return builder.build(root / 'app', root / 'python', destination,
+                                target=data['target'], release=data['release'],
+                                runtime_evidence=_member(root, data['runtimeEvidence']),
+                                **helper_options)
 
 
 def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
@@ -171,20 +253,7 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
         raise ValueError('Retention requires an absolute destination')
     root = root.resolve(strict=True)
     data = _manifest(root)
-    helper = publication_matcher(root, data)
-    helper_options = ({'publication_matcher': helper,
-                       'publication_matcher_sha256': data['publicationMatcher']['sha256'],
-                       'publication_matcher_notices': root / PUBLICATION_MATCHER_NOTICES,
-                       'publication_matcher_notices_sha256': data['publicationMatcherNoticesSha256']}
-                      if helper is not None else {})
-    builder_path = _member(root, 'app/scripts/distribution/build.py')
-    spec = importlib.util.spec_from_file_location('orche_bundle_build', builder_path)
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
-    destination = builder.build(root / 'app', root / 'python', destination,
-                                target=data['target'], release=data['release'],
-                                runtime_evidence=_member(root, data['runtimeEvidence']),
-                                **helper_options).resolve(strict=True)
+    destination = _assemble_retained_bundle(root, destination, data).resolve(strict=True)
     # Re-read the retained manifest and selected native member before handing
     # the output to either a retain-only caller or the retained launch.
     retained = _manifest(destination)
@@ -192,8 +261,171 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
            for field in ('publicationMatcher', 'publicationMatcherNoticesSha256')):
         raise ValueError('Retained publication matcher or notices differ from the original')
     publication_matcher(destination, retained)
+    if data['schemaVersion'] == 6:
+        if retained != data:
+            raise ValueError('Retained bundle manifest differs from the original')
+        retained_copy(destination, retained)
     return _member(destination, data['python']), _member(destination, 'launch.py')
 
+
+def _validate_retained_coordinates(preparation, receiver, detached):
+    """Interpret only ordinary local-drive syntax, without filesystem operations."""
+    rows = tuple(map(PureWindowsPath, (preparation, receiver, detached)))
+    for label, path in zip(('Preparation directory', 'Receiver directory', 'Detached seal'), rows):
+        if (not re.fullmatch(r'[A-Za-z]:', path.drive) or path.root != '\\'
+                or not path.name or any(part == '..' or ntpath.isreserved(part) for part in path.parts[1:])):
+            raise ValueError(f'{label} must be an ordinary absolute Windows drive path')
+    return rows
+
+
+def _retained_kernel():
+    import ctypes
+    return ctypes.WinDLL('kernel32', use_last_error=True)
+
+
+def _local_retained_volumes(kernel, coordinates):
+    """Read mount metadata only; a drive letter by itself proves nothing."""
+    import ctypes
+    from ctypes import wintypes
+    drive_type = kernel.GetDriveTypeW
+    drive_type.argtypes, drive_type.restype = [wintypes.LPCWSTR], wintypes.UINT
+    query = kernel.QueryDosDeviceW
+    query.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    query.restype = wintypes.DWORD
+    volume = kernel.GetVolumeNameForVolumeMountPointW
+    volume.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    volume.restype = wintypes.BOOL
+    selected = {}
+    for drive in dict.fromkeys(path.drive.upper() for path in coordinates):
+        anchor = drive + '\\'
+        if drive_type(anchor) not in (2, 3, 6):  # local removable, fixed or RAM disk
+            raise ValueError('Private retention requires a local drive, not a redirected drive')
+        capacity = 256
+        while True:
+            answer = ctypes.create_unicode_buffer(capacity)
+            if query(drive, answer, capacity):
+                break
+            if ctypes.get_last_error() != 122:  # insufficient buffer, not an absent mount
+                raise ValueError('Cannot verify the private retention drive binding')
+            capacity *= 2
+        # A SUBST drive names a DOS path instead of a volume device. Reject
+        # aliases of directories as well as redirected or opaque namespaces.
+        device_root = '\\Device\\'
+        target = answer.value
+        if not target.casefold().startswith(device_root.casefold()) or (
+                not target[len(device_root):] or '\\' in target[len(device_root):]):
+            raise ValueError('Private retention requires a direct local volume, not a substituted drive')
+        name = ctypes.create_unicode_buffer(50)  # volume GUID root plus terminating NUL
+        if not volume(anchor, name, len(name)) or not re.fullmatch(
+                r'\\\\\?\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\',
+                name.value, re.IGNORECASE):
+            raise ValueError('Cannot verify the local volume root for private retention')
+        selected[drive] = name.value
+    return selected
+
+
+def _retained_directory_generation(namespace, handle):
+    observed = namespace._windows_file_information(handle)
+    if (not observed.dwFileAttributes & stat.FILE_ATTRIBUTE_DIRECTORY
+            or observed.dwFileAttributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError('A private retention ancestor is not an ordinary directory')
+    return (observed.dwVolumeSerialNumber, (observed.nFileIndexHigh << 32) | observed.nFileIndexLow,
+            (observed.ftCreationTime.dwHighDateTime << 32) | observed.ftCreationTime.dwLowDateTime)
+
+
+def _held_retained_parent(namespace, kernel, stack, volume, coordinates, *, owner_control):
+    """Walk relative to held ordinary directories; no mutable path is re-resolved."""
+    owner = namespace.WindowsPrivateObjectOwnerV1
+    current = owner._open_verified_handle(Path(volume), directory=True, share_delete=False)
+    stack.callback(kernel.CloseHandle, current)
+    chain = [_retained_directory_generation(namespace, current)]
+    components = coordinates.parent.parts[1:]
+    for index, name in enumerate(components):
+        current = owner.open_relative(current, name, directory=True, create=False,
+                                      read_only=True, read_control=owner_control and index + 1 == len(components))
+        stack.callback(kernel.CloseHandle, current)
+        chain.append(_retained_directory_generation(namespace, current))
+    return current, chain
+
+
+def _open_retained_seal(namespace, kernel, stack, parent, name):
+    import msvcrt
+    handle = namespace.WindowsPrivateObjectOwnerV1.open_relative(
+        parent, name, directory=False, create=False, read_only=True)
+    try:
+        observed = namespace._windows_file_information(handle)
+        if (observed.dwFileAttributes & (stat.FILE_ATTRIBUTE_DIRECTORY | stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                or observed.nNumberOfLinks != 1):
+            raise ValueError('Detached seal must be an ordinary single-link file')
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+    try:
+        stream = os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+    return stack.enter_context(stream)
+
+
+class _HeldRetainedSlot(NamedTuple):
+    path: Path
+    generation: tuple[int, int, int]
+
+
+def retain_private_slot(root: Path, preparation: Path, receiver: Path, detached: Path, pin: str) -> None:
+    if sys.platform != 'win32':
+        raise ValueError('Private retained copy requires an explicitly prepared Windows x64 bundle')
+    coordinates = _validate_retained_coordinates(preparation, receiver, detached)
+    kernel = _retained_kernel()
+    mounted = _local_retained_volumes(kernel, coordinates)
+    selected_volumes = tuple(mounted[path.drive.upper()] for path in coordinates)
+    if selected_volumes[0].casefold() == selected_volumes[1].casefold():
+        raise ValueError('Private retained copy requires two distinct local NTFS volumes')
+    data = _manifest(root)
+    if not (binary := retained_copy(root, data)):
+        raise ValueError('Private retained copy requires an explicitly prepared Windows x64 bundle')
+    # This code already belongs to the channel-authenticated running bundle.
+    builder = _distribution_module(root, 'app/scripts/distribution/build.py', 'orche_bundle_build')
+    namespace = _distribution_module(root, 'app/scripts/private_object_namespace.py',
+                                     'orche_private_object_namespace')
+    owner = namespace.WindowsPrivateObjectOwnerV1
+    import ctypes
+    from ctypes import wintypes
+    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+    kernel.LocalFree.argtypes, kernel.LocalFree.restype = [ctypes.c_void_p], ctypes.c_void_p
+    with ExitStack() as stack:
+        original = owner._open_verified_handle(root, directory=True, share_delete=False)
+        stack.callback(kernel.CloseHandle, original)
+        original_generation = _retained_directory_generation(namespace, original)
+        descriptor, expected_acl = owner.current_user_security_descriptor()
+        stack.callback(kernel.LocalFree, descriptor)
+        holders = tuple(_held_retained_parent(namespace, kernel, stack, volume, path, owner_control=index < 2)
+                        for index, (volume, path) in enumerate(zip(selected_volumes, coordinates)))
+        slots = []
+        for index, (parent, chain) in enumerate(holders[:2]):
+            owner.verify_handle_dacl(parent, expected_acl)
+            if original_generation in chain:
+                raise ValueError('Private scope must be outside the original bundle')
+            relative = coordinates[index].parts[1:]
+            physical = Path(PureWindowsPath(selected_volumes[index]).joinpath(*relative))
+            slots.append(_HeldRetainedSlot(physical, chain[-1]))
+        # The detached seal is opened only after every locality and ancestry
+        # check. The verification consumes its original no-follow handle.
+        stream = _open_retained_seal(namespace, kernel, stack, holders[2][0], coordinates[2].name)
+        seal = builder.verify_payload_seal_stream(root, stream, pin)
+        adapter = _distribution_module(root, 'app/scripts/distribution/native_retained_output.py',
+                                       'orche_native_retained_output')
+        def build_owned_stage(destination: Path) -> None:
+            # Same stock assembler, but not the ordinary path presentation
+            # readback: the native attempt and full seals hold this GUID name.
+            if _assemble_retained_bundle(root, destination, data, builder) != destination:
+                raise ValueError('Stock builder changed the admitted retained stage name')
+
+        adapter.prepare(root, *slots, pin, seal=seal, runtime=builder, namespace=namespace,
+                        binary=binary, binary_digest=data['retainedCopy']['sha256'],
+                        verify_binary=verify_retained_copy, build_owned_stage=build_owned_stage)
 
 def child_environment(source: dict[str, str]) -> dict[str, str]:
     result = {key: value for key, value in source.items() if not key.upper().startswith('PYTHON')}
@@ -210,12 +442,33 @@ def _exec_child(python: str, args: list[str], env: dict[str, str]) -> int:
     return 0
 
 
+def _installer_intent(root: Path, args: list[str]):
+    installer = _distribution_module(root, 'app/install.py', 'orche_bundle_install_intent')
+    classify = getattr(installer, 'bundle_intent', None)
+    if not callable(classify):
+        raise ImportError('Missing argument classifier', name='install.bundle_intent')
+    return classify(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         root = Path(__file__).resolve().parent
         python, entry = resolve_launch(root, Path(sys.executable))
         args = list(sys.argv[1:] if argv is None else argv)
         lifetime = args[0] if args else None
+        if lifetime == '--retain-private-slot':
+            if len(args) != 5 or any(value.startswith('--') for value in args[1:]):
+                print('Orche: --retain-private-slot requires PREPARATION_NEW_DIR RECEIVER_NEW_DIR '
+                      'DETACHED_SEAL EXPECTED_SHA256 and no installer options.', file=sys.stderr)
+                return 2
+            try:
+                retain_private_slot(root, *(Path(value) for value in args[1:4]), args[4])
+            except (OSError, ValueError, UnicodeError) as error:
+                print(f'Orche: private retained copy not confirmed: {error}. '
+                      'No pack installation started; keep any private attempt for diagnosis.', file=sys.stderr)
+                return 2
+            print('Orche: verified retained copy prepared; no pack installation started.')
+            return 0
         if lifetime == '--retain-only':
             if len(args) != 2 or not Path(args[1]).is_absolute():
                 print('Orche: --retain-only requires exactly one absolute destination and no installer options.',
@@ -235,12 +488,31 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             destination = Path(args[1])
             args = args[2:]
-        if any(flag in args for flag in ('--retain-only', '--retain-to', '--permanent-runtime')):
+        if any(flag in args for flag in ('--retain-only', '--retain-to', '--permanent-runtime',
+                                        '--retain-private-slot')):
             print('Orche: specify one runtime lifetime option before installer options.', file=sys.stderr)
             return 2
         help_requested = '--help' in args or '-h' in args
         dry_run = '--dry-run' in args or '-DryRun' in args
-        read_only = help_requested or dry_run or '--list-clients' in args
+        try:
+            intent, status, diagnostic, output = _installer_intent(root, args)
+        except (ImportError, OSError, ValueError) as exc:
+            detail = type(exc).__name__
+            if isinstance(exc, ImportError) and exc.name and re.fullmatch(r'[\w.]+', exc.name):
+                detail += ': ' + exc.name
+            print(f'Orche: cannot load bundled installer argument rules ({detail}); '
+                  'nothing retained or started.', file=sys.stderr)
+            return 2
+        if intent == 'invalid':
+            if output:
+                print(output)
+            if diagnostic:
+                print(diagnostic, file=sys.stderr)
+            return status
+        if intent not in ('preview', 'may-apply'):
+            print('Orche: unknown installer argument disposition; nothing retained or started.', file=sys.stderr)
+            return 2
+        read_only = intent == 'preview'
         if '--shared-hook-runtime' in args:
             if dry_run and destination is not None:
                 print('Orche: shared-hook preview must use --permanent-runtime; '
@@ -255,7 +527,9 @@ def main(argv: list[str] | None = None) -> int:
                   '--permanent-runtime. Keep the selected runtime while installed hooks use it.',
                   file=sys.stderr)
             return 2
-        if destination is not None:
+        if destination is not None and read_only:
+            print('Orche: read-only command; bundle not retained.', file=sys.stderr)
+        elif destination is not None:
             python, entry = retain_bundle(root, destination)
             # Explicit retention is the lifetime decision for the retained launch.
             args = ['--permanent-runtime', *args]

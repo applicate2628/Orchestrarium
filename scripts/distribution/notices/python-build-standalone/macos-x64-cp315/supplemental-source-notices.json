@@ -1,0 +1,41 @@
+{
+  "buildPins": "https://github.com/astral-sh/python-build-standalone/blob/f629dd15aab2fc16cfaf0ac089b620702e08d379/pythonbuild/downloads.json#L343-L377",
+  "files": {
+    "LICENSE.itcl.txt": {
+      "archivePath": "tcl9.0.4/pkgs/itcl4.3.8/license.terms",
+      "archiveSha256": "d0aed49230bc02a65c1e0229e65f34590a4b037ec40d546f32573b467f7551ea",
+      "archiveSize": 11866337,
+      "archiveUrl": "https://prdownloads.sourceforge.net/tcl/tcl9.0.4-src.tar.gz",
+      "component": "Itcl",
+      "sha256": "b61edfaeead97546bc62b1f205b046f2e440b83bfc517bc0932b93bc3d505865",
+      "version": "4.3.8"
+    },
+    "LICENSE.thread.txt": {
+      "archivePath": "tcl9.0.4/pkgs/thread3.0.6/license.terms",
+      "archiveSha256": "d0aed49230bc02a65c1e0229e65f34590a4b037ec40d546f32573b467f7551ea",
+      "archiveSize": 11866337,
+      "archiveUrl": "https://prdownloads.sourceforge.net/tcl/tcl9.0.4-src.tar.gz",
+      "component": "Thread",
+      "sha256": "0a03981c40f7813ce6ddbdfce9882020bcfd696ea044b21ef07619ed9b86abae",
+      "version": "3.0.6"
+    },
+    "LICENSE.tk.txt": {
+      "archivePath": "tk9.0.4/license.terms",
+      "archiveSha256": "d7a146d2917eb8b5cc95276dbf0e3d03c7464d2b19c1675357857c989301dbb4",
+      "archiveSize": 4613019,
+      "archiveUrl": "https://prdownloads.sourceforge.net/tcl/tk9.0.4-src.tar.gz",
+      "component": "Tk",
+      "sha256": "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198",
+      "version": "9.0.4"
+    }
+  },
+  "pythonBuildStandaloneCommit": "f629dd15aab2fc16cfaf0ac089b620702e08d379",
+  "pythonBuildStandaloneRelease": "20261201",
+  "runtimeAsset": {
+    "id": 818498713,
+    "sha256": "509706470d5e0a253d2e1b0c3fecca2d784c2179d39bca328a4b24795ad6de66"
+  },
+  "schemaVersion": 1,
+  "scope": "Supplemental notices for Tcl/Tk components observed in the exact Intel runtime asset. These original texts augment the independently preserved full-build metadata notices; they do not replace source.json or qualify an installed runtime.",
+  "target": "macos-x64"
+}

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.fixtures.runtime_capabilities import codex_hook_host_env
@@ -30,12 +31,12 @@ PRODUCTION_SHELL_ENTRYPOINTS = frozenset(
         "scripts/universal-hooks/scripts/check-publication-safety.sh",
         "scripts/validate-review-loop-state.sh",
         "scripts/validate-work-item-state.sh",
-        "src.claude/agents/scripts/await-codex-dispatch.sh",
-        "src.claude/agents/scripts/check-publication-safety.sh",
-        "src.claude/agents/scripts/invoke-claude-api.sh",
-        "src.claude/agents/scripts/invoke-claude-prompt.sh",
-        "src.claude/agents/scripts/invoke-codex-prompt.sh",
-        "src.claude/agents/scripts/validate-skill-pack.sh",
+        "adapters/claude/agents/scripts/await-codex-dispatch.sh",
+        "adapters/claude/agents/scripts/check-publication-safety.sh",
+        "adapters/claude/agents/scripts/invoke-claude-api.sh",
+        "adapters/claude/agents/scripts/invoke-claude-prompt.sh",
+        "adapters/claude/agents/scripts/invoke-codex-prompt.sh",
+        "adapters/claude/agents/scripts/validate-skill-pack.sh",
         "src.codex/skills/lead/scripts/check-publication-safety.sh",
         "src.codex/skills/lead/scripts/validate-skill-pack.sh",
     }
@@ -197,12 +198,25 @@ def test_global_home_selection_ignores_userprofile_on_posix() -> None:
     ) == ("HOME", "/tmp/orchestrarium-home", None)
 
 
-def test_install_docs_match_platform_global_home_contract() -> None:
-    install = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize(
+    ("userprofile", "home", "platform", "required"),
+    (
+        ("/ignored-userprofile", None, "posix", "HOME"),
+        (None, "C:/ignored-home", "nt", "USERPROFILE"),
+    ),
+)
+def test_global_home_does_not_fall_back_to_other_platform_variable(
+    userprofile: str | None, home: str | None, platform: str, required: str,
+) -> None:
+    with pytest.raises(ValueError, match=rf"^E_GLOBAL_HOME_AMBIGUOUS: {required} is required$"):
+        INSTALLER._select_global_home_environment(userprofile, home, platform=platform)
 
+
+def test_install_docs_match_platform_global_home_contract() -> None:
+    install = " ".join((ROOT / "INSTALL.md").read_text(encoding="utf-8").split())
     assert (
-        "For global installs, POSIX requires `HOME` and ignores `USERPROFILE`; "
-        "Windows requires `USERPROFILE` and does not fall back to `HOME`."
+        "POSIX global install uses `HOME`; "
+        "Windows uses `USERPROFILE` with no fallback to `HOME`."
         in install
     )
 
@@ -259,34 +273,66 @@ def test_posix_launcher_forwards_stdin_argv_and_exit_code(entrypoint: str) -> No
     not BASH_SMOKE_AVAILABLE,
     reason="POSIX bash installer dry-run is unavailable on this host",
 )
-@pytest.mark.parametrize("entrypoint", ("scripts/install-codex.sh", "scripts/install-claude.sh"))
-def test_posix_global_dry_run_refuses_before_home_selection(entrypoint: str) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        home = Path(td) / "home"
-        home.mkdir()
-        env = os.environ.copy()
-        env.pop("USERPROFILE", None)
-        env["HOME"] = str(home)
-        result = subprocess.run(
-            [BASH, str(ROOT / entrypoint), "--global", "--dry-run", "--no-hypothesis-hook"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
+@pytest.mark.parametrize(
+    ("entrypoint", "provider"),
+    (("scripts/install-codex.sh", "codex"), ("scripts/install-claude.sh", "claude")),
+    ids=("codex", "claude"),
+)
+def test_posix_global_dry_run_uses_home_without_changing_either_profile(
+    entrypoint: str, provider: str, tmp_path: Path,
+) -> None:
+    base = tmp_path.resolve(strict=True)
+    home = base / "home"
+    ignored_userprofile = base / "ignored-userprofile"
+    home.mkdir()
+    ignored_userprofile.mkdir()
+    user_file = ignored_userprofile / "keep.txt"
+    original = b"unrelated user data\n"
+    user_file.write_bytes(original)
+    original_stat = user_file.stat()
 
-        _assert_posix_installation_hold(result)
-        assert tuple(home.iterdir()) == ()
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(ignored_userprofile)}
+    # Exercise provider defaults beneath the fixture HOME, not caller overrides.
+    env.pop("CODEX_HOME", None)
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    result = subprocess.run(
+        [BASH, str(ROOT / entrypoint), "--global", "--dry-run", "--no-hypothesis-hook"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    target = home / f".{provider}"
+    assert [line for line in lines if line.startswith("Target:")] == [f"Target: {target}"]
+    assert lines.count("RESULT: DRY-RUN complete (no files modified).") == 1
+    assert tuple(home.iterdir()) == ()
+    assert tuple(ignored_userprofile.iterdir()) == (user_file,)
+    assert user_file.read_bytes() == original
+    current_stat = user_file.stat()
+    assert os.path.samestat(original_stat, current_stat)
+    assert current_stat.st_mtime_ns == original_stat.st_mtime_ns
 
 
-def _assert_posix_installation_hold(result: subprocess.CompletedProcess[str]) -> None:
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout == ""
-    assert result.stderr == (
-        "FAIL: E_POSIX_DISPOSAL_UNQUALIFIED: POSIX installer operations are "
-        "temporarily disabled, including --dry-run; the disposal race remains "
-        "unresolved. No target or staging operations were started.\n"
+def test_unsupported_platform_refuses_dry_run_before_target_selection(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Simulate the platform fact, not the admission result or the error path.
+    monkeypatch.setattr(INSTALLER, "os", SimpleNamespace(name="unsupported", environ=os.environ))
+
+    def unexpected_target(*args, **kwargs):
+        pytest.fail("unsupported platform reached installer target selection")
+
+    monkeypatch.setattr(INSTALLER, "_target", unexpected_target)
+    assert INSTALLER.install("codex", ["--global", "--dry-run", "--no-hypothesis-hook"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == (
+        "FAIL: E_INSTALLER_PLATFORM_UNSUPPORTED: this host has no qualified installer backend. "
+        "No target or staging operations were started.\n"
     )
 
 
@@ -385,10 +431,19 @@ def test_retired_cleanup_preserves_retained_custom_reference_and_unknown_target(
 def test_codex_production_entrypoint_respects_platform_contract(
     tmp_path: Path,
 ) -> None:
-    """POSIX refuses; Windows uses the manifest as a payload oracle, not a receipt."""
+    """The admitted backends use the source role manifest as a payload oracle, not a receipt."""
 
-    project = tmp_path / "project"
+    base = tmp_path.resolve(strict=True)
+    project = base / "project"
     project.mkdir()
+    home = base / "profile-home"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    # Project installs can read global defaults. Bind every home route to this fixture.
+    env = codex_hook_host_env(
+        {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(codex_home)},
+        ROOT,
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -402,12 +457,8 @@ def test_codex_production_entrypoint_respects_platform_contract(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env=codex_hook_host_env(os.environ, ROOT),
+        env=env,
     )
-    if os.name == "posix":
-        _assert_posix_installation_hold(result)
-        assert tuple(project.iterdir()) == ()
-        return
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RESULT: OK - Codex pack installed" in result.stdout
 

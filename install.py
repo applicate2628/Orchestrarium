@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTS = ROOT / "scripts"
@@ -40,17 +43,19 @@ def _show_clients() -> None:
     print("Detection is informational; installation does not log in or run models.")
 
 
-def _run_selected(selected: tuple[str, ...], forwarded: list[str]) -> int:
+def _run_selected(selected: tuple[str, ...], forwarded: list[str], *,
+                  owned_skill_update: bool = False) -> int:
     dry_run = any(flag in forwarded for flag in ("--dry-run", "-DryRun"))
-    preview = dry_run or (
-        any(flag in forwarded for flag in ("--uninstall", "--materialize-legacy-skills"))
-        and "--apply" not in forwarded
-    )
     first_failure = 0
     for index, name in enumerate(selected):
         status = _run_production(name, forwarded)
+        preview = dry_run
+        if status == 0 and not dry_run:
+            from production_installer import classify_client_arguments
+            preview = classify_client_arguments(name, forwarded)[0] == "preview"
         label = ("PREVIEW COMPLETE" if preview else "COMPLETE") if status == 0 else "STOPPED"
-        print(f"{name}: {label} ({status})")
+        if not owned_skill_update or status or preview:
+            print(f"{name}: {label} ({status})")
         if status:
             # Exit 2 can mean partial removal or invalid arguments. The
             # operation's own report establishes which; do not invent success.
@@ -66,13 +71,13 @@ def _run_selected(selected: tuple[str, ...], forwarded: list[str]) -> int:
     return first_failure
 
 
-def main(argv: list[str] | None = None) -> int:
+def _argument_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Orche client selection; remaining flags go to the existing installer.",
         epilog="Use --global for your account, --dry-run for preview, or --uninstall for removal preview. "
                "For all lifecycle options: python scripts/install-client.py --client codex --help. "
                "Without --global or --target, the existing installer uses repository scope.",
-        allow_abbrev=False,
+        allow_abbrev=False, prog=prog,
     )
     parser.add_argument("--clients", nargs="+", choices=[name for name, _ in CLIENTS])
     parser.add_argument("--list-clients", action="store_true")
@@ -80,7 +85,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Preview official agent SDK setup; --sdk-venv PATH --apply installs the disclosed package/runtime, never runs models.")
     parser.add_argument("--sdk-python", help="Python executable in the selected worker environment; used only in guidance.")
     parser.add_argument("--sdk-venv", help="Selected isolated SDK environment; preview by default, --apply installs normally through pip.")
-    options, forwarded = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+    return parser
+
+
+def _selection(argv: list[str], *, prog: str | None = None):
+    parser = _argument_parser(prog=prog)
+    options, forwarded = parser.parse_known_args(argv)
     if options.sdk_setup is not None:
         if options.clients is not None or options.list_clients or forwarded not in ([], ["--apply"]):
             parser.error("SDK setup cannot be combined with client installation/lifecycle options.")
@@ -88,6 +98,78 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Choose --sdk-venv for managed setup or --sdk-python for commands only, not both.")
         if forwarded and options.sdk_venv is None:
             parser.error("SDK --apply requires an explicit --sdk-venv directory.")
+        return parser, options, forwarded, "sdk", ()
+    if options.sdk_python is not None or options.sdk_venv is not None:
+        parser.error("--sdk-python and --sdk-venv require --sdk-setup.")
+    if any(arg.partition("=")[0] == "--update-owned-skill" for arg in forwarded):
+        if options.list_clients or (options.clients is not None and set(options.clients) != {"codex"}):
+            parser.error("An owned skill update is a separate Codex-only installation.")
+        return parser, options, forwarded, "owned", ("codex",)
+    if options.list_clients:
+        return parser, options, forwarded, "list", ()
+    if "--shared-hook-runtime" in forwarded:
+        if options.clients is not None and set(options.clients) != {"codex"}:
+            parser.error("Shared hook runtime is a Codex-only installation.")
+        return parser, options, forwarded, "clients", ("codex",)
+    selected = tuple(name for name, _ in CLIENTS if options.clients is None or name in options.clients)
+    return parser, options, forwarded, ("menu" if options.clients is None else "clients"), selected
+
+
+class BundleIntent(NamedTuple):
+    effect: str
+    status: int = 0
+    error: str = ""
+    output: str = ""
+
+
+def bundle_intent(argv: list[str]) -> BundleIntent:
+    """Classify before retention, without running a client, SDK, or interactive prompt."""
+    errors = StringIO()
+    try:
+        with redirect_stdout(StringIO()), redirect_stderr(errors):
+            parser, options, forwarded, mode, clients = _selection(argv, prog="install.py")
+            if mode == "sdk":
+                try:
+                    if options.sdk_venv is None:
+                        setup_guidance(options.sdk_setup, options.sdk_python)
+                    else:
+                        from installation.sdk_setup import environment_argument_outcome
+                        early = environment_argument_outcome(options.sdk_setup, options.sdk_venv, apply=bool(forwarded))
+                        if early is not None:
+                            status, output, error = early
+                            return BundleIntent("invalid", status, error, output) if status else BundleIntent("preview")
+                except ValueError as exc:
+                    parser.error(str(exc))
+                return BundleIntent("may-apply" if forwarded else "preview")
+            if mode == "list":
+                return BundleIntent("preview")
+            from production_installer import classify_client_arguments
+            intents = [classify_client_arguments(client, forwarded) for client in clients]
+    except SystemExit as exc:
+        # argparse help exits successfully; the real installer presents it once.
+        if not exc.code:
+            return BundleIntent("preview")
+        return BundleIntent("invalid", int(exc.code), errors.getvalue().rstrip("\n"))
+    valid = [intent for intent in intents if intent[0] != "invalid"]
+    if not valid:
+        return BundleIntent(*intents[0])
+    if mode == "menu":
+        # An interactive menu may apply after an initial lifecycle preview.
+        dry = any(flag in forwarded for flag in ("--dry-run", "-DryRun"))
+        return BundleIntent("preview" if dry else "may-apply")
+    if all(intent[0] == "preview" for intent in valid):
+        # No selected client can write. Let the dispatcher report each
+        # provider's preview or refusal in its normal order.
+        return BundleIntent("preview")
+    for intent in intents:
+        if intent[0] == "invalid":
+            return BundleIntent(*intent)
+    return BundleIntent("may-apply")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser, options, forwarded, mode, selected = _selection(sys.argv[1:] if argv is None else argv)
+    if mode == "sdk":
         try:
             if options.sdk_venv is not None:
                 return setup_environment(options.sdk_setup, options.sdk_venv, apply=bool(forwarded))
@@ -95,17 +177,12 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             parser.error(str(exc))
         return 0
-    if options.sdk_python is not None or options.sdk_venv is not None:
-        parser.error("--sdk-python and --sdk-venv require --sdk-setup.")
-    if options.list_clients:
+    if mode == "list":
         _show_clients()
         return 0
-    if "--shared-hook-runtime" in forwarded:
-        if options.clients is not None and set(options.clients) != {"codex"}:
-            parser.error("Shared hook runtime is a Codex-only installation.")
-        return _run_selected(("codex",), forwarded)
-    if options.clients is not None:
-        selected = tuple(name for name, _ in CLIENTS if name in options.clients)
+    if mode == "owned":
+        return _run_selected(selected, forwarded, owned_skill_update=True)
+    if mode == "clients":
         return _run_selected(selected, forwarded)
     if not sys.stdin.isatty():
         print("No interactive terminal: specify --clients " + " | ".join(name for name, _ in CLIENTS) + ". Nothing applied.", file=sys.stderr)

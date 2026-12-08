@@ -3,7 +3,7 @@
 The optional builder packages the existing installers and an independently
 qualified standalone CPython runtime. It does not fetch Python, run a package
 manager, activate a provider, or install either client. The ordinary source
-installer is unchanged and does not require this bundle.
+installer does not require this bundle.
 
 ## SDK integration boundary
 
@@ -63,7 +63,25 @@ Ordinary source installs do not use these notice trees.
 
 Invoke the local builder with --runtime, --runtime-evidence, --target, --release,
 and --output. Prepare all inputs independently before assembly. The destination
-must be new, and no operation changes the existing source or runtime inputs.
+must be new, and assembly does not change the source or runtime inputs.
+
+For an exact release build, pass `--source REPOSITORY` and
+`--source-commit FULL_COMMIT_ID`. Use the same admitted commit, runtime evidence
+and optional native-component pins on all hosts. The builder uses the local
+Git object database, not the working tree. It honors committed export
+attributes, excludes machine-local Git configuration, replacement refs and
+attributes, and refuses export substitutions on included files. Use trusted,
+settled object storage, including any alternates. A missing commit, invalid
+archive or mismatched provider projection stops the build before it creates
+the bundle.
+
+Use an output path outside the source repository and runtime. Windows and
+macOS archive checks reject pathname aliases before extraction, including
+canonical Unicode aliases on macOS. For a separate archive, run
+`build.py archive-source REPOSITORY FULL_COMMIT_ID NEW_TAR_PATH` with an absent
+output on ordinary local storage supporting hard links. Git resolves the
+repository containing the supplied path. Omit `--source-commit` only for
+directory-based development assembly.
 
 Launch the bundle with its generated shell or PowerShell entry. The launcher
 checks bundle-relative identity and evidence consistency before passing arguments
@@ -72,6 +90,36 @@ an argument sequence without a shell, waits, and returns the child exit status.
 Applying an installation requires explicit
 --retain-to ABSOLUTE_DIRECTORY or --permanent-runtime; retain the selected
 interpreter while installed hooks reference it.
+A read-only request (including help, client listing and explicitly selected
+lifecycle previews) needs no runtime lifetime and never creates a retained
+copy, even when given a retention destination. Invalid installer arguments are
+reported before retention or dispatch. An interactive menu can apply after preview and still requires
+an explicit runtime lifetime. For shared-hook previews, use
+--permanent-runtime as described below.
+
+### Detached payload seal
+
+After the build, before launching its interpreter, run
+`python -B scripts/distribution/build.py seal-payload BUNDLE` from a trusted
+source checkout. Save standard output as bytes in a detached file outside
+the bundle. Bind the exact source commit and seal's SHA-256 to the release
+record. Give the receiver the expected digest through an independently
+trusted channel, not from the received seal itself.
+
+On the receiving host, run `python -B scripts/distribution/build.py
+verify-payload BUNDLE SEAL EXPECTED_SHA256` from an independently admitted
+verifier checkout. Check the transferred bundle and any retained copy
+separately, before activation. Use settled, exclusively controlled storage:
+this verifies whole-tree payload equality without running bundle code or
+modifying it, not ownership permissions, alternate data streams or protection
+from concurrent writers. Regular members and the detached seal must be direct
+single-link files; internal POSIX symbolic links are checked by their link text.
+Use `-B` for the interpreter during retention so Python caches cannot change
+the verified payload.
+
+A matching seal does not establish publisher identity, runtime or client
+trust, permission to activate, recovery after interruption, or a successful
+native installation.
 
 ### Optional Windows x64 publication matcher
 
@@ -97,57 +145,33 @@ dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
 
-### Exact Supplier source
+### Optional Windows x64 private retention
 
-For release production, pass `--source REPOSITORY --source-commit FULL_COMMIT_ID`
-to the existing build command. Use the same independently admitted commit, runtime
-evidence and optional native component pins on every host. The existing
-unqualified directory input remains available for development builds.
+A Windows x64 build may include an independently qualified retained-copy module
+and its notices. Supply all four producer inputs: `--retained-copy FILE`,
+`--retained-copy-sha256 SHA256`, `--retained-copy-notices FILE`, and
+`--retained-copy-notices-sha256 SHA256`. Manifest version 6 binds the selected
+copy component. Without it, the ordinary version 3 and matcher version 4
+formats and retention commands stay unchanged.
 
-The Supplier exports that exact commit with Git from the local object database,
-not from the checkout. It retains committed export attributes while excluding
-machine-local checkout, Git configuration, replacement refs and attributes.
-Untracked and dirty files are not release inputs. A missing commit or invalid
-archive stops the operation before bundle creation. A standalone exact source
-archive can be created with `build.py archive-source REPOSITORY FULL_COMMIT_ID
-NEW_TAR_PATH` on ordinary local storage with hard-link support. The output
-path must not exist. Git resolves the supplied path to its containing repository.
-Use a trusted, settled local object database, including any configured object
-alternates; this operation does not audit hostile or concurrently writable
-object storage. Export substitutions on included files are refused because
-their expansion can vary without changing the commit. Builds targeting or running
-on Windows or macOS reject pathname aliases before extraction; macOS comparison
-also accounts for canonical Unicode spellings. Linux-only builds do not apply
-these case-insensitive checks. Record the exact
-commit and detached payload seal digest
-together in the release record. Source admission does not admit a runtime or
-native client trust.
+The optional launcher operation is separate from installation:
 
-## Detached full-payload seal
+```powershell
+.\orche.ps1 --retain-private-slot PREPARATION_NEW_DIR RECEIVER_NEW_DIR DETACHED_SEAL EXPECTED_SHA256
+```
 
-After building the completed release and before running its interpreter, emit
-the exact payload inventory with `python -B scripts/distribution/build.py
-seal-payload BUNDLE_DIRECTORY`. Capture stdout as bytes into a detached file,
-outside the bundle directory. Bind its SHA-256 to the published release record;
-reading a checksum from the same untrusted transport does not establish this
-identity.
-
-On the receiving host, use an independently admitted verifier checkout and run
-`python -B scripts/distribution/build.py verify-payload LOCAL_DIRECTORY
-DETACHED_SEAL EXPECTED_SHA256`. Verify both the received bundle and, separately,
-any settled retained copy before activation. Verification does not load code
-from the selected directory or change it. Use exclusive owner-controlled
-storage: this is a readback of settled contents, not a lock or a live writer
-guard, ACL or alternate-data-stream validation. Regular members and the detached
-seal must be direct single-link files; supported internal POSIX symlinks are
-bound by their link text rather than followed by the inventory. Start any
-interpreter used during retention with `-B`; generated caches
-would otherwise change the tree. A seal containing caches from prior runs is not
-a seal of the freshly produced artifact. Do not hide these differences.
-
-A passing seal is evidence of exact whole-tree equality to the independently
-pinned inventory, not provider trust, approval to activate, interrupted-install
-recovery, or proof that an installed client consumed the release.
+All three path arguments must be ordinary absolute Windows drive paths on
+direct local volumes. Universal Naming Convention (UNC) paths, mapped drives
+and substituted drives are not accepted. The preparation and receiver
+directories must be absent, on two distinct supported local volumes, and
+under existing private parents owned by the current user outside the original
+bundle. The detached seal must be an ordinary file on a direct local drive;
+it does not need a third volume. Use the independently received expected
+digest, as above. The operation creates a verified retained copy without moving the
+original bundle, installing a pack, or registering hooks. It accepts no
+installer options. Preserve any reported incomplete private attempt for
+diagnosis. An isolated source fixture is not native qualification for the
+exact assembled bundle or a working profile.
 
 ## Shared Codex hook file
 
@@ -228,3 +252,5 @@ to cover the risk; it is not a dependency of this installer.
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.
+- NTFS: New Technology File System, a native Windows filesystem.
+- SHA-256: the 256-bit Secure Hash Algorithm used for content digests.
