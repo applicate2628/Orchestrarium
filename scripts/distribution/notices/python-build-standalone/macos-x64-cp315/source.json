@@ -1,0 +1,195 @@
+{
+  "attributions": [
+    {
+      "owner": "/build_info/extensions/_bz2/0",
+      "paths": [
+        "licenses/LICENSE.bzip2.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_ctypes/0",
+      "paths": [
+        "licenses/LICENSE.libffi.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_curses/0",
+      "paths": [
+        "licenses/LICENSE.ncurses.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_curses_panel/0",
+      "paths": [
+        "licenses/LICENSE.ncurses.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_decimal/0",
+      "paths": [
+        "licenses/LICENSE.mpdecimal.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_hashlib/0",
+      "paths": [
+        "licenses/LICENSE.openssl-3.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_lzma/0",
+      "paths": [
+        "licenses/LICENSE.liblzma.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_remote_debugging/0",
+      "paths": [
+        "licenses/LICENSE.zstd.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_sqlite3/0",
+      "paths": [
+        "licenses/LICENSE.sqlite.txt",
+        "licenses/LICENSE.zlib-ng.txt",
+        "licenses/LICENSE.zlib.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_ssl/0",
+      "paths": [
+        "licenses/LICENSE.openssl-3.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_tkinter/0",
+      "paths": [
+        "licenses/LICENSE.tcl.txt",
+        "licenses/LICENSE.zlib-ng.txt",
+        "licenses/LICENSE.zlib.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_uuid/0",
+      "paths": [
+        "licenses/LICENSE.libuuid.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/_zstd/0",
+      "paths": [
+        "licenses/LICENSE.zstd.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/binascii/0",
+      "paths": [
+        "licenses/LICENSE.zlib-ng.txt",
+        "licenses/LICENSE.zlib.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/pyexpat/0",
+      "paths": [
+        "licenses/LICENSE.expat.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/readline/0",
+      "paths": [
+        "licenses/LICENSE.libedit.txt"
+      ]
+    },
+    {
+      "owner": "/build_info/extensions/zlib/0",
+      "paths": [
+        "licenses/LICENSE.zlib-ng.txt",
+        "licenses/LICENSE.zlib.txt"
+      ]
+    },
+    {
+      "owner": "",
+      "paths": [
+        "licenses/LICENSE.cpython.txt"
+      ]
+    }
+  ],
+  "files": {
+    "LICENSE.bzip2.txt": {
+      "archivePath": "python/licenses/LICENSE.bzip2.txt",
+      "sha256": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441"
+    },
+    "LICENSE.cpython.txt": {
+      "archivePath": "python/licenses/LICENSE.cpython.txt",
+      "sha256": "86e61415828a8b5b06ec8d024e6f086ce155a8b85fd0c419c0ba4dc004e74fdd"
+    },
+    "LICENSE.expat.txt": {
+      "archivePath": "python/licenses/LICENSE.expat.txt",
+      "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534"
+    },
+    "LICENSE.libedit.txt": {
+      "archivePath": "python/licenses/LICENSE.libedit.txt",
+      "sha256": "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1"
+    },
+    "LICENSE.libffi.txt": {
+      "archivePath": "python/licenses/LICENSE.libffi.txt",
+      "sha256": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0"
+    },
+    "LICENSE.liblzma.txt": {
+      "archivePath": "python/licenses/LICENSE.liblzma.txt",
+      "sha256": "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02"
+    },
+    "LICENSE.libuuid.txt": {
+      "archivePath": "python/licenses/LICENSE.libuuid.txt",
+      "sha256": "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b"
+    },
+    "LICENSE.mpdecimal.txt": {
+      "archivePath": "python/licenses/LICENSE.mpdecimal.txt",
+      "sha256": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b"
+    },
+    "LICENSE.ncurses.txt": {
+      "archivePath": "python/licenses/LICENSE.ncurses.txt",
+      "sha256": "87a4c4442337b8968ef956031c406b74f9cb7149b7ba87311bdaba534816201c"
+    },
+    "LICENSE.openssl-3.txt": {
+      "archivePath": "python/licenses/LICENSE.openssl-3.txt",
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+    },
+    "LICENSE.sqlite.txt": {
+      "archivePath": "python/licenses/LICENSE.sqlite.txt",
+      "sha256": "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719"
+    },
+    "LICENSE.tcl.txt": {
+      "archivePath": "python/licenses/LICENSE.tcl.txt",
+      "sha256": "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16"
+    },
+    "LICENSE.zlib-ng.txt": {
+      "archivePath": "python/licenses/LICENSE.zlib-ng.txt",
+      "sha256": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee"
+    },
+    "LICENSE.zlib.txt": {
+      "archivePath": "python/licenses/LICENSE.zlib.txt",
+      "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+    },
+    "LICENSE.zstd.txt": {
+      "archivePath": "python/licenses/LICENSE.zstd.txt",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+    }
+  },
+  "metadataArchive": {
+    "metadataPath": "python/PYTHON.json",
+    "metadataSha256": "7e2bbef6230cac6df387fa87e11bf8c641a83bf915e3d3bc299b0feb2d692153",
+    "sha256": "22ac867325af7589ed33424a9258af03cde6a84778ef90b8ed858b1aa5de0251",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.15.2%2B20261201-x86_64-apple-darwin-pgo%2Blto-full.tar.zst"
+  },
+  "pythonVersion": "3.15.2",
+  "runtime": {
+    "sha256": "509706470d5e0a253d2e1b0c3fecca2d784c2179d39bca328a4b24795ad6de66",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.15.2%2B20261201-x86_64-apple-darwin-install_only_stripped.tar.gz"
+  },
+  "schemaVersion": 1,
+  "scope": "Preserves notices declared by the matching upstream macOS x64 full-build metadata. This does not qualify the release runtime, establish exhaustive dependency coverage or grant installation authority.",
+  "target": "x86_64-apple-darwin",
+  "upstreamReleaseTarget": "f629dd15aab2fc16cfaf0ac089b620702e08d379"
+}
