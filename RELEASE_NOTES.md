@@ -5,6 +5,14 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-08
+
+- Preview a selected uninstall, migration or reviewed hook snapshot without
+  choosing or creating a retained runtime. Read-only commands leave an
+  optional retention directory untouched, and malformed installer arguments
+  report their own error before a copy is made. Applying changes still
+  requires an explicit runtime location or retention destination.
+
 ## 2026-12-07
 
 - Assemble from an exact Git commit instead of a dirty checkout, and verify a

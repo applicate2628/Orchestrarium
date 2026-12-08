@@ -78,6 +78,12 @@ an argument sequence without a shell, waits, and returns the child exit status.
 Applying an installation requires explicit
 --retain-to ABSOLUTE_DIRECTORY or --permanent-runtime; retain the selected
 interpreter while installed hooks reference it.
+A read-only request (including help, client listing and explicitly selected
+lifecycle previews) needs no runtime lifetime and never creates a retained
+copy, even when given a retention destination. Invalid installer arguments are
+reported before retention or dispatch. An interactive menu can apply after preview and still requires
+an explicit runtime lifetime. For shared-hook previews, use
+--permanent-runtime as described below.
 
 ### Detached payload seal
 

@@ -37,6 +37,20 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
         self.assertEqual(len(found), 1, test)
         return found[0]
 
+    def require_early_usage_gate(self, install):
+        rules = self.definition("_install_usage_error")
+        call = self.one(install, "_install_usage_error")
+        self.require(call, "_install_usage_error(provider, args, register_hooks)")
+        assignment = next(stmt for stmt in install.body
+                          if isinstance(stmt, ast.Assign) and stmt.value is call)
+        self.assertEqual(ast.unparse(assignment.targets[0]), "issue")
+        guard = self.branch(install, "issue is not None")
+        self.assertIs(install.body[install.body.index(assignment) + 1], guard)
+        self.assertEqual(ast.unparse(guard.body[0]), "code, message = issue")
+        self.assertEqual(ast.unparse(guard.body[-1]), "return code")
+        self.assertEqual(calls(rules, "_target"), [])
+        return rules, guard
+
     def test_explicit_repeated_option_and_provider_only_admission(self):
         parser = self.definition("_parser")
         option = [call for call in calls(parser, "add_argument")
@@ -47,22 +61,31 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
         self.assertEqual(options["default"], [])
         self.assertEqual(options["metavar"], "SHA256:START:END")
         install = self.definition("install")
-        guard = self.branch(install, 'args.replace_codex_document and provider != "codex"')
-        self.assertIsInstance(guard.body[-1], ast.Return)
+        rules, admitted = self.require_early_usage_gate(install)
+        guard = self.branch(rules, 'args.replace_codex_document and provider != "codex"')
+        self.assertEqual(ast.literal_eval(guard.body[-1].value),
+                         (1, "FAIL: E_CODEX_DOCUMENT_SELECTION_INVALID: Codex only"))
         parse = self.one(install, "_parse_codex_document_grant")
         self.require(parse, "tuple(args.replace_codex_document)")
-        self.assertLess(guard.end_lineno, parse.lineno)
+        self.assertLess(admitted.end_lineno, parse.lineno)
         self.assertEqual(len(parse.args), 1)
         self.assertEqual(parse.keywords, [])
 
     def test_unsupported_platform_hold_remains_before_target_resolution(self):
         install = self.definition("install")
-        hold = self.branch(install, 'not _installer_platform_admitted()')
-        self.assertIsInstance(hold.body[-1], ast.Return)
+        rules, admitted = self.require_early_usage_gate(install)
+        hold = self.branch(rules, 'not _installer_platform_admitted()')
+        code, reason = ast.literal_eval(hold.body[-1].value)
+        self.assertEqual(code, 1)
+        self.assertIn("E_INSTALLER_PLATFORM_UNSUPPORTED", reason)
+        accepted = [n for n in ast.walk(rules) if isinstance(n, ast.Return)
+                    and (n.value is None or isinstance(n.value, ast.Constant) and n.value.value is None)]
+        self.assertTrue(accepted)
+        self.assertTrue(all(hold.end_lineno < node.lineno for node in accepted))
         targets = calls(install, "_target")
         self.assertTrue(targets)
         for target in targets:
-            self.assertLess(hold.end_lineno, target.lineno)
+            self.assertLess(admitted.end_lineno, target.lineno)
 
     def test_document_preflight_binds_destination_raw_digest_and_two_sources(self):
         prepare = self.definition("_prepare_selected_codex_document")

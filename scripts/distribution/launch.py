@@ -442,6 +442,14 @@ def _exec_child(python: str, args: list[str], env: dict[str, str]) -> int:
     return 0
 
 
+def _installer_intent(root: Path, args: list[str]):
+    installer = _distribution_module(root, 'app/install.py', 'orche_bundle_install_intent')
+    classify = getattr(installer, 'bundle_intent', None)
+    if not callable(classify):
+        raise ImportError('Missing argument classifier', name='install.bundle_intent')
+    return classify(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         root = Path(__file__).resolve().parent
@@ -486,7 +494,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         help_requested = '--help' in args or '-h' in args
         dry_run = '--dry-run' in args or '-DryRun' in args
-        read_only = help_requested or dry_run or '--list-clients' in args
+        try:
+            intent, status, diagnostic, output = _installer_intent(root, args)
+        except (ImportError, OSError, ValueError) as exc:
+            detail = type(exc).__name__
+            if isinstance(exc, ImportError) and exc.name and re.fullmatch(r'[\w.]+', exc.name):
+                detail += ': ' + exc.name
+            print(f'Orche: cannot load bundled installer argument rules ({detail}); '
+                  'nothing retained or started.', file=sys.stderr)
+            return 2
+        if intent == 'invalid':
+            if output:
+                print(output)
+            if diagnostic:
+                print(diagnostic, file=sys.stderr)
+            return status
+        if intent not in ('preview', 'may-apply'):
+            print('Orche: unknown installer argument disposition; nothing retained or started.', file=sys.stderr)
+            return 2
+        read_only = intent == 'preview'
         if '--shared-hook-runtime' in args:
             if dry_run and destination is not None:
                 print('Orche: shared-hook preview must use --permanent-runtime; '
@@ -501,7 +527,9 @@ def main(argv: list[str] | None = None) -> int:
                   '--permanent-runtime. Keep the selected runtime while installed hooks use it.',
                   file=sys.stderr)
             return 2
-        if destination is not None:
+        if destination is not None and read_only:
+            print('Orche: read-only command; bundle not retained.', file=sys.stderr)
+        elif destination is not None:
             python, entry = retain_bundle(root, destination)
             # Explicit retention is the lifetime decision for the retained launch.
             args = ['--permanent-runtime', *args]

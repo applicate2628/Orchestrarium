@@ -784,9 +784,17 @@ _CLAUDE_RETIRED_SH = {
 }
 
 
-def _parser(provider: str) -> argparse.ArgumentParser:
+def parse_client_arguments(argv: list[str], *, prog: str | None = None):
+    """Resolve the ordinary install-client front door before provider option parsing."""
+    parser = argparse.ArgumentParser(prog=prog, add_help=False, allow_abbrev=False)
+    parser.add_argument("--client", choices=tuple(INSTALL_CLIENTS), required=True)
+    options, forwarded = parser.parse_known_args(argv)
+    return options.client, forwarded
+
+
+def _parser(provider: str, *, prog: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=f"Install the production {provider} pack.", allow_abbrev=False,
+        description=f"Install the production {provider} pack.", allow_abbrev=False, prog=prog,
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--global", "-Global", dest="global_install", action="store_true")
@@ -15162,58 +15170,125 @@ def _installer_platform_admitted() -> bool:
     return os.name in {"nt", "posix"}
 
 
-def install(provider: str, argv: list[str] | None = None) -> int:
-    get_client(provider)  # Never route an unknown client through another adapter.
-    args = _parser(provider).parse_args(argv)
-    register_hooks = (
-        not args.no_hypothesis_hook
-        and not os.environ.get("ORCHESTRARIUM_NO_HYPOTHESIS_HOOK")
+def classify_client_arguments(client: str, forwarded: list[str]) -> tuple[str, int, str]:
+    """Inspect argument shape only; no profile, filesystem, venv or install operation."""
+    provider, options = parse_client_arguments(["--client", client, *forwarded], prog="install-client.py")
+    args = _parser(provider, prog="install-client.py").parse_args(options)
+    issue = _install_usage_error(provider, args, _hooks_enabled(args))
+    if issue is not None:
+        return "invalid", *issue
+    lifecycle_preview = not args.apply and (
+        args.uninstall or args.materialize_legacy_skills or args.reviewed_hook_snapshot is not None
     )
+    return ("preview" if args.dry_run or lifecycle_preview else "may-apply"), 0, ""
+
+
+def _hooks_enabled(args: argparse.Namespace) -> bool:
+    return not args.no_hypothesis_hook and not os.environ.get("ORCHESTRARIUM_NO_HYPOTHESIS_HOOK")
+
+
+def _install_usage_error(provider: str, args: argparse.Namespace, register_hooks: bool) -> tuple[int, str] | None:
+    """Return the original argument diagnostic without resolving or changing any target."""
     if args.hooks_only:
         compatible = {"global_install", "shared_hook_runtime", "hooks_only", "dry_run", "previous_retained_release"}
         if not args.shared_hook_runtime or any(
             value for key, value in vars(args).items() if key not in compatible
         ):
-            print("FAIL: E_SHARED_HOOK_RUNTIME: hooks-only must be a separate shared operation", file=sys.stderr)
-            return 1
+            return 1, 'FAIL: E_SHARED_HOOK_RUNTIME: hooks-only must be a separate shared operation'
     if args.previous_retained_release is not None and not args.hooks_only:
-        print("FAIL: E_SHARED_HOOK_RUNTIME: previous release requires hooks-only", file=sys.stderr)
-        return 1
+        return 1, 'FAIL: E_SHARED_HOOK_RUNTIME: previous release requires hooks-only'
     if args.shared_hook_runtime and (
         provider != "codex" or not args.global_install or args.uninstall
         or not register_hooks
     ):
-        print("FAIL: E_SHARED_HOOK_RUNTIME: retained linked hooks require global Codex registration", file=sys.stderr)
-        return 1
+        return 1, 'FAIL: E_SHARED_HOOK_RUNTIME: retained linked hooks require global Codex registration'
     # Even dry-run builds and disposes staging before entering the transaction.
     # Refuse unsupported hosts before target resolution and all plan creation.
     if not _installer_platform_admitted():
-        print(
-            "FAIL: E_INSTALLER_PLATFORM_UNSUPPORTED: this host has no qualified installer backend. "
-            "No target or staging operations were started.",
-            file=sys.stderr,
-        )
-        return 1
+        return 1, 'FAIL: E_INSTALLER_PLATFORM_UNSUPPORTED: this host has no qualified installer backend. No target or staging operations were started.'
     if args.update_owned_skill:
         defaults = vars(_parser(provider).parse_args([]))
         allowed = {"global_install", "update_owned_skill", "dry_run"}
         if (provider != "codex" or not args.global_install or len(args.update_owned_skill) != 1
                 or any(value != defaults[key] for key, value in vars(args).items() if key not in allowed)):
-            print("FAIL: --update-owned-skill is a separate global Codex operation.", file=sys.stderr)
-            return 1
-        try:
-            return _update_owned_skill(_repo_root(Path(__file__)), args.update_owned_skill[0],
-                                       dry_run=args.dry_run)
-        except (OSError, RuntimeError, ValueError) as exc:
-            return _finish_install_result(provider, None, args.dry_run, False, exc, None)
+            return 1, 'FAIL: --update-owned-skill is a separate global Codex operation.'
+        return None
     if args.reviewed_hook_snapshot is not None or args.reviewed_hook_snapshot_sha256 is not None:
         defaults = vars(_parser(provider).parse_args([]))
         allowed = {"reviewed_hook_snapshot", "reviewed_hook_snapshot_sha256", "apply", "dry_run"}
         if (provider != "codex" or not args.reviewed_hook_snapshot or not args.reviewed_hook_snapshot_sha256
                 or args.apply and args.dry_run
                 or any(value != defaults[name] for name, value in vars(args).items() if name not in allowed)):
-            print("FAIL: reviewed hook snapshot is a separate explicit Codex maintenance selection", file=sys.stderr)
-            return 2
+            return 2, 'FAIL: reviewed hook snapshot is a separate explicit Codex maintenance selection'
+        return None
+    if args.localize_hook_file and (provider != "codex" or args.uninstall or args.materialize_legacy_skills):
+        return 2, 'FAIL: hook localization composes only with Codex installation'
+    if args.uninstall_selection is not None and not args.uninstall:
+        return 1, 'FAIL: --uninstall-selection requires --uninstall'
+    if (args.uninstall or args.materialize_legacy_skills) and any(
+        value for name, value in vars(args).items()
+        if name.startswith(("replace_", "migrate_", "enroll_"))
+    ):
+        return 1, 'FAIL: uninstall, materialization and update selections are separate operations'
+    if args.materialize_legacy_skills and args.uninstall:
+        return 2, 'FAIL: migration and uninstall are separate operations'
+    if args.apply and not (args.uninstall or args.materialize_legacy_skills):
+        return 2, 'FAIL: --apply requires uninstall or legacy materialization'
+    if args.materialize_legacy_skills or args.uninstall:
+        return None
+    if provider == "antigravity":
+        try:
+            from installation.antigravity import validate_maintenance_options
+        except ModuleNotFoundError as exc:
+            if exc.name != "installation":
+                raise
+            from scripts.installation.antigravity import validate_maintenance_options
+        try:
+            validate_maintenance_options(args)
+        except ValueError as exc:
+            return 1, f"FAIL: Antigravity projection: {_installer_failure_text(exc)}"
+        return None
+    if args.replace_claude_instruction and provider != "claude":
+        return 1, 'FAIL: E_CLAUDE_INSTRUCTION_SELECTION_INVALID: Claude only'
+    if args.replace_claude_receipted_instructions and (
+        provider != "claude" or args.replace_claude_instruction
+    ):
+        return 1, 'FAIL: E_CLAUDE_RECEIPT_SELECTION_INVALID: Claude only; choose receipt or individual selections'
+    if args.replace_codex_document and provider != "codex":
+        return 1, 'FAIL: E_CODEX_DOCUMENT_SELECTION_INVALID: Codex only'
+    if args.replace_unreceipted_skill_sha256 and not args.global_install:
+        return 1, 'FAIL: E_CANONICAL_SKILL_ADOPTION_MISMATCH'
+    if args.replace_unreceipted_lead_sha256 is not None and not args.global_install:
+        return 1, 'FAIL: E_CANONICAL_LEAD_ADOPTION_MISMATCH'
+    if args.replace_modified_lead and (
+        not args.global_install or args.replace_unreceipted_lead_sha256 is not None
+    ):
+        return 1, 'FAIL: E_CANONICAL_LEAD_SELECTION_INVALID: global only; choose one Lead selection'
+    if args.migrate_legacy_skill:
+        return 1, 'FAIL: E_LEGACY_CODEX_SKILL_ARGUMENT: --migrate-legacy-skill is retired; use --materialize-legacy-skills preview'
+    if args.kimi_offline_policy is not None and not (
+        args.enroll_kimi or args.replace_kimi_enrollment
+    ):
+        return 1, 'FAIL: E_KIMI_OFFLINE_POLICY_ORPHAN'
+    return None
+
+
+def install(provider: str, argv: list[str] | None = None) -> int:
+    get_client(provider)  # Never route an unknown client through another adapter.
+    args = _parser(provider).parse_args(argv)
+    register_hooks = _hooks_enabled(args)
+    issue = _install_usage_error(provider, args, register_hooks)
+    if issue is not None:
+        code, message = issue
+        print(message, file=sys.stderr)
+        return code
+    if args.update_owned_skill:
+        try:
+            return _update_owned_skill(_repo_root(Path(__file__)), args.update_owned_skill[0],
+                                       dry_run=args.dry_run)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return _finish_install_result(provider, None, args.dry_run, False, exc, None)
+    if args.reviewed_hook_snapshot is not None or args.reviewed_hook_snapshot_sha256 is not None:
         try:
             result = _reviewed_hook_snapshot(_repo_root(Path(__file__)), Path(args.reviewed_hook_snapshot),
                 args.reviewed_hook_snapshot_sha256, apply=args.apply)
@@ -15222,24 +15297,6 @@ def install(provider: str, argv: list[str] | None = None) -> int:
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             print(f"FAIL: reviewed hook snapshot preserved unverified state: {_installer_failure_text(exc)}", file=sys.stderr)
             return 1
-    if args.localize_hook_file and (provider != "codex" or args.uninstall or args.materialize_legacy_skills):
-        print("FAIL: hook localization composes only with Codex installation", file=sys.stderr)
-        return 2
-    if args.uninstall_selection is not None and not args.uninstall:
-        print("FAIL: --uninstall-selection requires --uninstall", file=sys.stderr)
-        return 1
-    if (args.uninstall or args.materialize_legacy_skills) and any(
-        value for name, value in vars(args).items()
-        if name.startswith(("replace_", "migrate_", "enroll_"))
-    ):
-        print("FAIL: uninstall, materialization and update selections are separate operations", file=sys.stderr)
-        return 1
-    if args.materialize_legacy_skills and args.uninstall:
-        print("FAIL: migration and uninstall are separate operations", file=sys.stderr)
-        return 2
-    if args.apply and not (args.uninstall or args.materialize_legacy_skills):
-        print("FAIL: --apply requires uninstall or legacy materialization", file=sys.stderr)
-        return 2
     if args.materialize_legacy_skills:
         try:
             root = _repo_root(Path(__file__))
@@ -15264,41 +15321,6 @@ def install(provider: str, argv: list[str] | None = None) -> int:
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"FAIL: Antigravity projection: {_installer_failure_text(exc)}", file=sys.stderr)
             return 1
-    if args.replace_claude_instruction and provider != "claude":
-        print("FAIL: E_CLAUDE_INSTRUCTION_SELECTION_INVALID: Claude only", file=sys.stderr)
-        return 1
-    if args.replace_claude_receipted_instructions and (
-        provider != "claude" or args.replace_claude_instruction
-    ):
-        print("FAIL: E_CLAUDE_RECEIPT_SELECTION_INVALID: Claude only; choose receipt or individual selections", file=sys.stderr)
-        return 1
-    if args.replace_codex_document and provider != "codex":
-        print("FAIL: E_CODEX_DOCUMENT_SELECTION_INVALID: Codex only", file=sys.stderr)
-        return 1
-    if args.replace_unreceipted_skill_sha256 and not args.global_install:
-        print("FAIL: E_CANONICAL_SKILL_ADOPTION_MISMATCH", file=sys.stderr)
-        return 1
-    if args.replace_unreceipted_lead_sha256 is not None and not args.global_install:
-        print("FAIL: E_CANONICAL_LEAD_ADOPTION_MISMATCH", file=sys.stderr)
-        return 1
-    if args.replace_modified_lead and (
-        not args.global_install or args.replace_unreceipted_lead_sha256 is not None
-    ):
-        print("FAIL: E_CANONICAL_LEAD_SELECTION_INVALID: global only; choose one Lead selection",
-              file=sys.stderr)
-        return 1
-    if args.migrate_legacy_skill:
-        print(
-            "FAIL: E_LEGACY_CODEX_SKILL_ARGUMENT: "
-            "--migrate-legacy-skill is retired; use --materialize-legacy-skills preview",
-            file=sys.stderr,
-        )
-        return 1
-    if args.kimi_offline_policy is not None and not (
-        args.enroll_kimi or args.replace_kimi_enrollment
-    ):
-        print("FAIL: E_KIMI_OFFLINE_POLICY_ORPHAN", file=sys.stderr)
-        return 1
     script = Path(__file__)
     root = _repo_root(script)
     if args.hooks_only:

@@ -13,10 +13,14 @@ import shlex
 import sys
 
 
-def run(backend, root: Path, args) -> int:
+def validate_maintenance_options(args) -> None:
     if any(value for name, value in vars(args).items()
            if name.startswith(("replace_", "migrate_", "enroll_"))):
         raise ValueError("Selected maintenance option belongs to another client")
+
+
+def run(backend, root: Path, args) -> int:
+    validate_maintenance_options(args)
     mode, target, project = backend._target("antigravity", args)
     scope = "global" if mode == "global" else "project"
     anchor = backend._resolve_global_home() if project is None else project
