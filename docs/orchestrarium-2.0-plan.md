@@ -652,14 +652,23 @@ Later implementation needs the probes under its own outcome and current gates.
 
 ## Workflow qualification matrix
 
-The versioned fixture in `tests/fixtures/workflow-qualification-matrix-20261127.json`
-defines 256 runs: 96 offline and 160 on local Qwen 14B without thinking.
-The portable probe can submit 14 workflow requests in paired cases. Start
-with the 8-request pilot (two diagnosis and two work-item inventory pairs);
-score only complete matched pairs, then qualify the remaining cases. A
-fixture, synthetic reply or source hook replay is not installed behavior.
-Do not publish benchmark results or change defaults before real acceptance.
-This workflow evaluation does not block the scanner, Rust hooks or SDK release.
+The [versioned fixture](../tests/fixtures/workflow-qualification-matrix-20261127.json)
+owns the current inventory: use `logical_runs` and exact `run_ids`, not a
+prose count, to enumerate checks. The initial inventory had 256 checks
+(96 offline checks and 160 local Qwen requests); the two policy expansions
+added eight paired cases, bringing that snapshot to 272 (96 offline and
+176 model requests). Inventory is not proof of execution or acceptance.
+
+The [Wave policy-delta record](../tests/evidence/workflow-qualification/20261203-wave-policy-delta-settled.json)
+binds all 16 retained responses in the added cases to their exact historical
+fixture and policy excerpts. All requests returned; no arm met its full
+acceptance rubric. This is not a claim about the original 160, installed
+behavior, or the current policy. Preserve these results rather than rerunning
+them to fill a ledger. For a new policy comparison, bind the exact current
+rule owners and inputs, then score only comparable complete pairs. Only the
+recorded behavior, not selection, file opening or a successful tool return,
+demonstrates application of a skill. This evaluation does not block the
+scanner, Rust hooks or SDK release.
 
 ## Terms and Abbreviations
 
