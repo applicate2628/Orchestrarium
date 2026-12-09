@@ -1,4 +1,8 @@
-"""Explicit local model probe; never invoked by ordinary test discovery."""
+"""Explicit local model probe; never invoked by ordinary test discovery.
+
+Use --policy-preflight CASE [...] --policy-root SNAPSHOT to compare the local
+inputs without prompting, opening a network connection or writing an output file.
+"""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -240,30 +244,71 @@ POLICY_UNITS = {
 }
 
 
-def policy_pair(case, model, policy_root):
+class PolicyInputUnavailable(ValueError):
+    def __init__(self, state, source, prefix):
+        self.state, self.source, self.prefix = state, source, prefix
+        super().__init__(f"expected one policy paragraph: {source} / {prefix} ({state})")
+
+
+def prepare_policy_pair(case, policy_root):
     if policy_root is None:
         raise ValueError("policy cases need an explicit --policy-root snapshot")
     source, prefix = POLICY_UNITS[case["policy_key"]]
-    raw = (policy_root / source).read_bytes()
-    lines = raw.decode("utf-8").splitlines()
+    try:
+        raw = (policy_root / source).read_bytes()
+    except OSError as exc:
+        raise PolicyInputUnavailable("unavailable-source", source, prefix) from exc
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise PolicyInputUnavailable("invalid-source-encoding", source, prefix) from exc
     starts = [i for i, line in enumerate(lines) if line.startswith(prefix)]
     if len(starts) != 1:
-        raise ValueError(f"expected one policy paragraph: {source} / {prefix}")
+        state = "missing-anchor" if not starts else "ambiguous-anchor"
+        raise PolicyInputUnavailable(state, source, prefix)
     start = starts[0]
     end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
     if source == "shared/AGENTS.shared.md":
         end = start + 1
     owner = "\n".join(lines[start:end])
-    stimulus = user(json.dumps(case["input"], ensure_ascii=False))
-    result = {"policy": {"source": source, "source_sha256": hashlib.sha256(raw).hexdigest(),
-                         "excerpt_sha256": hashlib.sha256(owner.encode()).hexdigest()}, "arms": {}}
-    arm_order = ["baseline", "workflow"]
+    stimulus = json.dumps(case["input"], ensure_ascii=False)
+    binding = {"source": source, "source_sha256": hashlib.sha256(raw).hexdigest(),
+               "excerpt_sha256": hashlib.sha256(owner.encode()).hexdigest()}
+    order = ["baseline", "workflow"]
     if hashlib.sha256(case["id"].encode()).digest()[0] & 1:
-        arm_order.reverse()
-    result["arm_order"] = arm_order
-    for arm in arm_order:
-        messages = [{"role": "system", "content": owner}] if arm == "workflow" else []
-        status, answer = model(messages + [stimulus])
+        order.reverse()
+    frames = {"baseline": [user(stimulus)],
+              "workflow": [{"role": "system", "content": owner}, user(stimulus)]}
+    return binding, order, frames
+
+
+def policy_preflight(cases, policy_root):
+    """Report input readiness only; never call a provider, score or emit raw prompts."""
+    rows = []
+    for case in cases:
+        result = {"id": case["id"], "policy_key": case["policy_key"]}
+        try:
+            binding, order, frames = prepare_policy_pair(case, policy_root)
+        except PolicyInputUnavailable as exc:
+            result.update(state=exc.state, source=exc.source, anchor=exc.prefix)
+        else:
+            result.update(binding, state="ready", arm_order=order)
+            result["message_sha256"] = {
+                arm: hashlib.sha256(
+                    json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()
+                ).hexdigest()
+                for arm, messages in frames.items()
+            }
+        rows.append(result)
+    return {"mode": "policy-input-preflight", "provider_called": False,
+            "ready": sum(row["state"] == "ready" for row in rows), "cases": rows}
+
+
+def policy_pair(case, model, policy_root):
+    binding, order, frames = prepare_policy_pair(case, policy_root)
+    result = {"policy": binding, "arm_order": order, "arms": {}}
+    for arm in order:
+        status, answer = model(frames[arm])
         result["arms"][arm] = dict(run_id=case["run_ids"][arm], response=status, answer=answer,
                                    verdict="ungraded")
     return result
@@ -410,14 +455,31 @@ def main():
     selector.add_argument("--matrix-case", "--matrix-diagnosis", help="Prepared paired workflow fixture ID")
     selector.add_argument("--matrix-batch", nargs="+", metavar="CASE",
                           help="Explicit prepared case IDs; --out is a new directory")
-    parser.add_argument("--local-endpoint", required=True, help="Already running, explicitly authorized HTTP loopback server")
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--out", required=True, type=Path)
+    selector.add_argument("--policy-preflight", nargs="+", metavar="CASE",
+                          help="Report exact policy-pair input hashes only; no provider or files")
+    parser.add_argument("--local-endpoint", help="Already running, explicitly authorized HTTP loopback server")
+    parser.add_argument("--model")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--policy-root", type=Path, help="Exact shared rules and plan snapshot for policy pairs")
     parser.add_argument("--idle-seconds", type=float,
                         help="Optional socket idle timeout; unset waits for completion or interruption")
     parser.add_argument("--compare", action="store_true", help="Optional matched task-only pair; does not score the answers")
     args = parser.parse_args()
+    if args.policy_preflight:
+        if args.policy_root is None:
+            parser.error("--policy-preflight needs --policy-root")
+        if any(value is not None for value in (args.local_endpoint, args.model, args.out, args.idle_seconds)) or args.compare:
+            parser.error("--policy-preflight prints to stdout; omit model and execution options")
+        fixture = MATRIX.read_bytes()
+        matrix = load_matrix_cases(fixture)
+        ids = args.policy_preflight
+        if len(ids) != len(set(ids)) or any("policy_key" not in matrix.get(case_id, {}) for case_id in ids):
+            parser.error("expected distinct prepared policy case IDs")
+        report = policy_preflight([matrix[case_id] for case_id in ids], args.policy_root)
+        print(json.dumps({**report, "fixture_sha256": hashlib.sha256(fixture).hexdigest()}, indent=2))
+        return 0
+    if args.local_endpoint is None or args.model is None or args.out is None:
+        parser.error("model execution needs --local-endpoint, --model and --out")
     if args.idle_seconds is not None and (not math.isfinite(args.idle_seconds) or args.idle_seconds <= 0):
         parser.error("idle timeout must be positive")
     try:
