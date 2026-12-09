@@ -1454,7 +1454,8 @@ def test_append_accepts_codex_external_terminal_without_extended_provenance_ids(
     assert validated.returncode == 0, validated.stdout
 
 
-def test_settle_launch_derives_launch_identity_and_replays_exactly(tmp_path: Path):
+@pytest.mark.parametrize("scope", ["provider evidence", "provider\u0085evidence\u2028line\u2029paragraph"])
+def test_settle_launch_derives_launch_identity_and_replays_exactly(tmp_path: Path, scope: str):
     """A terminal settles one launch without reconstructing its dispatch metadata."""
     item = prepare_valid_work_item(tmp_path)
     launch = run_ledger(
@@ -1469,7 +1470,7 @@ def test_settle_launch_derives_launch_identity_and_replays_exactly(tmp_path: Pat
         "--effort", "high",
         "--status", "running",
         "--gate", "none",
-        "--scope", "provider evidence",
+        "--scope", scope,
         "--event-kind", "launch",
         "--started-at", "2026-09-12T10:00:00Z",
         "--updated-at", "2026-09-12T10:00:00Z",
@@ -1494,10 +1495,9 @@ def test_settle_launch_derives_launch_identity_and_replays_exactly(tmp_path: Pat
 
     result = run_ledger(item, *settle)
     assert result.returncode == 0, result.stderr
-    events = [
-        json.loads(line)
-        for line in (item / "agent-runs.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
+    # Record terminators are not Unicode separator characters inside JSON strings.
+    with (item / "agent-runs.jsonl").open(encoding="utf-8", newline="") as rows:
+        events = [json.loads(line) for line in rows]
     terminal = events[-1]
     assert terminal["eventKind"] == "terminal"
     assert terminal["launchRunId"] == "run-settle-launch-001"
@@ -1506,7 +1506,7 @@ def test_settle_launch_derives_launch_identity_and_replays_exactly(tmp_path: Pat
     assert terminal["assignedRole"] == "qa-engineer"
     assert terminal["provider"] == "codex"
     assert terminal["model"] == "gpt-5.6-sol"
-    assert terminal["scope"] == ["provider evidence"]
+    assert terminal["scope"] == [scope]
     assert terminal["artifact"] == "reviews/qa.md"
     assert "externalDispatchId" not in terminal
     assert "externalEvidenceRunId" not in terminal

@@ -1636,10 +1636,8 @@ def _receive_append_operation(item, validator, states, acquisition, diagnostics,
     return result, tuple(positions)
 
 
-def _review_settlement_event_factory(validator, event, previous):
+def _review_settlement_event_factory(event, selected):
     """Use the existing exact replay/no-op path for the new settlement operation."""
-    selected = [validator.decode_json_object(line, source="captured replay row")
-                for line in previous.splitlines() if line.strip()]
     selected = [row for row in selected if str(row.get("runId", "")).casefold() == event["runId"].casefold()]
     if not selected:
         return event
@@ -1662,6 +1660,7 @@ def _append_event_transaction(
     item: Path, validator: Any, event_factory: Any, on_abort: Any = None,
     *, candidate_custody_blobs: dict[str, bytes] | None = None, before_replace: Any = None, ledger_resource_budget=None,
     transition_resource_budget=None, _replay_run_id: str | None = None,
+    _factory_uses_parsed_events: bool = False,
 ) -> bool:
     """Append one validator-approved event, or report an idempotent no-op.
 
@@ -1705,14 +1704,24 @@ def _append_event_transaction(
             explicit_budget.max_events if explicit_budget is not None else None,
             explicit_budget.max_ledger_bytes if explicit_budget is not None else None,
             demand=acquisition_demand)
+        requested = ()
+        previous_events = []
         if previous_bytes:
             errors: list[str] = []
-            validator.load_jsonl(ledger_path, errors, source_bytes=previous_bytes,
-                                 ledger_resource_budget=ledger_resource_budget)
+            previous_events = validator.load_jsonl(ledger_path, errors, source_bytes=previous_bytes,
+                                                   ledger_resource_budget=ledger_resource_budget)
             if errors:
                 raise ValueError("; ".join(errors))
-        previous = previous_bytes.decode("utf-8")
-        event = event_factory(previous)
+            if _replay_run_id is not None:
+                requested = tuple(row for row in previous_events if row.get("runId") == _replay_run_id)
+        # Settlement consumes the strict reader's already-validated JSONL objects.
+        # Other factories retain their original exact-text contract and memory lifetime.
+        if _factory_uses_parsed_events:
+            event = event_factory(previous_events)
+            del previous_events
+        else:
+            del previous_events
+            event = event_factory(previous_bytes.decode("utf-8"))
         ledger_resource_budget, resource_inputs = lifecycle._admit_ledger_operation(
             item, ledger_path, previous_bytes, ledger_resource_budget=explicit_budget,
             known_row_bytes=() if event is None else ((serialize_event(event) + "\n").encode("utf-8"),),
@@ -1730,8 +1739,6 @@ def _append_event_transaction(
                 transition_resource_budget=transition_resource_budget,
                 obligation_state_out=states, ledger_acquisition_complete_out=acquisition,
             )
-            requested = tuple(json.loads(line) for line in previous.splitlines() if line.strip()
-                              and json.loads(line).get("runId") == _replay_run_id) if _replay_run_id is not None else ()
             if _replay_run_id is not None and len(requested) != 1:
                 raise ValueError("WI-LEDGER-OPERATION-RESULT: replay effect identity is absent or repeated")
             result, _positions = _receive_append_operation(item, validator, states, acquisition, errors,
@@ -2024,12 +2031,13 @@ def command_append(args: argparse.Namespace, *, ledger_resource_budget=None, tra
             )
         else:
             if "reviewClosureProofs" in event:
-                factory = lambda previous: _review_settlement_event_factory(validator, event, previous)
+                factory = lambda rows: _review_settlement_event_factory(event, rows)
             else:
                 factory = lambda _previous: event
             _append_event_transaction(item, validator, factory,
                 ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget,
-                _replay_run_id=event["runId"] if "reviewClosureProofs" in event else None)
+                _replay_run_id=event["runId"] if "reviewClosureProofs" in event else None,
+                _factory_uses_parsed_events="reviewClosureProofs" in event)
     except (ValueError, LedgerWriteLockError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         for note in getattr(exc, "__notes__", ()):
@@ -2110,16 +2118,9 @@ def _settlement_event(
     return build_event(terminal, validator)
 
 
-def _settle_launch_from_ledger(
-    previous: str, args: argparse.Namespace, validator: Any
+def _settle_launch_from_events(
+    events: list[dict[str, Any]], args: argparse.Namespace, validator: Any
 ) -> dict[str, Any] | None:
-    lines = [line for line in previous.splitlines() if line.strip()]
-    try:
-        events = [json.loads(line) for line in lines]
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            "WI-LEDGER-SETTLE-TARGET: existing ledger is not valid JSONL"
-        ) from exc
     launches = [event for event in events if event.get("runId") == args.launch_run_id]
     if len(launches) != 1 or launches[0].get("eventKind") != "launch":
         raise ValueError(
@@ -2159,8 +2160,9 @@ def command_settle_launch(args: argparse.Namespace, *, ledger_resource_budget=No
         appended = _append_event_transaction(
             item,
             validator,
-            lambda previous: _settle_launch_from_ledger(previous, args, validator), ledger_resource_budget=ledger_resource_budget,
+            lambda events: _settle_launch_from_events(events, args, validator), ledger_resource_budget=ledger_resource_budget,
             transition_resource_budget=transition_resource_budget, _replay_run_id=args.run_id,
+            _factory_uses_parsed_events=True,
         )
     except (ValueError, LedgerWriteLockError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

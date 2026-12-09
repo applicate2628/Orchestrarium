@@ -5,6 +5,13 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-09
+
+- Reuse the validated run ledger during ordinary and review settlement. A valid
+  record containing Unicode separator characters inside a JSON string no longer
+  interrupts settlement or exact replay. Existing history, byte-based digests,
+  and refusal of malformed entries are unchanged.
+
 ## 2026-12-03
 
 - Report unresolved effective launches during the strict work-item archive scan, consistent with Goal receiving. Previously unadmitted historical rows, settled launches, triage scope and archived bytes remain unchanged.
