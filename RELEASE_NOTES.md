@@ -7,6 +7,19 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-09
 
+- Decode the policy document once per direct local policy read, after validating
+  its snapshot. Independent child checks and final validation of used decisions
+  are unchanged.
+- A publication scanner started by the push gate now decodes the captured
+  review policy once per scan. It still validates that input independently;
+  final checks on any review exceptions used by a push are unchanged.
+- Explain which part of scanner source capture refused a publication check,
+  including the directory position and differing identity fields, without paths
+  or identity values.
+  This helps distinguish environment failures without accepting incomplete coverage.
+- Checking publication-review policies no longer walks large ASCII strings
+  character by character. This speeds validation of Base64 data without changing
+  which text is accepted, its canonical encoding, or its verification digest.
 - Preview a coherent older Claude transport through the normal installer without
   writing to the profile or retaining a bundle. The preview lists the files that
   would be added or replaced. The selection authorizes only those transport

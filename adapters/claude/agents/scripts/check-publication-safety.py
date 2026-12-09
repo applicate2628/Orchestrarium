@@ -2502,8 +2502,21 @@ class ReviewEvaluation:
     def __init__(self, *, policy_module, policy_read, repository_observation: dict, execution: str):
         if execution not in {"standalone-v1", "gate-captured-v1"}:
             raise RuntimeError("review-policy-execution")
-        decoded = policy_module.decode_policy_snapshot(policy_read.snapshot)
-        if decoded.snapshot_id != policy_read.snapshot_id or decoded.usable_records != policy_read.usable_records:
+        self._initialize(policy_module, policy_read.snapshot, repository_observation, execution, expected=policy_read)
+
+    @classmethod
+    def _from_captured_snapshot(cls, *, policy_module, snapshot, repository_observation: dict):
+        evaluation = cls.__new__(cls)
+        evaluation._initialize(policy_module, snapshot, repository_observation, "gate-captured-v1")
+        return evaluation
+
+    def _initialize(self, policy_module, snapshot, repository_observation, execution, *, expected=None):
+        # The decoder is the sole source of evaluation state. A separate
+        # caller-supplied read is an assertion to compare, never authority.
+        decoded = policy_module.decode_policy_snapshot(snapshot)
+        if expected is not None and (
+            decoded.snapshot_id != expected.snapshot_id or decoded.usable_records != expected.usable_records
+        ):
             raise RuntimeError("review-policy-snapshot")
         self.policy = policy_module
         self.read = decoded
@@ -2686,18 +2699,18 @@ def _prepare_review_evaluation(selected_root: Path, deadline: float, *, need_rep
     exchanges = []
     captured = globals().get("__injected_review_execution__") == "gate-captured-v1"
     if captured:
-        policy_read = policy.decode_policy_snapshot(globals()["__injected_review_policy_snapshot__"])
-        observation = globals()["__injected_review_repository_observation__"]
-        execution = "gate-captured-v1"
+        evaluation = ReviewEvaluation._from_captured_snapshot(
+            policy_module=policy, snapshot=globals()["__injected_review_policy_snapshot__"],
+            repository_observation=globals()["__injected_review_repository_observation__"],
+        )
     else:
         policy_read = policy.read_policy_snapshot(policy.resolve_trusted_origin(), selected_root)
         observation = {"status": "not-requested", "repository": None, "diagnostic": "not-needed"}
-        execution = "standalone-v1"
         if policy_read.usable_records and need_repository:
             observation, exchange = _capture_review_repository(policy, selected_root, deadline)
             exchanges.append(exchange)
-    evaluation = ReviewEvaluation(policy_module=policy, policy_read=policy_read,
-                                  repository_observation=observation, execution=execution)
+        evaluation = ReviewEvaluation(policy_module=policy, policy_read=policy_read,
+                                      repository_observation=observation, execution="standalone-v1")
     # Force validation even when lexical evaluation subsequently has no candidates.
     evaluation.repository
     return evaluation, exchanges

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+from dataclasses import replace
 import hashlib
 import importlib.util
 import os
@@ -156,6 +157,24 @@ def _resign(record: dict[str, object]) -> dict[str, object]:
 
 
 class PublicationReviewPolicyTests(unittest.TestCase):
+    def test_ascii_scalar_text_skips_character_scan(self) -> None:
+        # ASCII is a subset of Unicode scalar values, including all controls.
+        with patch.object(policy, "ord", side_effect=AssertionError("character scan"), create=True):
+            for value in ("", "".join(map(chr, range(128))), "YWFh" * 1024):
+                self.assertTrue(policy._is_unicode_scalar_text(value))
+
+    def test_scalar_text_still_rejects_surrogates_and_str_subclasses(self) -> None:
+        class NonPlainText(str):
+            def isascii(self):
+                raise AssertionError("an inexact str must not be inspected")
+
+        for scalar in (0x80, 0xD7FF, 0xE000, 0x10000, 0x10FFFF):
+            self.assertTrue(policy._is_unicode_scalar_text("a" + chr(scalar) + "z"))
+        for surrogate in (0xD800, 0xDBFF, 0xDC00, 0xDFFF):
+            for value in (chr(surrogate), "lead" + chr(surrogate), chr(surrogate) + "tail"):
+                self.assertFalse(policy._is_unicode_scalar_text(value))
+        self.assertFalse(policy._is_unicode_scalar_text(NonPlainText("plain")))
+        self.assertFalse(policy._is_unicode_scalar_text(b"not text"))
     def test_native_path_encodes_validated_bytes_once(self):
         spelling = os.path.abspath("synthetic-path")
         encoding = "windows-utf16le" if os.name == "nt" else "posix-bytes"
@@ -547,6 +566,107 @@ class PolicyIOContractTests(unittest.TestCase):
         )
         self.assertFalse(policy.origin_is_outside_repository(linked, self.repository))
 
+    def test_direct_capture_decodes_once_and_preserves_review_projection(self) -> None:
+        before = _record("DEC-A", repository=self.repository)
+        after = _record("DEC-Z", repository=self.repository)
+        revoked = self._revoked(_record("DEC-REVOKED", repository=self.repository))
+        duplicate = _record("DEC-DUP", repository=self.repository)
+        invalid = _record("DEC-INVALID", repository=self.repository)
+        invalid["recordSha256"] = "f" * 64
+        raw = policy.C({
+            "schemaVersion": 1,
+            "revision": 2,
+            "decisions": [after, duplicate, revoked, invalid, before, duplicate, None],
+        }) + b"\n"
+        self.policy_leaf.write_bytes(raw)
+
+        with patch.object(policy, "decode_document", wraps=policy.decode_document) as decode:
+            _, direct = self._read_policy()
+            decode.assert_called_once_with(raw)
+            decode.reset_mock()
+            wire = policy.decode_policy_snapshot(direct.snapshot)
+            decode.assert_called_once_with(raw)
+
+        self.assertEqual(direct, wire)
+        self.assertEqual(direct.usable_records, (before, after))
+        self.assertIsNot(direct.usable_records[0], wire.usable_records[0])
+        self.assertEqual(direct.issues, (
+            {"decision_id": None, "code": "POLICY-RECORD-INVALID"},
+            {"decision_id": "DEC-DUP", "code": "POLICY-DUPLICATE-ID"},
+            {"decision_id": "DEC-INVALID", "code": "POLICY-RECORD-INVALID"},
+            {"decision_id": "DEC-REVOKED", "code": "POLICY-REVOKED"},
+        ))
+
+    def test_direct_capture_does_not_trust_a_separate_decode(self) -> None:
+        raw = self._write_document(1, [_record(repository=self.repository)])
+        different_raw = policy.canonical_document(1, [_record("STALE", repository=self.repository)])
+        different = policy.decode_document(different_raw)
+
+        class InexactDigest(str):
+            def __ne__(self, other):
+                raise AssertionError("an inexact digest must not be compared")
+
+        with patch.object(policy.Path, "home", return_value=self.home):
+            selection = policy.resolve_trusted_origin()
+            captured = policy._capture_policy_file(selection)
+            self.assertTrue(captured.resourcesSettled)
+            expected = policy.decode_policy_snapshot(captured.snapshot.object())
+            bad_results = (
+                ("missing", None),
+                ("not a decoded document", object()),
+                ("missing digest", replace(captured.decoded, raw_sha256=None)),
+                ("inexact digest", replace(captured.decoded, raw_sha256=InexactDigest(_sha(raw)))),
+                ("digest of another document", different),
+                ("unbound decode claiming the right digest", replace(different, raw_sha256=_sha(raw))),
+            )
+            for label, decoded in bad_results:
+                with self.subTest(label=label):
+                    candidate = replace(captured, decoded=decoded)
+                    with patch.object(policy, "_capture_policy_file", return_value=candidate):
+                        with patch.object(policy, "decode_document", wraps=policy.decode_document) as decode:
+                            observed = policy.read_policy_snapshot(selection, self.repository_root)
+                            decode.assert_called_once_with(raw)
+                    self.assertEqual(observed, expected)
+
+    def test_direct_capture_requires_full_snapshot_validation_before_reuse(self) -> None:
+        raw = self._write_document(1, [_record(repository=self.repository)])
+        raw += b" " * ((1 - len(raw)) % 3)
+        self.policy_leaf.write_bytes(raw)
+        with patch.object(policy.Path, "home", return_value=self.home):
+            selection = policy.resolve_trusted_origin()
+            captured = policy._capture_policy_file(selection)
+            snapshot = captured.snapshot
+            self.assertEqual(captured.decoded.raw_sha256, snapshot.rawSha256)
+            self.assertTrue(snapshot.rawBase64.endswith("=="))
+            alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            padding_index = alphabet.index(snapshot.rawBase64[-3])
+            noncanonical = snapshot.rawBase64[:-3] + alphabet[padding_index + 1] + "=="
+            self.assertEqual(base64.b64decode(noncanonical, validate=True), raw)
+            cases = (
+                ("snapshot-schema", replace(snapshot, schemaVersion=True)),
+                ("origin-fields", replace(snapshot, origin={})),
+                ("snapshot-raw", replace(snapshot, rawBase64=noncanonical)),
+                ("snapshot-raw-digest", replace(
+                    snapshot, rawBase64=base64.b64encode(raw + b" ").decode("ascii")
+                )),
+            )
+            for reason, invalid in cases:
+                with self.subTest(reason=reason):
+                    with patch.object(policy, "_capture_policy_file", return_value=replace(captured, snapshot=invalid)):
+                        with self.assertRaisesRegex(policy.PolicyInputError, "^" + reason + "$"):
+                            policy.read_policy_snapshot(selection, self.repository_root)
+
+    def test_direct_capture_preserves_the_invalid_document_issue(self) -> None:
+        for raw in (b"", b"{invalid JSON"):
+            self.policy_leaf.write_bytes(raw)
+            with patch.object(policy, "decode_document", wraps=policy.decode_document) as decode:
+                _, observed = self._read_policy()
+                decode.assert_called_once_with(raw)
+            self.assertEqual(observed.snapshot["status"], "captured")
+            self.assertEqual(observed, policy.decode_policy_snapshot(observed.snapshot))
+            self.assertEqual(observed.usable_records, ())
+            self.assertEqual(observed.issues, ({"decision_id": None, "code": "POLICY-DOCUMENT-INVALID"},))
+
     def test_unsettled_policy_capture_raises_before_snapshot_projection(self) -> None:
         with patch.object(policy.Path, "home", return_value=self.home):
             selection = policy.resolve_trusted_origin()
@@ -615,13 +735,14 @@ class PolicyIOContractTests(unittest.TestCase):
             absent = policy.read_policy_snapshot(selection, self.repository_root)
             self.assertEqual(absent.snapshot["status"], "absent")
             self.assertEqual(absent.issues, ({"decision_id": None, "code": "POLICY-ABSENT"},))
-            decoded = policy.decode_policy_snapshot(absent.snapshot)
-            self.assertEqual(decoded.snapshot_id, absent.snapshot_id)
+            self.assertEqual(policy.decode_policy_snapshot(absent.snapshot), absent)
 
         with patch.object(policy.Path, "home", side_effect=OSError("home unavailable")):
             unavailable_selection = policy.resolve_trusted_origin()
             unavailable = policy.read_policy_snapshot(unavailable_selection, self.repository_root)
             self.assertEqual(unavailable.snapshot["status"], "unavailable")
+            self.assertEqual(policy.decode_policy_snapshot(unavailable.snapshot), unavailable)
+            self.assertEqual(unavailable.issues, ({"decision_id": None, "code": "POLICY-UNAVAILABLE"},))
 
         saved_file = policy.__file__
         saved_link = sys.modules.pop(policy.LINKED_RUNTIME_SUBROOTS_MODULE_KEY, None)

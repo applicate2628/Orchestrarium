@@ -6506,6 +6506,71 @@ class TestReviewedCandidateProjection(unittest.TestCase):
         empty = dataclasses.replace(outcome, review=dataclasses.replace(evidence, applied=0))
         self.assertEqual(scanner._format_outcome(empty)[2], 2)
 
+    def _captured_policy_fixture(self):
+        scanner, policy = self._owners()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            leaf = home / ".agents" / "publication" / "reviewed-exceptions.json"
+            leaf.parent.mkdir(parents=True)
+            leaf.write_bytes(policy.canonical_document(1, []))
+            with mock.patch.object(policy.Path, "home", return_value=home):
+                read = policy.read_policy_snapshot(policy.resolve_trusted_origin(), repo)
+        self.assertEqual(read.snapshot["status"], "captured")
+        return scanner, policy, read
+
+    def _prepare_captured(self, scanner, policy, snapshot, observation):
+        # Synthetic child closure only; use the real policy decoder, not an
+        # approval, live policy file or publication operation.
+        injection = {
+            "__injected_review_policy_module__": policy,
+            "__injected_review_execution__": "gate-captured-v1",
+            "__injected_review_policy_snapshot__": snapshot,
+            "__injected_review_repository_observation__": observation,
+        }
+        with (
+            mock.patch.object(policy, "__file__", "<closure>/publication_review_policy.py"),
+            mock.patch.dict(scanner.__dict__, injection),
+        ):
+            return scanner._prepare_review_evaluation(REPO_ROOT, time.monotonic() + 10)
+
+    def test_captured_child_decodes_its_snapshot_once_per_evaluation(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        observation = {"status": "not-requested", "repository": None, "diagnostic": "not-needed"}
+        with mock.patch.object(policy, "decode_policy_snapshot", wraps=policy.decode_policy_snapshot) as decode:
+            for count in (1, 2):
+                evaluation, exchanges = self._prepare_captured(scanner, policy, supplied.snapshot, observation)
+                self.assertEqual(decode.call_count, count)
+                self.assertIs(decode.call_args.args[0], supplied.snapshot)
+                self.assertEqual(evaluation.read, supplied)
+                self.assertIsNot(evaluation.read.snapshot, supplied.snapshot)
+                self.assertEqual(evaluation.execution, "gate-captured-v1")
+                self.assertEqual(exchanges, [])
+        observation.clear()
+        self.assertIsNone(evaluation.repository)
+
+    def test_captured_child_refuses_invalid_snapshot_before_invalid_observation(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        corrupted = dict(supplied.snapshot, rawSha256="0" * 64)
+        with self.assertRaisesRegex(policy.PolicyInputError, "^snapshot-raw-digest$"):
+            self._prepare_captured(scanner, policy, corrupted, {})
+        with self.assertRaisesRegex(RuntimeError, "^review-policy-repository$"):
+            self._prepare_captured(scanner, policy, supplied.snapshot, {})
+
+    def test_explicit_policy_read_is_compared_to_its_decoded_snapshot(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        mismatches = {"snapshot_id": "0" * 64, "usable_records": ({"id": "different"},)}
+        for execution in ("standalone-v1", "gate-captured-v1"):
+            for field, value in mismatches.items():
+                with self.subTest(execution=execution, field=field), self.assertRaisesRegex(
+                    RuntimeError, "^review-policy-snapshot$"
+                ):
+                    scanner.ReviewEvaluation(
+                        policy_module=policy, policy_read=dataclasses.replace(supplied, **{field: value}),
+                        repository_observation={}, execution=execution,
+                    )
+
     def test_absent_policy_does_not_request_repository_metadata(self):
         scanner, policy = self._owners()
         policy_read = policy.decode_policy_snapshot({

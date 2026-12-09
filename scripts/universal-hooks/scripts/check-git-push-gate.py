@@ -36,6 +36,7 @@ from enum import (
 )
 from pathlib import (
     Path,
+    PurePosixPath,
 )
 from typing import (
     Callable,
@@ -184,33 +185,65 @@ class _ScannerFindingDenied(PrRouteDenied):
 
 
 @dataclass(frozen=True)
-class _SourceNodeDiagnostic:
-    role: str
+class _SourceCaptureDiagnostic:
+    operation: str
+    role: str | None
     kind: str
     errno: int | None
     winerror: int | None
     cleanup_uncertain: bool
+    changed_fields: tuple[str, ...] = ()
+    component_ordinal: int | None = None
 
     def format(self) -> str:
-        if self.role not in SOURCE_ROLE_ORDER or self.kind not in {
-            "metadata-drift", "os-error", "invalid", "unexpected",
-        }:
+        if type(self.operation) is not str or self.operation not in (
+            "layout", "root-locator", "path-components", "source-node",
+            "interpreter", "root-recheck", "source-closure",
+        ) or type(self.kind) is not str or self.kind not in (
+            "metadata-drift", "directory-identity", "os-error", "invalid", "unexpected",
+        ):
             return ""
+        if self.operation == "source-node":
+            if type(self.role) is not str or self.role not in SOURCE_ROLE_ORDER:
+                return ""
+            role = f" role={self.role}"
+        elif self.role is None:
+            role = ""
+        else:
+            return ""
+        ordinal = self.component_ordinal
+        component = (
+            f" component={ordinal}" if self.operation == "path-components"
+            and type(ordinal) is int and 1 <= ordinal <= _SOURCE_COMPONENT_ORDINAL_LIMIT
+            else ""
+        )
+        changed = ""
+        if type(self.changed_fields) is not tuple:
+            return ""
+        if self.changed_fields:
+            if (self.kind not in ("directory-identity", "metadata-drift")
+                or not all(type(field) is str and field in _DIRECTORY_IDENTITY_FIELDS
+                           for field in self.changed_fields)):
+                return ""
+            fields = ",".join(field for field in _DIRECTORY_IDENTITY_FIELDS if field in self.changed_fields)
+            changed = f" changed={fields}"
         codes = "".join(
             f" {name}={value}" for name, value in (("errno", self.errno), ("winerror", self.winerror))
             if type(value) is int and 0 <= value <= 0xffffffff
         )
+        if type(self.cleanup_uncertain) is not bool:
+            return ""
         cleanup = "uncertain" if self.cleanup_uncertain else "closed"
         return (
-            f" Source detail: operation=source-node role={self.role} kind={self.kind}"
-            f"{codes} cleanup={cleanup}."
+            f" Source detail: operation={self.operation}{role}{component} kind={self.kind}"
+            f"{changed}{codes} cleanup={cleanup}."
         )
 
 
 class _NativeScanProvenanceDenied(PrRouteDenied):
     """Report fixed capture diagnostics, never exception or input text."""
 
-    def __init__(self, step: str, source_detail: _SourceNodeDiagnostic | None = None) -> None:
+    def __init__(self, step: str, source_detail: _SourceCaptureDiagnostic | None = None) -> None:
         super().__init__("PGG-SCAN-PROVENANCE")
         self.step = step
         self.source_detail = source_detail
@@ -218,7 +251,7 @@ class _NativeScanProvenanceDenied(PrRouteDenied):
 
 def _format_scanner_refusal(exc: PrRouteDenied) -> str:
     if type(exc) is _NativeScanProvenanceDenied:
-        detail = exc.source_detail.format() if type(exc.source_detail) is _SourceNodeDiagnostic else ""
+        detail = exc.source_detail.format() if type(exc.source_detail) is _SourceCaptureDiagnostic else ""
         return f" Capture step: {exc.step}." + detail
     if type(exc) is _ScannerFindingDenied and exc.sample:
         counts = "; ".join(f"{kind} {category}={count}" for kind, category, count in exc.sample)
@@ -425,6 +458,12 @@ SOURCE_LAYOUTS = (
             ("matcher_wire", "scripts/publication_match_wire.py"),
         ),
     ),
+)
+
+# The bound follows the declared source layouts, not filesystem input or a size limit.
+_SOURCE_COMPONENT_ORDINAL_LIMIT = max(
+    len({parent for _role, path in layout.role_paths for parent in PurePosixPath(path).parents})
+    for layout in SOURCE_LAYOUTS
 )
 
 
@@ -1818,6 +1857,18 @@ def _open_windows_source(path: Path, *, owned_fds: list[int] | None = None) -> i
     return _open_windows_path(path, directory=False, owned_fds=owned_fds)
 
 
+_DIRECTORY_IDENTITY_FIELDS = ("device", "file-id", "mode", "links", "size", "mtime")
+
+
+class _ScannerDirectoryIdentityMismatch(ValueError):
+    def __init__(self, opened: tuple[int, ...], *path_observations: tuple[int, ...]) -> None:
+        super().__init__("directory-open-identity")
+        self.changed_fields = tuple(
+            field for index, field in enumerate(_DIRECTORY_IDENTITY_FIELDS)
+            if any(opened[index] != observation[index] for observation in path_observations)
+        )
+
+
 class _ScannerDirectoryMetadataDrift(ValueError):
     def __init__(self) -> None:
         super().__init__("directory-open-identity")
@@ -1848,7 +1899,7 @@ def _capture_directory(
             # Only the timestamp may differ, and the stable object ID must exist.
             if os.name == "nt" and path_identity[1] and opened_identity[:-1] == path_identity[:-1]:
                 raise _ScannerDirectoryMetadataDrift()
-            raise ValueError("directory-open-identity")
+            raise _ScannerDirectoryIdentityMismatch(opened_identity, path_identity)
         return fd, opened_identity
     except BaseException as primary:
         traceback = primary.__traceback__
@@ -2029,8 +2080,9 @@ def _capture_path_components(
     fds = owned_fds if owned_fds is not None else []
     components: list[PathComponentIdentity] = []
     by_name: dict[str, int] = {}
+    component_ordinal = None
     try:
-        for name, path in _component_paths(trust_root, paths):
+        for component_ordinal, (name, path) in enumerate(_component_paths(trust_root, paths), 1):
             if name == "." or os.name != "posix":
                 fd, identity = _capture_directory(path, owned_fds=fds)
             else:
@@ -2049,11 +2101,16 @@ def _capture_path_components(
                     basename, dir_fd=parent_fd, follow_symlinks=False
                 ))
                 if identity != expected_identity or named_identity != identity:
-                    raise ValueError("directory-open-identity")
+                    raise _ScannerDirectoryIdentityMismatch(identity, expected_identity, named_identity)
             by_name[name] = fd
             components.append(PathComponentIdentity(name, "directory", identity))
         return tuple(fds), tuple(components)
     except BaseException as primary:
+        if component_ordinal is not None and isinstance(primary, Exception):
+            try:
+                primary.publication_gate_source_component_ordinal = component_ordinal
+            except Exception:
+                pass  # An optional diagnostic must not replace the first failure.
         if owned_fds is not None:
             raise
         traceback = primary.__traceback__
@@ -2072,11 +2129,12 @@ def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     return _capture_source_closure_once()
 
 
-def _source_node_diagnostic(
-    role: str, failure: Exception, descriptor_cleanup_failed: bool,
-) -> _SourceNodeDiagnostic:
+def _source_capture_diagnostic(
+    operation: str, role: str | None, failure: Exception, descriptor_cleanup_failed: bool,
+) -> _SourceCaptureDiagnostic:
     kind = (
-        "metadata-drift" if isinstance(failure, _ScannerDirectoryMetadataDrift)
+        "metadata-drift" if type(failure) is _ScannerDirectoryMetadataDrift
+        else "directory-identity" if type(failure) is _ScannerDirectoryIdentityMismatch
         else "os-error" if isinstance(failure, OSError)
         else "invalid" if isinstance(failure, ValueError)
         else "unexpected"
@@ -2091,37 +2149,55 @@ def _source_node_diagnostic(
         winerror = failure.errno
     elif isinstance(failure, OSError):
         errno, winerror = failure.errno, getattr(failure, "winerror", None)
-    return _SourceNodeDiagnostic(role, kind, errno, winerror, uncertain_cleanup)
+    changed_fields = (
+        failure.changed_fields if type(failure) is _ScannerDirectoryIdentityMismatch
+        else ("mtime",) if type(failure) is _ScannerDirectoryMetadataDrift else ()
+    )
+    component_ordinal = (
+        getattr(failure, "publication_gate_source_component_ordinal", None)
+        if operation == "path-components" else None
+    )
+    return _SourceCaptureDiagnostic(
+        operation, role, kind, errno, winerror, uncertain_cleanup, changed_fields, component_ordinal,
+    )
 
 
 def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
-    gate = Path(os.path.abspath(__file__))
-    layout, logical_root = _layout_for_gate(gate)
-    locator = _observe_root_locator(gate, layout, logical_root)
-    trust_root_path = Path(locator.physical_root)
-    paths = tuple((role, trust_root_path / name) for role, name in layout.role_paths)
     fds: list[int] = []
     nodes: list[SourceNode] = []
+    operation = "layout"
     capture_role: str | None = None
     try:
+        gate = Path(os.path.abspath(__file__))
+        layout, logical_root = _layout_for_gate(gate)
+        operation = "root-locator"
+        locator = _observe_root_locator(gate, layout, logical_root)
+        trust_root_path = Path(locator.physical_root)
+        paths = tuple((role, trust_root_path / name) for role, name in layout.role_paths)
+        operation = "path-components"
         component_paths = tuple(path for _role, path in paths)
         component_fds, components = _capture_path_components(
             trust_root_path, component_paths, owned_fds=fds
         )
+        operation = "source-node"
         for role, path in paths:
             capture_role = role
             fd, node = _capture_source_node(path, role, owned_fds=fds)
             capture_role = None
             nodes.append(node)
+        operation = "source-closure"
         bootstrap_digest = hashlib.sha256(_SCAN_BOOTSTRAP.encode("utf-8")).hexdigest()
+        operation = "interpreter"
         interpreter_identity = _interpreter_identity()
         _capture_interpreter_handle(interpreter_identity, owned_fds=fds)
+        operation = "root-recheck"
         if (
             components[0].identity != locator.physical_root_identity
             or nodes[0].file_identity != locator.gate_identity
             or _observe_root_locator(gate, layout, logical_root) != locator
         ):
             raise ValueError("root-locator-capture-drift")
+        operation = "source-closure"
         digest_owner = hashlib.sha256(b"publication-safety-closure-v3\0")
         digest_owner.update(layout.name.encode("ascii") + b"\0")
         digest_owner.update(json.dumps(
@@ -2144,10 +2220,10 @@ def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClos
     except BaseException as primary:
         traceback = primary.__traceback__
         cleanup_failures = _close_owned_descriptors(fds)
-        if capture_role is not None and isinstance(primary, Exception):
+        if isinstance(primary, Exception):
             try:
-                primary.publication_gate_source_detail = _source_node_diagnostic(
-                    capture_role, primary, bool(cleanup_failures),
+                primary.publication_gate_source_detail = _source_capture_diagnostic(
+                    operation, capture_role, primary, bool(cleanup_failures),
                 )
             except Exception:
                 # Best-effort diagnosis must not replace the original failure.
