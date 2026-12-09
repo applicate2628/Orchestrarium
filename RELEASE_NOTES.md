@@ -7,6 +7,26 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-09
 
+- Warn during an ordinary Codex installer preview if the required command for
+  hook verification is unavailable. Apply stops before placing files in that
+  case. Verification after registration and rollback for later failures are
+  unchanged; no command is launched by the readiness check.
+- When an ordinary install refreshes its ownership record, omit an already
+  absent prior payload outside the update's write set. Verified unchanged files
+  remain owned; uncertain storage or failed reads still stop the update.
+- If Git cannot list the required pre-push hooks, the publication refusal now
+  names the failing read-only query. Operators can distinguish it from other
+  configuration issues without exposing Git's output or bypassing verification.
+- Work-item boards and lifecycle operations now reject repeated epic or roadmap declarations instead of silently keeping the last value. Text in fenced examples is still ignored.
+- Starting, updating, reopening, or recovering an active status now checks its proposed roadmap and epic targets before writing the status. Missing, ambiguous or unreadable targets refuse before the write. If a failed start cannot return its candidate because the original path is occupied, it preserves both copies and reports where to recover the original.
+- A proven old absence-only roadmap or epic value in a different work item
+  appears as a board warning rather than blocking ordinary closure.
+  Selected records, incoming links, new status writes and full audit remain
+  strict.
+- Exact-hash status recovery can replace a malformed optional epic or roadmap
+  value that contains only recognized absence declarations. Supply the
+  reviewed value explicitly; recovery retains the original status and
+  existing ledger. The full audit stays strict.
 - Decode the policy document once per direct local policy read, after validating
   its snapshot. Independent child checks and final validation of used decisions
   are unchanged.
@@ -30,6 +50,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
   their contents match the package. Older installers that support this receipt
   format can still read it. Switching to an older installer does not by itself
   restore the profile.
+- Quality assurance now records functional verification, capture completeness, and visual judgment separately against the same accepted build and scenario. A captured image alone cannot pass visual acceptance or require a separate reviewer.
 
 ## 2026-12-08
 

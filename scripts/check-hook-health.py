@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from os.path import isfile, realpath
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -486,14 +487,25 @@ def resolve_codex_command(value: str | None = None) -> list[str]:
     # Codex executable. An explicit operator selection still takes precedence.
     resolved = shutil.which("codex.exe") if value is None and os.name == "nt" else None
     resolved = resolved or shutil.which(value or "codex")
-    if not resolved:
-        candidate = Path(value).expanduser() if value else None
-        if candidate is None or not candidate.is_file():
-            raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
-        resolved = str(candidate.resolve())
-    path = Path(resolved).resolve()
-    if not path.is_file():
-        raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
+    selected = resolved
+    if not selected and value:
+        # An unresolved ~user is a lookup miss, not an installer error.
+        expanded = os.path.expanduser(value)
+        if not expanded.startswith("~"):
+            selected = expanded
+    unavailable = "FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable"
+    # Preserve OS lookup of the supplied path, including missing parents and loops.
+    if not selected or not isfile(selected):
+        raise ValueError(unavailable)
+    try:
+        path = Path(realpath(selected, strict=True))
+    except OSError as exc:
+        raise ValueError(unavailable) from exc
+    if not isfile(path) or (
+        not resolved and os.name == "posix" and path.suffix.casefold() != ".py"
+        and not os.access(path, os.X_OK)
+    ):
+        raise ValueError(unavailable)
     if path.suffix.casefold() == ".py":
         return [str(Path(sys.executable).resolve()), "-B", str(path)]
     if os.name == "nt" and path.suffix.casefold() in {".cmd", ".bat"}:
@@ -1145,7 +1157,7 @@ def _load_codex_inventory(
             command = payload.get("command")
             if not isinstance(command, str):
                 raise ValueError("Codex hook inventory command is malformed")
-            invoked, _ = _invoked_script(command.split("\0"))
+            invoked, _ = _invoked_script(command.split("\0"), windows_inventory_key=host_os == "windows")
             if invoked is None:
                 raise ValueError("Codex hook inventory target is malformed")
             stems.add(stem)
@@ -1282,12 +1294,23 @@ class HookInvocation:
     target: str | None = None
 
 
-def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
-    """Locate a literal interpreter operand; never search non-target arguments."""
+def _invoked_script(
+    argv: list[str], *, windows_inventory_key: bool = False,
+) -> tuple[str | None, bool]:
+    """Parse literal argv or the historical case-folded Windows storage key.
+
+    Storage normalization is for receipt comparison only. Actual registry and
+    execution inspection always use the strict interpreter argv grammar.
+    """
     if not argv:
         return None, False
     executable = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", executable):
+        simple = {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"}
+        with_value = ("-W", "-X")
+        if windows_inventory_key:
+            simple = {value.casefold() for value in simple}
+            with_value = tuple(value.casefold() for value in with_value)
         index = 1
         while index < len(argv) and argv[index].startswith("-"):
             option = argv[index]
@@ -1296,9 +1319,9 @@ def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
                 break
             if option in {"-c", "-m"}:
                 return None, False
-            if option in {"-W", "-X"}:
+            if option in with_value:
                 index += 2
-            elif option in {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"} or option.startswith(("-W", "-X")):
+            elif option in simple or option.startswith(with_value):
                 index += 1
             else:
                 return None, False

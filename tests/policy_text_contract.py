@@ -50,12 +50,20 @@ def identifier_present(text: str, identifier: str) -> bool:
 
 
 def selected_section(text: str, title: str) -> str:
-    """Select one heading; fenced content and example subsections are not policy."""
+    """Select one heading, excluding fences, HTML comment blocks, and examples."""
     lines = []
     fenced = False
+    in_comment = False
     example_depth = None
     for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
+        stripped = line.lstrip()
+        if not fenced and (in_comment or stripped.startswith("<!--")):
+            # A hidden block still separates its neighboring paragraphs.
+            if not in_comment and lines and lines[-1].strip():
+                lines.append("")
+            in_comment = "-->" not in stripped
+            continue
+        if stripped.startswith(("```", "~~~")):
             fenced = not fenced
             continue
         if fenced:

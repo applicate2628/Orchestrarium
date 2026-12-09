@@ -13828,6 +13828,13 @@ def _retained_codex_hook_root(root: Path, registration: Path) -> Path:
     return lead
 
 
+def _resolve_codex_hook_client(health_module) -> list[str]:
+    try:
+        return health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
+    except (OSError, ValueError) as exc:
+        raise _InstallFailure("E_HOOK_HEALTH_FAILED", "health-client-resolution", exc) from exc
+
+
 def _install_hooks(
     root: Path,
     provider: str,
@@ -13989,10 +13996,7 @@ def _install_hooks(
     # Resolve this read-only prerequisite before retiring or replacing any hook.
     codex_command = None
     if health_module is not None and not preview:
-        try:
-            codex_command = health_module.resolve_codex_command(os.environ.get("CODEX_BIN"))
-        except (OSError, ValueError) as exc:
-            raise _InstallFailure("E_HOOK_HEALTH_FAILED", "health-client-resolution", exc) from exc
+        codex_command = _resolve_codex_hook_client(health_module)
     selected_by_marker = {spec[0]: spec for spec in selected_specs}
     relocated = set()
     for marker, event, expected_entry in scoped_transitions:
@@ -14640,6 +14644,46 @@ def _provider_payload_path(path, bindings, *, logical=False):
     return path
 
 
+def _prior_owned_payload_digest(path: Path, owner: _CreateOnlyMutablePath) -> str | None:
+    "Observe one previously recorded leaf without adopting or writing to it."
+    transaction = owner.transaction
+    relative = path.relative_to(owner.anchor)
+    owner.destination(relative)
+    parents = transaction._capture_readonly_parents(path, ())
+    def assert_path_current(node):
+        owner.destination(relative)
+        if not transaction._binding_identity_matches(owner._anchor_identity, owner._identity(owner.anchor)):
+            raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+        transaction._assert_readonly_parents(parents)
+        if not transaction._node_metadata_matches(path, node):
+            raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+
+    try:
+        first = path.lstat()
+    except FileNotFoundError:
+        assert_path_current(None)
+        return None
+    node = transaction._capture_node(path, metadata_only=True)
+    if node.kind != "file" or (first.st_dev, first.st_ino) != node.python_identity[:2]:
+        raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+    with transaction._copy_reference(path, node) as (descriptor, bound):
+        def content_stamp():
+            metadata = os.fstat(descriptor)
+            # On Windows st_ctime can represent creation, not the last change.
+            change = bound.basic().change if bound is not None else metadata.st_ctime_ns
+            return metadata.st_size, metadata.st_mtime_ns, change
+
+        stamp = content_stamp()
+        hashed = hashlib.sha256()
+        while chunk := os.read(descriptor, 64 * 1024):
+            hashed.update(chunk)
+        # Keep the same content witness through the last name/parent checks.
+        assert_path_current(node)
+        if content_stamp() != stamp:
+            raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+        return hashed.hexdigest()
+
+
 def _record_provider_install(root, provider, mode, target, anchor, transaction, owner, before,
                              config_before, docs_target, mode_target, registration,
                              installed_hook_root, hooks_enabled, *,
@@ -14828,8 +14872,7 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
         candidate = _provider_payload_path(anchor / relative, bindings)
         if relative not in files and candidate not in original and not temporary(candidate):
             payload_owner = next((bound for bound in bindings if candidate.is_relative_to(bound.anchor)), owner)
-            payload_owner.destination(candidate.relative_to(payload_owner.anchor))
-            if _file_sha256(candidate) == digest:
+            if _prior_owned_payload_digest(candidate, payload_owner) == digest:
                 files[relative] = digest
     receipt = target / codec.RECEIPT_NAME
     if _read_owned_text(receipt, owner, preserve_newlines=True) != before:
@@ -15929,10 +15972,21 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 for source, destination in runtime_destinations
                 if not _is_lexically_under(destination, canonical_lead)
             )
-            if hooks_enabled:
-                codex_hook_inventory = _hook_health_module(
-                    root
-                )._codex_inventory_sidecar(registration)
+            if hooks_enabled or (register_hooks and not args.shared_hook_runtime):
+                hook_health = _hook_health_module(root)
+                if not args.shared_hook_runtime:
+                    # Check availability before placement; repeat at registration
+                    # because the executable can change between these stages.
+                    try:
+                        _resolve_codex_hook_client(hook_health)
+                    except _InstallFailure as exc:
+                        if not args.dry_run:
+                            raise
+                        print("  [dry-run] Codex hook prerequisite not met: "
+                              "apply requires a usable Codex command. "
+                              + _installer_failure_text(exc), file=sys.stderr)
+                if hooks_enabled:
+                    codex_hook_inventory = hook_health._codex_inventory_sidecar(registration)
         retirement_link_authorities = tuple(
             authority for authority in (*claude_link_authorities,
                 canonical_agents_authority, codex_agents_authority) if authority is not None

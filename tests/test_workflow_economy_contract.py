@@ -276,6 +276,53 @@ class TestWorkflowEconomyContract(unittest.TestCase):
     def _assert_retired_rule_absent(self, relative: str, text: str, retired: str) -> None:
         self.assertTrue(retired not in text, f"{relative} retains retired rule: {retired!r}")
 
+    def test_qa_separates_functional_capture_and_visual_evidence(self) -> None:
+        section = selected_section(self._read(SPINE), "Core delegation principles")
+        rows = [line.strip() for line in section.splitlines() if line.lstrip().startswith("**QA/correction.** ")]
+        self.assertEqual(len(rows), 1)
+        required = {
+            "build-and-scenario": (
+                "For mixed visual work, record distinct outcomes for functional correctness, "
+                "capture completeness, and visual judgment against the accepted build and scenario."
+            ),
+            "direct-visual-inspection": "A source test, successful capture, or an uninspected frame cannot pass a visual criterion.",
+            "route-without-extra-dispatch": (
+                "Route by the required judgment, not by the capture tool or task name; "
+                "reuse evidence and add no mandatory dispatch."
+            ),
+        }
+        for obligation, present in relationships(rows[0], required).items():
+            with self.subTest(obligation=obligation):
+                self.assertTrue(present)
+
+    def test_selected_section_ignores_html_comment_blocks(self) -> None:
+        section = "Core delegation principles"
+        active = "**QA/correction.** Active requirement."
+        hidden = "**QA/correction.** Commented example."
+        for name, prefix in (
+            ("commented rule", f"<!--\n{hidden}\n-->\n"),
+            ("heading and fence inside comment", f"<!--\n## {section}\n{hidden}\n```md\n-->\n"),
+            ("closed comment", "<!-- One line -->\n"),
+            ("comment opener inside a fence", "```md\n<!--\n```\n"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(selected_section(f"## {section}\n{prefix}{active}", section), active)
+
+    def test_selected_unit_keeps_html_comment_paragraph_boundary(self) -> None:
+        section = "Verification and decision discipline"
+        marker = "Evidence-based completion:"
+        verdict = "missing verdict NOT-clean (fail-closed)"
+        for separator, same_paragraph in (
+            ("", True),
+            ("<!-- separator -->\n", False),
+            ("<!-- first -->\n<!-- second -->\n", False),
+            ("<!--\nseparator\n-->\n", False),
+        ):
+            with self.subTest(separator=separator):
+                text = f"### {section}\n{marker} Unrelated sentence.\n{separator}{verdict}"
+                unit = selected_unit(text, section, marker)
+                self.assertEqual(relationships(unit, {"verdict": verdict}), {"verdict": same_paragraph})
+
     def test_scoped_duties_accept_formatting_and_reject_wrong_locations(self) -> None:
         text = self._read(SPINE)
         formatted = text

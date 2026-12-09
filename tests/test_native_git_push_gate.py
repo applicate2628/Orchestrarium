@@ -217,10 +217,12 @@ def test_native_main_redacts_failure_and_does_not_invent_callback_success():
     with mock.patch.object(owner, "_normalize_repository_workdir", return_value="/repo"), \
          mock.patch.object(owner, "_resolve_executable", return_value="git"), \
          mock.patch.object(owner, "_prove_repository_root", return_value="/repo"), \
-         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)), \
+         mock.patch.object(owner, "_native_callback_currentness", return_value=(b"synthetic-bound",)), \
+         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)) as scan, \
          mock.patch.object(owner.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b""))), \
          mock.patch.object(owner.sys, "stdout", stdout), mock.patch.object(owner.sys, "stderr", stderr):
-        assert owner._native_pre_push_main(["origin", secret]) != 0
+        assert owner._native_pre_push_main(["origin", "https://example.invalid/synthetic.git"]) == 2
+    scan.assert_called_once()
     assert stdout.getvalue() == ""
     assert secret not in stderr.getvalue()
     assert "PGG-SCAN-EXECUTION" in stderr.getvalue()
@@ -1300,3 +1302,71 @@ for unit in range(1, 8):
         assert pending._consumption_deadline() > time.monotonic()
     else:
         assert pending._consumption_deadline() == pending.authorization_deadline
+
+
+@pytest.mark.parametrize(
+    "probe_result, expected_code, expected_detail",
+    [
+        ("none", "PGG-NATIVE-CONFIGURATION", True),
+        ("exit", "PGG-NATIVE-CONFIGURATION", True),
+        ("missing-registration", "PGG-NATIVE-DISABLED", False),
+        ("other-query", "PGG-NATIVE-CONFIGURATION", False),
+    ],
+)
+def test_target_local_hook_inventory_refusal_is_actionable_without_external_text(
+    native_repository, monkeypatch, capsys, probe_result, expected_code, expected_detail,
+):
+    owner = module()
+    receiver = native_repository.parent / (native_repository.name + "-receiving")
+    subprocess.run(["git", "init", "-q", "--bare", str(receiver)], check=True, timeout=20)
+    try:
+        subprocess.run(
+            ["git", "-C", str(native_repository), "remote", "add", "origin", str(receiver)],
+            check=True, timeout=20,
+        )
+        source = subprocess.check_output(
+            ["git", "-C", str(native_repository), "rev-parse", "HEAD"], timeout=20,
+        ).decode().strip()
+        git_query = owner._run_process
+        seen = []
+        canary = b"SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT"
+
+        def failed_query(argv, *args, **kwargs):
+            selected_query = tuple(argv[-4:])
+            if selected_query == ("hook", "list", "-z", "--show-scope"):
+                pytest.fail("unexpected hook list operand layout")
+            if tuple(argv[-5:]) == ("hook", "list", "-z", "--show-scope", "pre-push"):
+                seen.append("hook-list")
+                if probe_result == "none":
+                    return None
+                if probe_result == "exit":
+                    return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+                if probe_result == "missing-registration":
+                    return SimpleNamespace(returncode=0, stdout=b"command\tunrelated\0", stderr=canary)
+            if probe_result == "other-query" and selected_query[-2:] == ("check-ref-format", "refs/heads/main"):
+                seen.append("other")
+                return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+            return git_query(argv, *args, **kwargs)
+
+        run_child = subprocess.run
+
+        def no_push(argv, *args, **kwargs):
+            assert "push" not in argv, "a failed qualification started Git push"
+            return run_child(argv, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_run_process", failed_query)
+            patch.setattr(owner.subprocess, "run", no_push)
+            assert owner._target_local_push_main(
+                ["--dry-run", str(native_repository), "origin", source, "refs/heads/main"],
+            ) == 2
+        out, err = capsys.readouterr()
+        assert not out and err.startswith(expected_code + ":")
+        assert ("git hook list -z --show-scope pre-push" in err) is expected_detail
+        assert "SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT" not in err
+        assert seen == (["other"] if probe_result == "other-query" else ["hook-list"])
+        assert not subprocess.check_output(
+            ["git", "-C", str(receiver), "for-each-ref"], timeout=20,
+        )
+    finally:
+        shutil.rmtree(receiver)

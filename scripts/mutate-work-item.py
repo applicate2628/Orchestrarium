@@ -82,6 +82,8 @@ README_SECTIONS = (
 UTC_INSTANT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*$")
 OPTIONAL_RELATION_ABSENCE_MARKERS = frozenset({"none"})
+ACTIVE_BOARD_RELATION_FIELDS = ("roadmap", "epic")
+OPTIONAL_RELATION_DECLARATION_FIELDS = frozenset((*ACTIVE_BOARD_RELATION_FIELDS, "depends-on"))
 FIELD_RE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:\*\*)?([A-Za-z][A-Za-z0-9 -]*?)(?:\*\*)?\s*:\s*(.*?)\s*$"
 )
@@ -875,7 +877,7 @@ class LifecycleTransaction:
         self._retained_observations: dict[Path, CapturedFileSnapshot | CapturedDirectorySnapshotV1] = {
             snapshot.path: snapshot for snapshot in inputs.inventories
         }
-        self._retained_absence_evidence: tuple = ()
+        self._retained_namespace_evidence: tuple = ()
         self._validator_reuse = None
         self._runtime_source_authority = _declared_runtime_source_authority()
         self._source_admission_failure: BaseException | None = None
@@ -969,7 +971,7 @@ class LifecycleTransaction:
             for kind, value in self._binding_evidence:
                 if kind == "integrity-failure":
                     raise value[1]
-            for row in self._retained_absence_evidence:
+            for row in self._retained_namespace_evidence:
                 self._verify_integrity_constraint(row,
                     lambda: _verify_project_binding_evidence((row,), "WI-CATEGORY-MIGRATION-INVENTORY"))
             self._verify_observation_map({path: value for path, value in self._retained_observations.items()
@@ -1144,7 +1146,7 @@ class LifecycleTransaction:
             membership = next((row for row in self._binding_evidence
                                if row[0] == "membership" and row[1][0] == path), None)
             return self._failure_paths(membership) if membership is not None else (path,)
-        if kind == "absent":
+        if kind in {"absent", "non-directory"}:
             return (value,)
         if kind == "chain":
             return tuple(path for path, _identity in value.participants)
@@ -1863,6 +1865,8 @@ class LifecycleTransaction:
                     return (("membership", (value, tuple(name for name, _meta in actual.members))),
                             ("chain", actual.parent_chain)) if directory else (("file", actual),)
                 return ((kind, relocated(value)),)
+            if kind == "non-directory":
+                return (("absent", value),) if removed(value) else ((kind, relocated(value)),)
             if kind == "node":
                 path, parent_chain, keys = value
                 if removed(path):
@@ -2067,10 +2071,16 @@ class LifecycleTransaction:
                 raise LifecycleError("WI-CATEGORY-MIGRATION-INVENTORY", "retained absence escapes admitted repository")
             evidence = []
             _record_project_absence_at(path, evidence, "WI-CATEGORY-MIGRATION-INVENTORY")
-            _verify_project_binding_evidence(tuple(evidence), "WI-CATEGORY-MIGRATION-INVENTORY")
-            rows = tuple(row for row in evidence if row not in self._retained_absence_evidence)
-            self._binding_evidence += tuple(row for row in rows if row not in self._binding_evidence)
-            self._retained_absence_evidence += rows
+            self._retain_namespace(evidence)
+
+    def _retain_namespace(self, evidence) -> None:
+        """Keep the location owner's presence, absence and membership proof through an effect."""
+        rows = tuple(row for row in evidence if row not in self._retained_namespace_evidence)
+        if any(kind not in {"absent", "chain", "membership", "node", "non-directory"} for kind, _ in rows):
+            raise LifecycleError("WI-CATEGORY-MIGRATION-INVENTORY", "invalid retained namespace evidence")
+        _verify_project_binding_evidence(tuple(evidence), "WI-CATEGORY-MIGRATION-INVENTORY")
+        self._binding_evidence += tuple(row for row in rows if row not in self._binding_evidence)
+        self._retained_namespace_evidence += rows
 
     def cleanup_intersects_unsettled(self, paths: tuple[Path, ...]) -> bool:
         for path in paths:
@@ -5822,6 +5832,9 @@ def _verify_project_binding_evidence(evidence: tuple, failure_id: str) -> None:
             value.verify()
         elif kind == "node":
             _verify_structural_node(value, failure_id)
+        elif kind == "non-directory":
+            if _category_archive_slot_is_directory(value, failure_id) is not False:
+                raise LifecycleError(failure_id, f"selected archive slot no longer excludes a directory: {value.name}")
         elif kind == "intent":
             _verify_captured_file(value[1], failure_id)
         elif kind == "absent":
@@ -6378,12 +6391,19 @@ def _authoritative_field_occurrences(
 
 def _parse_fields(
     text: str, *, occurrences_out: list[tuple[int, str, str, str]] | None = None,
+    active_board_source: str | None = None,
 ) -> dict[str, str]:
     fields: dict[str, str] = {}
     for occurrence in _authoritative_field_occurrences(text):
         if occurrences_out is not None:
             occurrences_out.append(occurrence)
-        _line_number, name, value, _line = occurrence
+        line_number, name, value, _line = occurrence
+        if active_board_source is not None and name in ACTIVE_BOARD_RELATION_FIELDS and name in fields:
+            raise LifecycleError(
+                "WI-INVALID-SLUG",
+                f"{active_board_source} line {line_number}: ambiguous optional relation ({name}); "
+                "expected one authoritative declaration",
+            )
         fields[name] = value
     return fields
 
@@ -9827,6 +9847,22 @@ def _reject_unbound_archive_selection(inventory: ArchiveEntityInventory, *, slug
             raise LifecycleError("WI-ARCHIVE-ENTITY-UNBOUND", f"selected identity has unresolved archive data: {row[0]}")
 
 
+def _category_archive_slot_is_directory(path: Path, failure_id: str) -> bool | None:
+    """Observe only the unlinked entry kind. Never open or list an unrelated file."""
+    _lifecycle_reject_unreduced_reparse(path.parent, failure_id=failure_id, message="selected category archive is unsafe")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LifecycleError(failure_id, "selected category archive slot unavailable") from exc
+    if stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    ):
+        raise LifecycleError(failure_id, "selected category archive is unsafe")
+    return stat.S_ISDIR(info.st_mode)
+
+
 def _category_locations_at(work_items: Path, category: Category, slug: str, *,
     archive_inventory: ArchiveEntityInventory | None = None, archive_rows: tuple | None = None,
     binding_evidence: list | None = None, ledger_resource_budget=None,transition_resource_budget=None) -> list[Path]:
@@ -9859,18 +9895,20 @@ def _category_locations_at(work_items: Path, category: Category, slug: str, *,
             locations.append(current)
         archive = work_items / category.current_root / "archive"
         for month in _project_identity_children_at(archive, evidence, failure_id):
-            _lifecycle_reject_unreduced_reparse(month, failure_id=failure_id, message="selected category archive is unsafe")
-            if month.is_dir():
+            if _category_archive_slot_is_directory(month, failure_id):
                 candidate = month / f"{slug}.md"
                 if _observe_project_path_at(candidate, "file", evidence, failure_id) is not None:
                     locations.append(candidate)
+            elif binding_evidence is not None:
+                # Names alone cannot detect a skipped file becoming a same-name archive directory.
+                evidence.append(("non-directory", month))
     if binding_evidence is not None:
         _verify_project_binding_evidence(tuple(evidence), failure_id)
     return locations
 
 
-def _category_locations(root: Path, category: Category, slug: str, *, ledger_resource_budget=None, transition_resource_budget=None) -> list[Path]:
-    return _category_locations_at(_work_items_root(root, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget), category, slug, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget)
+def _category_locations(root: Path, category: Category, slug: str, *, ledger_resource_budget=None, transition_resource_budget=None, binding_evidence=None) -> list[Path]:
+    return _category_locations_at(_work_items_root(root, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget), category, slug, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget, binding_evidence=binding_evidence)
 
 
 @functools.partial(_lifecycle_participant, subject_parameters=('category-reference', 'reference'))
@@ -9878,9 +9916,9 @@ def resolve_category(root: Path, reference: str, *, _prepared_category=None, led
     return _resolve_category_read_model(root, reference, prepared_category=_prepared_category, ledger_resource_budget=ledger_resource_budget)
 
 
-def _resolve_category_read_model(root: Path, reference: str, *, prepared_category=None, prepared_terminal=None, ledger_resource_budget=None, transition_resource_budget=None) -> Path:
+def _resolve_category_read_model(root: Path, reference: str, *, prepared_category=None, prepared_terminal=None, ledger_resource_budget=None, transition_resource_budget=None, binding_evidence=None) -> Path:
     category, slug = _canonical_category(reference) if prepared_category is None else prepared_category
-    locations = _category_locations(root, category, slug, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget)
+    locations = _category_locations(root, category, slug, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget, binding_evidence=binding_evidence)
     selected_location = False
     if prepared_terminal is not None and category.name in {"roadmap", "epic"}:
         current = _work_items_root(root, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget) / category.current_root / f"{slug}.md"
@@ -10075,6 +10113,94 @@ def _readme_flat_markdown_paths(directory: Path, prepared_terminal=None) -> list
     return sorted(paths)
 
 
+def _absence_note_declarations(value: str, occupied: set[str]) -> set[str] | None:
+    """Prove an old malformed value names no relation target."""
+    pieces = value.removesuffix(".").split(".", len(OPTIONAL_RELATION_DECLARATION_FIELDS))
+    if pieces[0] not in OPTIONAL_RELATION_ABSENCE_MARKERS:
+        return None
+    declared: set[str] = set()
+    for piece in pieces[1:]:
+        if not piece.startswith((" ", "\t")):
+            return None
+        match = FIELD_RE.fullmatch(piece)
+        if match is None:
+            return None
+        field = match.group(1).strip().casefold()
+        if (field not in OPTIONAL_RELATION_DECLARATION_FIELDS or field in occupied or field in declared
+                or match.group(2) not in OPTIONAL_RELATION_ABSENCE_MARKERS):
+            return None
+        declared.add(field)
+    return declared
+
+
+def _malformed_board_relation(field: str, value: str) -> bool:
+    return field in ACTIVE_BOARD_RELATION_FIELDS and bool(value) and not is_valid_slug(value)
+
+
+def _legacy_absence_note_fields(text: str) -> frozenset[str]:
+    occurrences = _authoritative_field_occurrences(text)
+    counts = Counter(name for _, name, _, _ in occurrences if name in OPTIONAL_RELATION_DECLARATION_FIELDS)
+    if any(count > 1 for count in counts.values()):
+        return frozenset()
+    occupied = set(counts)
+    diagnostic = set()
+    for _, name, value, _ in occurrences:
+        if not _malformed_board_relation(name, value):
+            continue
+        embedded = _absence_note_declarations(value, occupied)
+        if embedded is None:
+            return frozenset()
+        occupied.update(embedded)
+        diagnostic.add(name)
+    return frozenset(diagnostic)
+
+
+def _active_board_relation_slugs(fields: Mapping[str, str], source: str, *,
+                                 diagnostic_fields: frozenset[str] = frozenset()) -> tuple[tuple[str, str], ...]:
+    targets = []
+    for field in ACTIVE_BOARD_RELATION_FIELDS:
+        for slug in _optional_relation_values(fields.get(field), comma_separated=False):
+            if field in diagnostic_fields:
+                continue
+            if not is_valid_slug(slug):
+                raise LifecycleError("WI-INVALID-SLUG", f"{source}: {field} must name a bare slug")
+            targets.append((field, slug))
+    return tuple(targets)
+
+
+def _active_board_relation_targets(root: Path, fields: Mapping[str, str], *,
+                                   source: str = "status.md", diagnostic_fields: frozenset[str] = frozenset(),
+                                   prepared_terminal=None, ledger_resource_budget=None,
+                                   transition_resource_budget=None, binding_evidence=None) -> Iterable[tuple[str, Path]]:
+    for field, slug in _active_board_relation_slugs(fields, source, diagnostic_fields=diagnostic_fields):
+        yield field, _resolve_category_read_model(
+            root, f"{field}:{slug}", prepared_terminal=prepared_terminal,
+            ledger_resource_budget=ledger_resource_budget,
+            transition_resource_budget=transition_resource_budget, binding_evidence=binding_evidence,
+        )
+
+
+def _retain_proposed_board_targets(root: Path, fields: Mapping[str, str], *, ledger_resource_budget=None) -> None:
+    """Resolve prospective active-status links before any canonical write."""
+    transaction = _CURRENT_LIFECYCLE_TRANSACTION.get()
+    _board_source_instants(fields)  # The proposed status is also a board timestamp source.
+    evidence = []
+    snapshots = []
+    for field, target in _active_board_relation_targets(
+        root, fields, ledger_resource_budget=ledger_resource_budget, binding_evidence=evidence,
+    ):
+        snapshot = _capture_file_snapshot(target, failure_id="WI-CATEGORY-STATUS-INVALID",
+                                          maximum_bytes=LEDGER_LOCATION_PROOF_BYTE_CAP)
+        try:
+            target_fields = _parse_fields(snapshot.data.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise LifecycleError("WI-CATEGORY-STATUS-INVALID", f"proposed {field} target is not UTF-8") from exc
+        _board_source_instants(target_fields)
+        snapshots.append(snapshot)
+    transaction._retain_namespace(evidence)
+    transaction.observe_retained_inputs(snapshots)
+
+
 def _status_entry(root: Path, item: Path, *, diagnostic_status: bool = False, prepared_terminal=None, ledger_resource_budget=None, transition_resource_budget=None) -> ReadmeEntry:
     status_path = item / "status.md"
     if not _readme_input_is_file(status_path, prepared_terminal):
@@ -10085,8 +10211,10 @@ def _status_entry(root: Path, item: Path, *, diagnostic_status: bool = False, pr
     )
     if data is None:
         raise LifecycleError("WI-CATEGORY-STATUS-MISSING", f"missing status.md: {item}")
+    source = f"work-items/active/{item.name}/status.md"
     try:
-        fields = _parse_fields(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        fields = _parse_fields(text, active_board_source=source)
     except (UnicodeError, LifecycleError) as exc:
         if not diagnostic_status or (isinstance(exc, LifecycleError)
                                      and exc.failure_id != "WI-CATEGORY-MARKDOWN-INVALID"):
@@ -10112,17 +10240,16 @@ def _status_entry(root: Path, item: Path, *, diagnostic_status: bool = False, pr
         [status_path],
     )
     _project_current_readme_status(entry, fields, data, "active", diagnostic=diagnostic_status)
+    diagnostic_fields = frozenset()
+    if diagnostic_status and any(_malformed_board_relation(field, fields.get(field, ""))
+                                 for field in ACTIVE_BOARD_RELATION_FIELDS):
+        diagnostic_fields = _legacy_absence_note_fields(text)
     progressive: list[str] = []
-    for field_name, category in (("roadmap", "roadmap"), ("epic", "epic")):
-        related_values = _optional_relation_values(
-            fields.get(field_name),
-            comma_separated=False,
-        )
-        if not related_values:
-            continue
-        related_slug = related_values[0]
-        _validate_slug(related_slug)
-        related = _resolve_category_read_model(root, f"{category}:{related_slug}", prepared_terminal=prepared_terminal, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget)
+    for field_name, related in _active_board_relation_targets(
+        root, fields, source=source,
+        diagnostic_fields=diagnostic_fields, prepared_terminal=prepared_terminal,
+        ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget,
+    ):
         entry.source_paths.append(related)
         progressive.append(
             f"[{field_name}]({_relative_link(_work_items_root(root, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget), related)})"
@@ -10130,6 +10257,14 @@ def _status_entry(root: Path, item: Path, *, diagnostic_status: bool = False, pr
     progressive.append(f"[work item]({_relative_link(_work_items_root(root, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget), status_path)})")
     suffix = " → ".join(progressive)
     entry.detail = " — ".join(part for part in (entry.detail, suffix) if part)
+    if diagnostic_fields:
+        entry.section = "Blockers"
+        classification = [entry.classification] if entry.classification else []
+        classification.extend(f"WI-INVALID-SLUG: {field} must name a bare slug"
+                              for field in sorted(diagnostic_fields))
+        if not entry.classification:
+            classification.append(f"source sha256:{_sha256_bytes(data)}")
+        entry.classification = "; ".join(classification)
     return entry
 
 
@@ -10532,6 +10667,17 @@ def _input_digest(entries: Iterable[ReadmeEntry], work_items: Path, *, prepared_
     return digest.hexdigest()
 
 
+def _board_source_instants(fields: Mapping[str, str]) -> tuple[str, ...]:
+    """Read the board timestamp contribution of these authoritative Markdown fields."""
+    instants = []
+    for key in ("updated", "closed", "terminal-at"):
+        value = fields.get(key)
+        if value and UTC_INSTANT_RE.fullmatch(value):
+            _strict_utc(value)
+            instants.append(value)
+    return tuple(instants)
+
+
 def _canonical_timestamp(entries: Iterable[ReadmeEntry], *, prepared_terminal=None) -> str:
     instants: list[str] = []
     for entry in entries:
@@ -10571,12 +10717,7 @@ def _canonical_timestamp(entries: Iterable[ReadmeEntry], *, prepared_terminal=No
             )
             if data is None:
                 raise LifecycleError("WI-README-STALE", "selected README source is explicitly absent")
-            fields = _parse_fields(data.decode("utf-8"))
-            for key in ("updated", "closed", "terminal-at"):
-                value = fields.get(key)
-                if value and UTC_INSTANT_RE.fullmatch(value):
-                    _strict_utc(value)
-                    instants.append(value)
+            instants.extend(_board_source_instants(_parse_fields(data.decode("utf-8"))))
     return max(instants, default="none")
 
 
@@ -11079,23 +11220,25 @@ def _staged_admission_ledger_bytes(slug: str, status_data: bytes, *, recovery_at
         raise LifecycleError("WI-LEDGER-BOOTSTRAP-INVALID", str(exc)) from exc
 
 
-def _validate_active_status_bytes(data: bytes) -> None:
+def _validate_active_status_bytes(data: bytes, *, relation_source: str | None = "status.md") -> dict[str, str]:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise LifecycleError("WI-CATEGORY-STATUS-INVALID", "status must be UTF-8") from exc
-    fields = _parse_fields(text)
+    fields = _parse_fields(text, active_board_source=relation_source)
     if _current_readme_status_error(fields, "active", Path("status.md")) is not None:
         raise LifecycleError(
             "WI-CATEGORY-STATUS-INVALID", "active status must be active or blocked"
         )
+    if relation_source is not None:
+        _active_board_relation_slugs(fields, relation_source)
     template = fields.get("template")
     if template == "quick-fix":
         errors: list[str] = []
         _validator_module().validate_quick_fix_status(text, errors)
         if errors:
             raise LifecycleError("WI-CATEGORY-STATUS-INVALID", "; ".join(errors))
-        return
+        return fields
     if template != "staged":
         raise LifecycleError(
             "WI-CATEGORY-STATUS-INVALID", "V1 status template must be quick-fix or staged"
@@ -11127,6 +11270,7 @@ def _validate_active_status_bytes(data: bytes) -> None:
                 "Depends-on accepts bare work-item slugs only",
             )
         _validate_slug(slug)
+    return fields
 
 
 @functools.partial(_lifecycle_participant, subject_parameters=('category-slug', 'work-item', 'slug'))
@@ -11778,8 +11922,8 @@ def _postcommit_readme_stale(operation: str) -> LifecycleError:
 
 @functools.partial(_lifecycle_participant, subject_parameters=('category-slug', 'work-item', 'slug'))
 def start_item(root: Path, slug: str, status_data: bytes, *, inject_readme_failure: bool = False, ledger_resource_budget=None) -> Path:
-    _validate_active_status_bytes(status_data)
-    is_staged = _parse_fields(status_data.decode("utf-8")).get("template") == "staged"
+    fields = _validate_active_status_bytes(status_data)
+    is_staged = fields.get("template") == "staged"
     admission_ledger = _staged_admission_ledger_bytes(slug, status_data) if is_staged else None
     work_items = _work_items_root(root, ledger_resource_budget=ledger_resource_budget)
     locations = _category_locations(root, CATEGORIES["work-item"], slug, ledger_resource_budget=ledger_resource_budget)
@@ -11794,6 +11938,7 @@ def start_item(root: Path, slug: str, status_data: bytes, *, inject_readme_failu
         raise failure
     transfer_relation = _validate_started_transfer_relation(backlog.read_bytes(), status_data)
     _validate_obligation_transfer_ownership(root, ledger_resource_budget=ledger_resource_budget)
+    _retain_proposed_board_targets(root, fields, ledger_resource_budget=ledger_resource_budget)
     _preflight_readme(root, ledger_resource_budget=ledger_resource_budget)
     active_parent = work_items / "active"
     if admission_ledger is not None:
@@ -11833,6 +11978,7 @@ def start_item(root: Path, slug: str, status_data: bytes, *, inject_readme_failu
     active_parent.mkdir(parents=True, exist_ok=True)
     target = active_parent / slug
     temp = Path(tempfile.mkdtemp(prefix=f".{slug}.", dir=active_parent))
+    stage_identity = _lifecycle_file_identity(temp.lstat())
     moved_candidate = temp / "admission.md"
     committed = False
     try:
@@ -11879,13 +12025,48 @@ def start_item(root: Path, slug: str, status_data: bytes, *, inject_readme_failu
             except ValueError as exc:
                 outcome = "start committed canonical state; " if committed else ""
                 raise LifecycleError("WI-LEDGER-BOOTSTRAP-INVALID", outcome + str(exc)) from exc
-    finally:
-        if not committed:
-            if moved_candidate.exists() and not backlog.exists() and not _lifecycle_cleanup_intersects_unsettled(moved_candidate, backlog):
-                backlog.parent.mkdir(parents=True, exist_ok=True)
-                _replace_lifecycle_directory(moved_candidate, backlog, directory=False)
-            if not _lifecycle_cleanup_intersects_unsettled(temp):
-                shutil.rmtree(temp, ignore_errors=True)
+    except BaseException as primary:
+        if committed:
+            raise
+        held = _CURRENT_LIFECYCLE_TRANSACTION.get()
+        composer = _CURRENT_LIFECYCLE_OUTCOME_COMPOSER.get()
+        composer.capture_primary(primary)
+        status_leaf = temp / "status.md"
+        ledger_leaf = temp / "agent-runs.jsonl"
+        resource, action = moved_candidate, "restore original backlog candidate"
+        restored = False
+        try:
+            if held.cleanup_intersects_unsettled((temp, backlog)):
+                raise LifecycleError("WI-LIFECYCLE-RELOCATION", "relocation is unsettled")
+            if os.path.lexists(moved_candidate):
+                if os.path.lexists(backlog):
+                    raise LifecycleError("WI-LIFECYCLE-RELOCATION", "original backlog path is occupied")
+                held.restore_owned_movement(moved_candidate, backlog)
+                restored = True
+            for leaf in (ledger_leaf, status_leaf):
+                if os.path.lexists(leaf):
+                    resource, action = leaf, "remove owned start output"
+                    held.restore_owned_file(leaf, None)
+            if os.path.lexists(temp):
+                resource, action = temp, "remove empty owned start stage"
+                if _lifecycle_file_identity(temp.lstat()) != stage_identity:
+                    raise LifecycleError("WI-LIFECYCLE-RELOCATION", "start stage identity changed")
+                temp.rmdir()
+        except (LifecycleError, OSError) as cleanup:
+            rel = resource.relative_to(root).as_posix()
+            composer.record_rollback_action(
+                failure_id=getattr(cleanup, "failure_id", "WI-LIFECYCLE-RELOCATION-ROLLBACK"),
+                resource=rel, diagnostic=action, cause=cleanup)
+            composer.set_rollback("incomplete")
+            outward = LifecycleError("WI-LIFECYCLE-RELOCATION-ROLLBACK",
+                f"start rollback incomplete: {action}; inspect {rel}; "
+                f"backlog: {backlog.relative_to(root).as_posix()}; "
+                f"primary: {getattr(primary, 'failure_id', type(primary).__name__)}; {cleanup}")
+            composer.designate_outward_failure(outward)
+            raise outward from primary
+        if restored:
+            composer.set_rollback("completed")
+        raise
     if inject_readme_failure:
         raise _postcommit_readme_stale("start")
     try:
@@ -11904,12 +12085,14 @@ def _legacy_active_status_preview(data: bytes) -> dict:
     warnings: list[str] = []
     text = data.decode("utf-8-sig", errors="surrogateescape")
     try:
-        for _line_number, line in _authoritative_markdown_lines(text):
+        for line_number, line in _authoritative_markdown_lines(text):
             match = FIELD_RE.fullmatch(line)
             if not match:
                 continue
             key, value = (part.strip() for part in match.groups())
             key = key.casefold()
+            if key in ACTIVE_BOARD_RELATION_FIELDS and value and not is_valid_slug(value):
+                warnings.append(f"WI-INVALID-SLUG: status.md line {line_number} ({key})")
             if key in ("state", "lifecycle"):
                 key = "status"
             if key not in candidates or not value:
@@ -11959,13 +12142,57 @@ def preview_legacy_active_status(root: Path, slug: str, *, ledger_resource_budge
     return _legacy_active_status_preview(snapshot.data)
 
 
+def _reviewed_active_board_relation_repair(before: bytes, after: bytes) -> None:
+    """Admit value-only edits to malformed declarations in the selected preimage."""
+    failure = "WI-CATEGORY-STATUS-INVALID"
+    original = before.decode("utf-8")
+    replacement = after.decode("utf-8")
+    original_fields = _authoritative_field_occurrences(original)
+    replacement_fields = _authoritative_field_occurrences(replacement)
+    for fields in (original_fields, replacement_fields):
+        counts = Counter(name for _, name, _, _ in fields if name in OPTIONAL_RELATION_DECLARATION_FIELDS)
+        if any(count > 1 for count in counts.values()):
+            raise LifecycleError(failure, "ambiguous optional relation declarations in status.md")
+
+    occupied = {name for _, name, _, _ in original_fields if name in OPTIONAL_RELATION_DECLARATION_FIELDS}
+    if not any(_malformed_board_relation(name, value) for _, name, value, _ in original_fields):
+        raise LifecycleError(failure, "a current valid status must use ordinary update")
+    original_lines = original.splitlines(keepends=True)
+    replacement_lines = replacement.splitlines(keepends=True)
+    if len(original_lines) != len(replacement_lines) or original_lines == replacement_lines:
+        raise LifecycleError(failure, "relation recovery changes only existing malformed values")
+
+    original_at = {index: (name, value, raw) for index, name, value, raw in original_fields}
+    replacement_at = {index: (name, value, raw) for index, name, value, raw in replacement_fields}
+    for index, (old_line, new_line) in enumerate(zip(original_lines, replacement_lines), start=1):
+        if old_line == new_line:
+            continue
+        prior = original_at.get(index)
+        reviewed = replacement_at.get(index)
+        if prior is None or reviewed is None or prior[0] != reviewed[0] or not _malformed_board_relation(*prior[:2]):
+            raise LifecycleError(failure, f"status.md line {index} is not a malformed optional relation")
+        name, old_value, old_raw = prior
+        _, new_value, new_raw = reviewed
+        embedded = _absence_note_declarations(old_value, occupied)
+        if embedded is None:
+            raise LifecycleError(failure, f"status.md line {index} ({name}) is not an unambiguous absence note")
+        occupied.update(embedded)
+        old_match = FIELD_RE.fullmatch(old_raw)
+        new_match = FIELD_RE.fullmatch(new_raw)
+        assert old_match is not None and new_match is not None
+        if (not is_valid_slug(new_value)
+                or old_line[:old_match.start(2)] != new_line[:new_match.start(2)]
+                or old_line[old_match.end(2):] != new_line[new_match.end(2):]):
+            raise LifecycleError(failure, f"status.md line {index} ({name}) needs a bare value and unchanged line framing")
+
+
 def _recover_legacy_status(root: Path, target: Path, status_data: bytes, source_digest: str,
-                           *, inject_readme_failure: bool, admit_current_tracking_at: str | None,
+                           *, fields: dict[str, str], inject_readme_failure: bool, admit_current_tracking_at: str | None,
                            ledger_resource_budget=None) -> Path:
     failure = "WI-CATEGORY-STATUS-INVALID"
     if not re.fullmatch(r"[0-9a-f]{64}", source_digest):
         raise LifecycleError(failure, "recovery requires the exact preview SHA-256")
-    if _parse_fields(status_data.decode("utf-8")).get("template") != "staged":
+    if fields.get("template") != "staged":
         raise LifecycleError(failure, "historical work must not be reclassified as a quick fix")
 
     status = target / "status.md"
@@ -11981,13 +12208,18 @@ def _recover_legacy_status(root: Path, target: Path, status_data: bytes, source_
         raise LifecycleError(failure, "the retained legacy source no longer matches")
     if not replay and _sha256_bytes(selected.data) != source_digest:
         raise LifecycleError(failure, "the selected status changed since its recovery preview")
-    if not replay:
-        try:
-            _validate_active_status_bytes(selected.data)
-        except LifecycleError:
-            pass
-        else:
-            raise LifecycleError(failure, "a current valid status must use ordinary update")
+    recovery_source = prior if replay else selected
+    try:
+        # This classifies the old schema only. Current-shaped inputs must still
+        # pass the exact-hash value-only repair below.
+        _validate_active_status_bytes(recovery_source.data, relation_source=None)
+    except LifecycleError:
+        pass
+    else:
+        if admit_current_tracking_at is not None:
+            raise LifecycleError(failure, "optional relation recovery cannot admit ledger tracking")
+        _reviewed_active_board_relation_repair(recovery_source.data, status_data)
+    _retain_proposed_board_targets(root, fields, ledger_resource_budget=ledger_resource_budget)
     admission = None
     if admit_current_tracking_at is not None:
         _strict_utc(admit_current_tracking_at)
@@ -12002,7 +12234,9 @@ def _recover_legacy_status(root: Path, target: Path, status_data: bytes, source_
     if history is not None and admission is not None and (prior is None or history.data != admission):
         raise LifecycleError("WI-LEDGER-UNSETTLED", "existing history cannot be replaced by current admission")
     transaction = _CURRENT_LIFECYCLE_TRANSACTION.get()
-    transaction.observe_retained_inputs(tuple(row for row in (selected, history, prior) if row is not None))
+    transaction.observe_retained_inputs(
+        tuple(row for row in (selected, history, prior) if row is not None)
+    )
     if history is None:
         ledger_resource_budget = transaction.admit_ledger_creation(
             ledger, tuple(admission.splitlines(keepends=True)), participant_snapshots=(selected,))
@@ -12027,18 +12261,19 @@ def _recover_legacy_status(root: Path, target: Path, status_data: bytes, source_
 def update_status(root: Path, slug: str, status_data: bytes, *, inject_readme_failure: bool = False,
                   recover_from_sha256: str | None = None, admit_current_tracking_at: str | None = None,
                   ledger_resource_budget=None) -> Path:
-    _validate_active_status_bytes(status_data)
+    fields = _validate_active_status_bytes(status_data)
     target = resolve_category(root, f"work-item:{slug}", ledger_resource_budget=ledger_resource_budget)
     if target.parent.name != "active" or not target.is_dir():
         raise LifecycleError("WI-INVALID-TARGET", "status update requires an active work-item")
     if recover_from_sha256 is not None:
         return _recover_legacy_status(root, target, status_data, recover_from_sha256,
-                                      inject_readme_failure=inject_readme_failure,
+                                      fields=fields, inject_readme_failure=inject_readme_failure,
                                       admit_current_tracking_at=admit_current_tracking_at,
                                       ledger_resource_budget=ledger_resource_budget)
     if admit_current_tracking_at is not None:
         raise LifecycleError("WI-CATEGORY-STATUS-INVALID", "current admission requires a legacy recovery hash")
     _status_entry(root, target, ledger_resource_budget=ledger_resource_budget)
+    _retain_proposed_board_targets(root, fields, ledger_resource_budget=ledger_resource_budget)
     _preflight_readme(root, ledger_resource_budget=ledger_resource_budget)
     status = target / "status.md"
     _atomic_write(status, status_data)
@@ -13484,17 +13719,21 @@ def _release_retained_scratch_transaction(
 def _validate_item_before_close(item: Path, *, ledger_resource_budget=None) -> None:
     validator = _validator_module()
     status_text = (item / "status.md").read_text(encoding="utf-8")
-    v1_staged = _parse_fields(status_text).get("template") == "staged"
+    locator = f"work-items/active/{item.name}/status.md"
+    fields = _parse_fields(status_text, active_board_source=locator)
+    v1_staged = fields.get("template") == "staged"
     errors = []
     validator.validate_status(item, [], errors)
     if v1_staged:
         errors = []
-        _validate_active_status_bytes(status_text.encode("utf-8"))
+        _validate_active_status_bytes(status_text.encode("utf-8"), relation_source=locator)
     if errors:
         raise LifecycleError("WI-LEDGER-UNSETTLED", "; ".join(errors))
-    failure = _current_readme_status_error(_parse_fields(status_text), "active", item / "status.md")
+    failure = _current_readme_status_error(fields, "active", item / "status.md")
     if failure is not None:
         raise failure
+    if not v1_staged:
+        _active_board_relation_slugs(fields, locator)
 
 
 def _bug_disposition_fail(failure_id: str, message: str) -> LifecycleError:
@@ -14086,7 +14325,8 @@ def _close_link_active_owner_evidence(root: Path, path: Path, before: bytes,
             "WI-CATEGORY-STATUS-INVALID",
             f"incoming consumer {consumer_relative}; owner status {status_relative}: {cause}",
         ) from exc
-    fields = _parse_fields(status_text)
+    relation_source = f"incoming consumer {consumer_relative}; owner status {status_relative}"
+    fields = _parse_fields(status_text, active_board_source=relation_source)
     membership_error = _current_readme_status_error(fields, "active", status.path)
     if membership_error is not None:
         cause = str(membership_error).replace(
@@ -14097,6 +14337,7 @@ def _close_link_active_owner_evidence(root: Path, path: Path, before: bytes,
             f"rejected status {fields.get('status', '')!r}; cause={cause}",
         )
         raise membership_error
+    _active_board_relation_slugs(fields, relation_source)
     evidence.append(("file", status))
     return tuple(evidence)
 
@@ -14825,6 +15066,9 @@ def _close_item_directory(
     )
     held.observe_retained_inputs((status_capture,))
     prior_status = status_capture.data
+    status_source = f"work-items/active/{slug}/status.md"
+    prior_fields = _parse_fields(prior_status.decode("utf-8"), active_board_source=status_source)
+    _active_board_relation_slugs(prior_fields, status_source)
     target = work_items / "archive" / month / slug
     link_plan = _plan_parent_archive_links(
         root, active, target, bug_plans=bug_plans, bug_manifest=manifest_preview,
@@ -15179,8 +15423,7 @@ def reopen_item(
     if "archive" not in archived.parts:
         raise LifecycleError("WI-INVALID-TARGET", "reopen source must be archived")
     _validate_slug(successor_slug)
-    _validate_active_status_bytes(status_data)
-    fields = _parse_fields(status_data.decode("utf-8"))
+    fields = _validate_active_status_bytes(status_data)
     if fields.get("reopens") != archived_slug:
         raise LifecycleError(
             "WI-CATEGORY-STATUS-INVALID",
@@ -15188,6 +15431,7 @@ def reopen_item(
         )
     if _category_locations(root, CATEGORIES["work-item"], successor_slug, ledger_resource_budget=ledger_resource_budget):
         raise LifecycleError("WI-CATEGORY-DUAL-LOCATION", "successor slug already exists")
+    _retain_proposed_board_targets(root, fields, ledger_resource_budget=ledger_resource_budget)
     _preflight_readme(root, ledger_resource_budget=ledger_resource_budget)
     active_parent = _work_items_root(root, ledger_resource_budget=ledger_resource_budget) / "active"
     active_parent.mkdir(parents=True, exist_ok=True)
@@ -15347,10 +15591,12 @@ def audit_categories(root: Path, *, ledger_resource_budget=None) -> tuple[str, .
                 text = status.data.decode("utf-8")
             except UnicodeError as exc:
                 raise LifecycleError("WI-CATEGORY-STATUS-INVALID", f"status.md is not UTF-8: {item}") from exc
-            fields = _parse_fields(text)
+            source = f"work-items/active/{item.name}/status.md"
+            fields = _parse_fields(text, active_board_source=source)
             failure = _current_readme_status_error(fields, "active", status_path)
             if failure is not None:
                 raise failure
+            _active_board_relation_slugs(fields, source)
     for item in _archived_work_item_candidates(work_items / "archive", ledger_resource_budget=ledger_resource_budget):
         manifest = item / BUG_DISPOSITIONS_MANIFEST
         receipt = item / BUG_DISPOSITIONS_RECEIPT

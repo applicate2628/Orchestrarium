@@ -8,7 +8,7 @@ The entry constructs one argument vector, registers the existing command-scoped 
 
 ## Requirements and installation
 
-Use Python 3.13 or newer and Git supporting command-scoped hooks and `git hook list -z --show-scope pre-push`. The local Linux integration was verified with Python 3.15.2 and Git 2.56.0; Git 2.52.0 did not support that query and was not qualified. This is observed compatibility, not an inferred minimum Git release. The command must fail rather than downgrade its checks on unsupported Git.
+Use Python 3.13 or newer and Git supporting command-scoped hooks and `git hook list -z --show-scope pre-push`. The local Linux integration was verified with Python 3.15.2 and Git 2.56.0; Git 2.52.0 did not support that query and was not qualified. This is observed compatibility, not an inferred minimum Git release. The command must fail rather than downgrade its checks on unsupported Git. If the hook inventory query cannot be verified, the refusal names the exact read-only query using the selected Git. This identifies the failed step without treating every query failure as an unsupported Git version or exposing Git diagnostics.
 
 The universal source is `scripts/universal-hooks/scripts/`. Run the existing `scripts/sync-universal-hooks.py --sync` and `--check`, then use the normal pack installer. Do not hand-create an alternative callback or edit an installed copy instead of source. This change alone does not install or activate a runtime.
 

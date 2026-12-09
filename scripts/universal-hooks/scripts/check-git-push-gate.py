@@ -249,7 +249,19 @@ class _NativeScanProvenanceDenied(PrRouteDenied):
         self.source_detail = source_detail
 
 
+class _NativeHookInventoryQueryDenied(PrRouteDenied):
+    """Identify the failed evidence step without exposing Git's output."""
+
+    def __init__(self) -> None:
+        super().__init__("PGG-NATIVE-CONFIGURATION")
+
+
 def _format_scanner_refusal(exc: PrRouteDenied) -> str:
+    if type(exc) is _NativeHookInventoryQueryDenied:
+        return (
+            " Git could not verify the pre-push hook inventory. The selected Git must support "
+            "the read-only query: git hook list -z --show-scope pre-push."
+        )
     if type(exc) is _NativeScanProvenanceDenied:
         detail = exc.source_detail.format() if type(exc.source_detail) is _SourceCaptureDiagnostic else ""
         return f" Capture step: {exc.step}." + detail
@@ -4086,9 +4098,14 @@ def _qualify_native_parsed_push(parsed, repository_workdir: str, workdir_source:
     all_events = _native_config_values(git_exe, push.git_global_options, cwd, own_prefix + "event")
     if any(value not in {b"", b"pre-push"} for value in all_events):
         raise PrRouteDenied("PGG-NATIVE-COLLISION")
-    hooks = _native_configuration_query(
-        git_exe, push.git_global_options, cwd, ("hook", "list", "-z", "--show-scope", "pre-push"),
-    ).stdout
+    try:
+        hooks = _native_configuration_query(
+            git_exe, push.git_global_options, cwd, ("hook", "list", "-z", "--show-scope", "pre-push"),
+        ).stdout
+    except PrRouteDenied as exc:
+        if exc.failure_id != "PGG-NATIVE-CONFIGURATION":
+            raise
+        raise _NativeHookInventoryQueryDenied() from exc
     if not hooks.endswith(b"\0") or hooks[:-1].split(b"\0").count(b"command\t" + NATIVE_PUBLICATION_HOOK.encode("ascii")) != 1:
         raise PrRouteDenied("PGG-NATIVE-DISABLED")
     repository = _native_configuration_query(

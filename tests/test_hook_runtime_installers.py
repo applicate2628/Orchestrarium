@@ -1265,3 +1265,116 @@ def test_hook_health_formatter_ignores_untyped_cleanup_and_renders_typed_wrapped
     assert message.startswith("E_HOOK_HEALTH_FAILED | context=health |")
     assert "hook-health-cleanup=stderr-close-failed" in message.split(" | ")
     assert "DO_NOT_RENDER" not in message
+
+
+@pytest.mark.parametrize("scope", ["repo", "global"])
+@pytest.mark.parametrize("mode", [
+    "preview", "apply", "no-hooks", "ready-preview", "vanished-apply",
+    "unknown-home-preview", "unknown-home-apply",
+    *[pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX execute permission"))
+      for case in ("not-executable-preview", "not-executable-apply", "executable-preview",
+                   "invalid-parent-preview", "invalid-parent-apply")],
+])
+def test_ordinary_codex_install_checks_hook_prerequisite_before_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, scope: str, mode: str
+) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    monkeypatch.delenv("ORCHESTRARIUM_NO_HYPOTHESIS_HOOK", raising=False)
+    command = tmp_path / "private-codex-executable.py"
+    ran = tmp_path / "provider-was-launched"
+    if mode in {"ready-preview", "vanished-apply"}:
+        command.write_text(f"from pathlib import Path\nPath({str(ran)!r}).touch()\n", encoding="utf-8")
+    if mode.startswith("unknown-home-"):
+        # os.path.expanduser leaves an unknown home unchanged on POSIX and Windows.
+        token = "~private-codex-executable-no-home"
+        command = Path(token) / "codex"
+        expanduser = os.path.expanduser
+        monkeypatch.setattr(os.path, "expanduser", lambda p: p if str(p).startswith(token) else expanduser(p))
+    if mode.startswith(("not-executable-", "executable-")):
+        command = tmp_path / "private-codex-executable"
+        command.write_text(f"#!/bin/sh\ntouch '{ran}'\n", encoding="utf-8")
+        command.chmod(0o700 if mode == "executable-preview" else 0o600)
+    if mode.startswith("invalid-parent-"):
+        # A missing path component must not disappear during canonicalization.
+        command.write_text(f"from pathlib import Path\nPath({str(ran)!r}).touch()\n", encoding="utf-8")
+        command = tmp_path / "absent" / ".." / command.name
+        assert not os.path.isfile(command)
+    monkeypatch.setenv("CODEX_BIN", str(command))
+    watched = home if scope == "global" else repo
+    if scope == "repo":
+        target = watched / ".codex"
+        target.mkdir()
+        (target / "independent.txt").write_text("preserve", encoding="utf-8")
+
+    def snapshot():
+        return {p.relative_to(watched).as_posix(): p.read_bytes() if p.is_file() else None
+                for p in watched.rglob("*") if ".git" not in p.relative_to(watched).parts}
+
+    before = snapshot()
+    transactions = []
+    original_enter = PRODUCTION_INSTALLER._InstallTransaction.__enter__
+    def observe_enter(transaction):
+        transactions.append(transaction.enabled)
+        if transaction.enabled and mode == "vanished-apply":
+            monkeypatch.setenv("CODEX_BIN", str(tmp_path / "private-codex-executable-vanished.py"))
+        return original_enter(transaction)
+    monkeypatch.setattr(PRODUCTION_INSTALLER._InstallTransaction, "__enter__", observe_enter)
+    args = ["--global"] if scope == "global" else []
+    if not mode.endswith("apply"):
+        args.append("--dry-run")
+    if mode == "no-hooks":
+        args.append("--no-hypothesis-hook")
+    result = PRODUCTION_INSTALLER.install("codex", args)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert snapshot() == before
+    assert "private-codex-executable" not in output
+    assert not ran.exists()
+    if mode.endswith("apply"):
+        assert result == 1 and "context=health-client-resolution" in output, output
+        assert (True in transactions) == (mode == "vanished-apply"), transactions
+    else:
+        assert result == 0 and "DRY-RUN" in output, output
+        assert True not in transactions
+        expected_warning = mode in {"preview", "unknown-home-preview", "not-executable-preview", "invalid-parent-preview"}
+        assert ("Codex hook prerequisite not met" in output) == expected_warning, output
+        if expected_warning:
+            assert "context=health-client-resolution" in output, output
+
+def test_ordinary_hook_command_does_not_mask_unrelated_resolution_failure(monkeypatch):
+    health = PRODUCTION_INSTALLER._hook_health_module(ROOT)
+
+    def broken_lookup(_):
+        raise RuntimeError("unexpected lookup regression")
+
+    monkeypatch.setattr(health.shutil, "which", broken_lookup)
+    with pytest.raises(RuntimeError, match="unexpected lookup regression"):
+        PRODUCTION_INSTALLER._resolve_codex_hook_client(health)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX path component traversal")
+@pytest.mark.parametrize("selector", [
+    "absent/../client.PY", "regular/../client.PY", "client.PY/", "client.PY/.", "cycle", "cycle/../client.PY",
+])
+def test_codex_hook_command_preserves_operator_selected_path(tmp_path, selector):
+    health = PRODUCTION_INSTALLER._hook_health_module(ROOT)
+    client = tmp_path / "client.PY"
+    client.write_bytes(b"# inert Python fixture")
+    (tmp_path / "regular").write_bytes(b"not a directory")
+    (tmp_path / "cycle").symlink_to("cycle")
+    # Keep the supplied spelling, including trailing slashes and dots.
+    raw = str(tmp_path) + "/" + selector
+    assert not os.path.isfile(raw)
+    with pytest.raises(ValueError, match="^FAIL CODEX_HOOK_LIST_UNAVAILABLE:"):
+        health.resolve_codex_command(raw)
+    (tmp_path / "exists").mkdir()
+    assert health.resolve_codex_command(str(tmp_path / "exists" / ".." / client.name)) == [
+        str(Path(sys.executable).resolve()), "-B", str(client.resolve())
+    ]

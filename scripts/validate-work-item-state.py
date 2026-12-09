@@ -4737,21 +4737,29 @@ class _CurrentLedgerEvaluationV1:
         physical = original_bytes.splitlines(keepends=True)
         original_rows = _associate_admission_preimage_rows(physical, self.base_rows)
         admissions = []
+        prefix_digests: dict[int, str] = {}
+        invalid_admission = "WI-LEDGER-HISTORY-BINDING: authenticated admission does not bind original rows"
         for hold in self.result.context.history_custody:
             if hold.raw_line_ordinal > len(physical):
                 continue
             controls = [row for row in self.base_rows
                         if row.event.get("runId") == hold.admission_run_id]
+            prefix_size = hold.source_prefix_bytes
             if (len(controls) != 1 or controls[0].event.get("custodyAction") != "admit"
                 or controls[0].event.get("rawLineOrdinal") != hold.raw_line_ordinal
                 or controls[0].event.get("sourcePrefixSha256") != hold.source_prefix_sha256
-                or controls[0].event.get("sourcePrefixBytes") != hold.source_prefix_bytes
+                or controls[0].event.get("sourcePrefixBytes") != prefix_size
                 or controls[0].event.get("physicalLineSha256") != hold.raw_line_sha256
-                or hold.source_prefix_bytes > len(original_bytes)
-                or hashlib.sha256(original_bytes[:hold.source_prefix_bytes]).hexdigest() != hold.source_prefix_sha256
+                or prefix_size > len(original_bytes)):
+                raise ValueError(invalid_admission)
+            digest = prefix_digests.get(prefix_size)
+            if digest is None:
+                digest = hashlib.sha256(original_bytes[:prefix_size]).hexdigest()
+                prefix_digests[prefix_size] = digest
+            if (digest != hold.source_prefix_sha256
                 or hashlib.sha256(physical[hold.raw_line_ordinal - 1]).hexdigest() != hold.raw_line_sha256
                 or original_rows[hold.raw_line_ordinal - 1].event != hold.event):
-                raise ValueError("WI-LEDGER-HISTORY-BINDING: authenticated admission does not bind original rows")
+                raise ValueError(invalid_admission)
             # Only validated identity/classification enters this view. Candidate
             # masks, authority_before and later disposal/proof effects are not inputs.
             admissions.append(HistoricalLedgerHoldV1(hold.source_prefix_sha256, hold.source_prefix_bytes,

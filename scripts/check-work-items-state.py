@@ -413,7 +413,7 @@ def next_action_line(item: Path, validator=None, *, status_reader=None) -> str:
     return "(no ## Next action content)"
 
 
-def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, transition_resource_budget=None) -> int:
+def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, transition_resource_budget=None) -> tuple[int, str | None]:
     root = args.root.resolve()
     active_dir = (root / args.active_dir).resolve()
     items = iter_work_items(active_dir)
@@ -572,26 +572,23 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
         else:
             scope = "with archive obligation scan skipped"
         print(f"RESULT: FAIL ({failed} failures {scope})")
-        return 1
+        return 1, None
 
     if not items:
         if not scan_archive_obligations:
-            print(
+            return 0, (
                 f"RESULT: PASS (no active work-items: {active_dir}; "
                 "archive obligation scan skipped)"
             )
-            return 0
-        print(f"RESULT: PASS (no active work-items: {active_dir}; archive scan clean)")
-        return 0
+        return 0, f"RESULT: PASS (no active work-items: {active_dir}; archive scan clean)"
     if args.active_only:
-        print("info: publication scope active-only; archive obligation scan skipped")
+        print("info: active-only audit; archive obligation scan skipped")
     elif not scan_archive_obligations:
         print("info: archive obligation scan skipped (--no-strict-revise)")
-    print(
+    return 0, (
         f"RESULT: PASS - valid state only, NOT completion: {len(items)} active work-item(s) "
         f"STILL OPEN (see 'STILL OPEN' list above; a done-claim must reconcile each one's Next action)"
     )
-    return 0
 
 
 class GoalInputError(ValueError):
@@ -1267,7 +1264,7 @@ def evaluate_goal_completion(coordinator_root: Path, goal_record: Path, *, phase
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Check all active Orchestrarium work-item ledgers.")
+    parser = argparse.ArgumentParser(description="Audit active work-items and archived ledger obligations.")
     parser.add_argument("--root", type=Path, default=Path("."), help="Repository root. Defaults to the current directory.")
     parser.add_argument("--goal", type=Path, help="Explicit enrolled epic record for read-only Goal observation.")
     parser.add_argument("--goal-phase", choices=("observe", "preclose", "final"), default="observe")
@@ -1295,8 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Validate current active items without the periodic archived-ledger "
-            "obligation scan. Intended for the repository publication gate; the "
-            "default remains the full active+archive audit."
+            "obligation scan. Archive lifecycle integrity is still checked."
         ),
     )
     parser.add_argument(
@@ -1351,10 +1347,12 @@ def main(argv: list[str]) -> int:
                 read_admission=args.transition_read_admission, acquisition_ceiling=transition_resource_budget,
                 output_ceiling=transition_output_ceiling)
             transition_resource_budget = transition_inputs.acquisition
-        result = command_check(args, ledger_resource_budget=ledger_resource_budget,
+        result, terminal_pass = command_check(args, ledger_resource_budget=ledger_resource_budget,
             transition_resource_budget=transition_resource_budget)
         if transition_inputs is not None:
             transition_inputs.verify()
+        if terminal_pass is not None:
+            print(terminal_pass)
         return result
     except lifecycle.LifecycleError as exc:
         print(f"FAIL transition admission: {exc.failure_id}: {exc}")
