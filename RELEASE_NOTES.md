@@ -5,7 +5,27 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-09
+
+- Preview a coherent older Claude transport through the normal installer without
+  writing to the profile or retaining a bundle. The preview lists the files that
+  would be added or replaced. The selection authorizes only those transport
+  changes; the normal installer still applies its other planned changes and
+  preserves the user's supported directory link.
+- Keep compatible ownership receipts and record independent transport layout
+  separately. Existing matching files do not become removable merely because
+  their contents match the package. Older installers that support this receipt
+  format can still read it. Switching to an older installer does not by itself
+  restore the profile.
+
 ## 2026-12-08
+
+- Preserve an existing linked global Claude skills folder when it points to
+  an independent store. Installation binds the same store for planning,
+  updates, and the ownership receipt. Any linked Claude payload root that
+  overlaps another provider's files stops without changing either installation. A repeat installation does
+  not replace a byte-identical ordinary ownership receipt. A historical
+  logical-path-only receipt still cannot authorize linked-store removal.
 
 - Preview a selected uninstall, migration or reviewed hook snapshot without
   choosing or creating a retained runtime. Read-only commands leave an

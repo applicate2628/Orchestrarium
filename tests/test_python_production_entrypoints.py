@@ -428,6 +428,142 @@ def test_retired_cleanup_preserves_retained_custom_reference_and_unknown_target(
     assert not target.exists()
 
 
+@pytest.mark.parametrize("subroot", ["agents", "skills", "commands"])
+@pytest.mark.parametrize("layout", ["logical", "physical", "parent-alias"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_retirement_preserves_unbound_history_in_linked_storage(
+    tmp_path: Path, subroot: str, layout: str, dry_run: bool,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    profile = tmp_path / "home" / ".claude"
+    profile.mkdir(parents=True)
+    physical = tmp_path / "user-store"
+    physical.mkdir()
+    logical = profile / subroot
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(logical), str(physical)],
+                       check=True, capture_output=True)
+    else:
+        logical.symlink_to(physical, target_is_directory=True)
+    stock = b"retired fixture bytes"
+    installed = physical / "owned-shaped.txt"
+    installed.write_bytes(stock)
+    before = installed.stat()
+    identity = logical.lstat(), os.readlink(logical)
+    _, authority = INSTALLER._resolve_global_claude_linked_subroot(
+        ROOT, profile, "global", subroot)
+    assert authority is not None
+    transaction = INSTALLER._InstallTransaction([], enabled=False)
+    owner = INSTALLER._CreateOnlyMutablePath(profile.parent, transaction, dry_run=dry_run)
+    linked_owner = INSTALLER._CreateOnlyMutablePath(
+        physical, transaction, dry_run=dry_run, linked_authority=authority)
+    if layout == "physical":
+        root, relative, mutable = physical, installed.name, linked_owner
+        fallbacks = (owner,)
+    elif layout == "logical":
+        root, relative, mutable = profile, f"{subroot}/{installed.name}", owner
+        fallbacks = (linked_owner,)
+    else:
+        alias = profile / "legacy-scripts"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(physical)],
+                           check=True, capture_output=True)
+        else:
+            alias.symlink_to(physical, target_is_directory=True)
+        root, relative, mutable = profile, f"{alias.name}/{installed.name}", owner
+        fallbacks = ()  # Even a writer without the declared-root binding cannot claim this alias.
+
+    read_bytes = Path.read_bytes
+    def track_payload_read(path):
+        if path == installed or path == root / relative:
+            pytest.fail("Unproven linked retirement must not read the candidate payload")
+        return read_bytes(path)
+
+    def forbid_remove(*args, **kwargs):
+        pytest.fail("Unproven linked retirement must not request removal")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "read_bytes", track_payload_read)
+        scoped.setattr(linked_owner, "remove_exact_file", forbid_remove)
+        assert INSTALLER._reclaim_retired(root, {relative: hashlib.sha256(stock).hexdigest()},
+            dry_run, transaction=transaction, mutable_owner=mutable,
+            fallback_owners=fallbacks) == ()
+    assert "historical ownership" in capsys.readouterr().out
+    assert installed.read_bytes() == stock
+    assert installed.stat().st_ino == before.st_ino
+    assert logical.lstat().st_ino == identity[0].st_ino
+    assert os.readlink(logical) == identity[1]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("independent_write", [False, True])
+def test_retirement_snapshot_and_writer_claim_follow_same_boundary(
+    tmp_path: Path, linked: bool, independent_write: bool,
+) -> None:
+    profile = tmp_path / "home" / ".claude"
+    profile.mkdir(parents=True)
+    logical = profile / "agents"
+    physical = tmp_path / "user-store" if linked else logical
+    physical.mkdir()
+    if linked:
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(logical), str(physical)],
+                           check=True, capture_output=True)
+        else:
+            logical.symlink_to(physical, target_is_directory=True)
+    _, authority = INSTALLER._resolve_global_claude_linked_subroot(ROOT, profile, "global", "agents")
+    assert linked == (authority is not None)
+    authorities = (authority,) if authority is not None else ()
+    retired = Path("agents/scripts/check-passive-polling-stop.ps1")
+    assert retired.as_posix() in INSTALLER._CLAUDE_RETIRED_PS1
+    physical_leaf = physical / retired.relative_to("agents")
+    source = tmp_path / "synthetic-source"
+    source.mkdir()
+    common = dict(provider="claude", source=source, target=profile,
+                  agents_root=profile, docs_target=profile / "CLAUDE.md",
+                  canonical_skills_target=profile / "skills", mode_target=None,
+                  registration=profile / "settings.json", shared_mode_target=None,
+                  linked_authorities=authorities)
+    paths = INSTALLER._installer_mutation_paths(
+        **common, source_tree=source, target_tree=physical, register_hooks=False,
+        canonical_skill_snapshots=(physical_leaf,) if independent_write else (),
+    )
+    assert paths.count(physical_leaf) == int(not linked) + int(independent_write)
+    records = INSTALLER._post_materialization_writer_destinations(
+        **common, root=ROOT, hooks_enabled=False, codex_post_tree_runtime=(),
+    )
+    declared = {record.destination for record in records if record.writer_id == "retired-reclaim"}
+    assert (profile / retired in declared) == (not linked)
+    assert profile / "CLAUDE.md" in paths
+
+
+def test_ordinary_retired_shell_has_transaction_image_and_preserves_neighbor(tmp_path: Path) -> None:
+    profile = tmp_path / ".claude"
+    source = tmp_path / "source"
+    source.mkdir()
+    relative = "scripts/turn-anchor-reminder.sh"
+    path = profile / relative
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"retired fixture")
+    neighbor = path.with_name("user-notes.txt")
+    neighbor.write_bytes(b"preserve")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    args = dict(provider="claude", source=source, target=profile, agents_root=profile,
+                docs_target=profile / "CLAUDE.md", source_tree=source,
+                target_tree=profile / "agents", canonical_skills_target=profile / "skills",
+                mode_target=None, registration=profile / "settings.json", shared_mode_target=None,
+                register_hooks=False)
+    paths = INSTALLER._installer_mutation_paths(**args)
+    assert path in paths and neighbor not in paths
+    with INSTALLER._InstallTransaction(paths, enabled=True) as transaction:
+        owner = INSTALLER._CreateOnlyMutablePath(tmp_path, transaction, dry_run=False)
+        assert INSTALLER._reclaim_retired(profile, {relative: digest}, False,
+            transaction=transaction, mutable_owner=owner) == ((path, digest),)
+        assert not path.exists()
+        transaction.commit()
+    assert neighbor.read_bytes() == b"preserve"
+
+
 def test_codex_production_entrypoint_respects_platform_contract(
     tmp_path: Path,
 ) -> None:

@@ -19,6 +19,7 @@ import os
 import re
 import selectors
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -234,6 +235,9 @@ TRANSPORT_PROJECTION_FILES = (
     "external-role-taxonomy.v1.json",
 ) + SDK_RUNTIME_HELPERS
 TRANSPORT_PROJECTION_MANIFEST = "provider-prompt-projections.v1.json"
+_CLAUDE_TRANSPORT_LAYOUT_NAME = ".orche-claude-transport-layout.v1.json"
+_CLAUDE_TRANSPORT_LAYOUT_PAYLOAD = b'{"schema":"orche.claude-independent-transport.v1"}\n'
+_CLAUDE_TRANSPORT_LAYOUT_DIGEST = hashlib.sha256(_CLAUDE_TRANSPORT_LAYOUT_PAYLOAD).hexdigest()
 
 
 def _is_transport_runtime_source(root: Path, source: Path) -> bool:
@@ -831,6 +835,10 @@ def _parser(provider: str, *, prog: str | None = None) -> argparse.ArgumentParse
         default=[],
         metavar="NAME=tree-v2:SHA256",
         help="Global Codex/Claude only: adopt one unreceipted non-Lead skill using its exact versioned adoption token from controlled diagnostics",
+    )
+    parser.add_argument(
+        "--replace-current-claude-transport", action="append", default=[], metavar="v1:SHA256",
+        help="Global Claude only: replace the exact coherent current transport reviewed by a normal dry-run",
     )
     parser.add_argument(
         "--replace-claude-instruction", action="append", default=[], metavar="PATH=SHA256",
@@ -2362,6 +2370,7 @@ SLICE_A_FAILURE_IDS = frozenset(
         "E_PROVIDER_SKILLS_MIGRATION_REQUIRED",
         "E_PROVIDER_PROJECTION_MIGRATION_COLLISION",
         "E_PROVIDER_PROJECTION_MIGRATION_DRIFT",
+        "E_TRANSPORT_SELECTION_MISMATCH",
         "E_SHARED_LAYOUT_MIGRATION_REQUIRED",
         "E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED",
         "E_CODEX_HOOK_SLOT_SHIFT",
@@ -6991,9 +7000,11 @@ class _CreateOnlyMutablePath:
         return path
 
     @_InstallTransaction.direct_writer
-    def create_file(self, relative: Path, payload: bytes) -> Path:
+    def create_file(self, relative: Path, payload: bytes, *, require_absent: bool = False) -> Path:
         path = self.destination(relative)
         if path.exists() or path.is_symlink():
+            if require_absent:
+                raise ValueError(f"E_CREATE_ONLY_COLLISION: expected absence {relative}")
             self._assert_regular(path, existing=True)
             if path.read_bytes() == payload:
                 return path
@@ -7224,6 +7235,8 @@ class _CreateOnlyMutablePath:
             if retention_parent is not None else None
         )
         old_node = self.transaction._observe(path)[path]
+        if selection is not None and old_node != selection[1]:
+            raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: selected migration preimage")
         old_identity = old_node.python_identity
         new_digest = hashlib.sha256(payload).hexdigest()
         descriptor, name = tempfile.mkstemp(
@@ -7988,6 +8001,16 @@ class _TransportPredecessor:
 
 
 @dataclass(frozen=True)
+class _CurrentTransportSelection:
+    """Exact current effects chosen by the caller; not historical ownership."""
+    projection_root: Path
+    witnesses: tuple[_ProjectionWitness, ...]
+    rows: tuple[tuple[str, str | None, str], ...]
+    profile: Path | None = None
+    token: str | None = None
+
+
+@dataclass(frozen=True)
 class _ClaudeTransportProjectionStage:
     """One preflighted Claude transport set derived from canonical-stage bytes."""
 
@@ -8000,6 +8023,7 @@ class _ClaudeTransportProjectionStage:
     accepted_prior_set: str | None = None
     witnesses: tuple[_ProjectionWitness, ...] = ()
     predecessor: _TransportPredecessor | None = None
+    current_selection: _CurrentTransportSelection | None = None
 
 
 def _transport_predecessor(
@@ -8118,7 +8142,18 @@ def _projection_file_state(
 ) -> str:
     """Classify one no-follow destination against its staged bytes."""
 
-    witness = _projection_witness(path)
+    return _projection_witness_state(
+        _projection_witness(path), expected, accepted_prior_sha256=accepted_prior_sha256,
+    )
+
+
+def _projection_witness_state(
+    witness: _ProjectionWitness,
+    expected: bytes,
+    *,
+    accepted_prior_sha256: frozenset[str] = frozenset(),
+) -> str:
+    """Classify the same observation that later authorizes the planned effect."""
     if witness.state != "regular":
         return witness.state
     expected_digest = hashlib.sha256(expected).hexdigest()
@@ -8129,12 +8164,90 @@ def _projection_file_state(
     return "drift"
 
 
+def _review_current_transport(
+    validator: Any,
+    files: tuple[tuple[str, bytes], ...],
+    manifest_payload: bytes,
+    witnesses: tuple[_ProjectionWitness, ...],
+) -> tuple[tuple[str, str | None, str], ...] | None:
+    """Describe a complete, internally consistent current set, never its ownership."""
+    manifest_witness = witnesses[-1]
+    if manifest_witness.state != "regular":
+        return None
+    try:
+        bound = validator._open_ordinary_file(manifest_witness.path, "installed manifest")
+        try:
+            if bound.identity != manifest_witness.identity:
+                return None
+            raw = bound.read_bytes()
+        finally:
+            bound.close()
+        if len(raw) != manifest_witness.size or hashlib.sha256(raw).hexdigest() != manifest_witness.sha256:
+            return None
+        manifest = validator._decode_manifest(raw, predecessor_only=True)
+        declared = {name: validator._validate_record(name, record)[2]
+                    for name, record in manifest["files"].items()}
+    except (OSError, ValueError):
+        return None
+    observed = {}
+    for (name, _payload), witness in zip(files, witnesses[:-1], strict=True):
+        if witness.state == "regular":
+            observed[name] = witness.sha256
+        elif witness.state != "absent":
+            return None
+    if observed != declared:
+        return None
+    rows = tuple((name, observed.get(name), hashlib.sha256(payload).hexdigest())
+                 for name, payload in files)
+    return rows + ((TRANSPORT_PROJECTION_MANIFEST, manifest_witness.sha256,
+                    hashlib.sha256(manifest_payload).hexdigest()),)
+
+
+def _transport_effect_summary(rows: tuple[tuple[str, str | None, str], ...]) -> str:
+    unchanged = sum(before == after for _name, before, after in rows)
+    additions = sum(before is None for _name, before, _after in rows)
+    replacements = len(rows) - unchanged - additions
+    return f"{unchanged} unchanged, {replacements} replacements, {additions} additions, 0 removals"
+
+
+def _current_transport_review_token(
+    root: Path, selection: _CurrentTransportSelection,
+) -> str:
+    """Bind reviewed effects to this exact profile, resolution and observed objects."""
+    profile = selection.profile
+    assert profile is not None
+    physical, authority = _resolve_global_claude_linked_subroot(root, profile, "global", "agents")
+    if physical / "scripts" != selection.projection_root:
+        raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "resolved root")
+    directories = (profile, physical, physical / "scripts", physical / "shared")
+    bound = []
+    for path in directories:
+        if _contains_reparse(path):
+            raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "unresolved directory")
+        identity = _CreateOnlyMutablePath._identity(path)
+        if not stat.S_ISDIR(identity[2]):
+            raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "directory type")
+        bound.append((str(path), identity))
+    linked = None if authority is None else (
+        authority.logical_identity, authority.resolved_identity, authority.link_chain)
+    payload = ("orche-current-claude-transport-v1", socket.gethostname(),
+               str(profile / "agents"), bound, linked, selection.rows,
+               tuple((item.state, item.identity, item.size, item.sha256)
+                     for item in selection.witnesses))
+    return "v1:" + hashlib.sha256(json.dumps(payload, ensure_ascii=True,
+                                           separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 def _stage_claude_transport_projection(
     root: Path,
     canonical_transport_root: Path,
     projection_root: Path,
     *,
     predecessor: _TransportPredecessor | None = None,
+    describe_unknown: bool = False,
+    current_selection: _CurrentTransportSelection | None = None,
+    current_profile: Path | None = None,
+    current_token: str | None = None,
 ) -> _ClaudeTransportProjectionStage:
     """Admit exactly one atomic Claude transport transition before mutation."""
 
@@ -8162,9 +8275,11 @@ def _stage_claude_transport_projection(
         manifest_target,
     )
     witnesses = tuple(_projection_witness(path) for path in witness_paths)
+    if any(witness.state not in {"absent", "regular"} for witness in witnesses):
+        raise _AtomicTransportProjectionStateError()
     states = tuple(
-        _projection_file_state(
-            projection_root / name,
+        _projection_witness_state(
+            witness,
             payload,
             accepted_prior_sha256=(
                 ACCEPTED_LEGACY_PROVIDER_PROMPT_SHA256
@@ -8172,19 +8287,32 @@ def _stage_claude_transport_projection(
                 else frozenset()
             ),
         )
-        for name, payload in files
+        for (name, payload), witness in zip(files, witnesses[:-1], strict=True)
     )
-    manifest_state = _projection_file_state(manifest_target, manifest_payload)
+    manifest_state = _projection_witness_state(witnesses[-1], manifest_payload)
     witness_names = TRANSPORT_PROJECTION_FILES + (TRANSPORT_PROJECTION_MANIFEST,)
     observed_prior = tuple(
         (name, witness.sha256)
-        for name, witness in zip(witness_names, witnesses)
+        for name, witness in zip(witness_names, witnesses, strict=True)
         if witness.state == "regular"
     )
     replace_legacy_singleton = False
     replacement_digest: str | None = None
     accepted_prior_set: str | None = None
-    if states == ("absent",) * len(TRANSPORT_PROJECTION_FILES) and manifest_state == "absent":
+    if current_selection is not None:
+        reviewed = _review_current_transport(validator, files, manifest_payload, witnesses)
+        if (predecessor is not None or reviewed is None
+                or current_selection != _CurrentTransportSelection(
+                    projection_root, witnesses, reviewed,
+                    current_selection.profile, current_selection.token)):
+            raise _AtomicTransportProjectionStateError()
+        if (current_selection.profile is not None
+                and current_selection.token != _current_transport_review_token(root, current_selection)):
+            raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "preview changed")
+        pending_files = tuple((name, payload) for (name, payload), state in zip(files, states, strict=True)
+                              if state != "current")
+        manifest_pending = manifest_state != "current"
+    elif states == ("absent",) * len(TRANSPORT_PROJECTION_FILES) and manifest_state == "absent":
         pending_files = files
         manifest_pending = True
     elif (
@@ -8206,12 +8334,10 @@ def _stage_claude_transport_projection(
     elif (predecessor is not None and observed_prior == predecessor.old_digests) or observed_prior in set(ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS.values()):
         pending_files = tuple(
             (name, payload)
-            for (name, payload), witness in zip(files, witnesses)
-            if witness.sha256 != hashlib.sha256(payload).hexdigest()
+            for (name, payload), state in zip(files, states, strict=True)
+            if state != "current"
         )
-        manifest_pending = (
-            witnesses[-1].sha256 != hashlib.sha256(manifest_payload).hexdigest()
-        )
+        manifest_pending = manifest_state != "current"
         accepted_prior_set = next(
             name
             for name, expected in ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS.items()
@@ -8225,9 +8351,26 @@ def _stage_claude_transport_projection(
         pending_files = files
         manifest_pending = True
         replace_legacy_singleton = True
-        replacement_digest = _file_sha256(projection_root / "provider_prompt.py")
+        replacement_digest = dict(observed_prior)["provider_prompt.py"]
     else:
-        raise _AtomicTransportProjectionStateError()
+        review = (_review_current_transport(validator, files, manifest_payload, witnesses)
+                  if predecessor is None and (describe_unknown or current_profile is not None) else None)
+        if review is not None and current_profile is not None:
+            current_selection = _CurrentTransportSelection(projection_root, witnesses, review, current_profile)
+            current_selection = replace(
+                current_selection, token=_current_transport_review_token(root, current_selection))
+            pending_files = tuple((name, payload) for (name, payload), state in zip(files, states, strict=True)
+                                  if state != "current")
+            manifest_pending = manifest_state != "current"
+        else:
+            if review is not None:
+                print("  [dry-run] unrecognized installed transport: " + _transport_effect_summary(review)
+                      + " (diagnostic only; no replacement authorized).")
+            if current_token is not None:
+                raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "no complete current cohort")
+            raise _AtomicTransportProjectionStateError()
+    if current_token is not None and (current_selection is None or current_selection.token != current_token):
+        raise _InstallFailure("E_TRANSPORT_SELECTION_MISMATCH", "migration", "stale or unused preview")
     return _ClaudeTransportProjectionStage(
         files,
         manifest_payload,
@@ -8238,7 +8381,26 @@ def _stage_claude_transport_projection(
         accepted_prior_set,
         witnesses,
         predecessor,
+        current_selection,
     )
+
+
+def _bind_selected_transport_preimages(
+    selection: _CurrentTransportSelection,
+    transaction: "_InstallTransaction",
+) -> dict[Path, tuple[Path, _PhysicalNode | None, tuple[tuple[Path, _PhysicalNode], ...], Path]]:
+    """Check each selected existing object before the first transport write."""
+    result = {}
+    for witness, (_name, before, after) in zip(selection.witnesses, selection.rows, strict=True):
+        if before is None or before == after:
+            continue
+        binding = transaction._bind_scalar_storage(witness.path)
+        path, node, _parents, _leaf = binding
+        if (path != witness.path or node is None or node.kind != "file"
+                or node.python_identity != witness.identity or node.data != before):
+            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: selected transport preimage drift")
+        result[path] = binding
+    return result
 
 
 def _apply_claude_transport_projection(
@@ -8269,13 +8431,27 @@ def _apply_claude_transport_projection(
         projection_relative = projection_root.relative_to(owner.anchor)
     except ValueError as exc:
         raise ValueError("E_TRANSPORT_PROJECTION_PARITY: destination escape") from exc
-    exact_prior = dict(stage.predecessor.old_digests) if stage.predecessor is not None else dict(
-        ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS.get(
-            stage.accepted_prior_set, ()
-        )
-    )
+    selection = stage.current_selection
+    selected_bindings = {}
+    if selection is not None:
+        if (selection.projection_root != projection_root or selection.witnesses != stage.witnesses
+                or stage.predecessor is not None or stage.accepted_prior_set is not None):
+            raise ValueError("E_TRANSPORT_PROJECTION_PARITY: selected transport scope drift")
+        owner.destination(projection_relative)
+        selected_bindings = _bind_selected_transport_preimages(selection, owner.transaction)
+    exact_prior = (dict(stage.predecessor.old_digests) if stage.predecessor is not None else
+                   dict(ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS.get(stage.accepted_prior_set, ())))
+    def publish_selected(relative: Path, payload: bytes) -> None:
+        bound = selected_bindings.get(owner.anchor / relative)
+        if bound is None:
+            owner.create_file(relative, payload, require_absent=True)
+        else:
+            owner.migrate_exact_file(relative, bound[1].data, payload, selection=bound)
+
     for name, payload in stage.pending_files:
-        if name in exact_prior:
+        if selection is not None:
+            publish_selected(projection_relative / name, payload)
+        elif name in exact_prior:
             owner.migrate_exact_file(
                 projection_relative / name,
                 exact_prior[name],
@@ -8295,7 +8471,9 @@ def _apply_claude_transport_projection(
         relative = (
             projection_relative.parent / "shared" / TRANSPORT_PROJECTION_MANIFEST
         )
-        if exact_prior:
+        if selection is not None:
+            publish_selected(relative, stage.manifest_payload)
+        elif exact_prior:
             owner.migrate_exact_file(
                 relative,
                 exact_prior[TRANSPORT_PROJECTION_MANIFEST],
@@ -8303,6 +8481,11 @@ def _apply_claude_transport_projection(
             )
         else:
             owner.create_file(relative, stage.manifest_payload)
+    if selection is not None:
+        owner.destination(projection_relative)
+        for witness, (_name, before, after) in zip(selection.witnesses, selection.rows, strict=True):
+            if before == after and _projection_witness(witness.path) != witness:
+                raise ValueError("E_TRANSPORT_PROJECTION_PARITY: unchanged selected member drift")
 
 
 def _validate_committed_transport_projection(
@@ -8585,6 +8768,29 @@ def _post_materialization_writer_source_census() -> tuple[str, ...]:
         raise ValueError(f"E_CANONICAL_LEAD_POSTWRITE: {exc}") from exc
 
 
+def _installer_retirement_manifest(provider: str, *, register_hooks: bool) -> dict[str, str]:
+    """One set of cleanup candidates for the writer census, snapshot and effect."""
+    if provider == "claude":
+        return {**_CLAUDE_RETIRED_PS1, **_CLAUDE_RETIRED_SH}
+    if provider == "codex" and register_hooks:
+        key = "skills/lead/hooks/check-mcp-momentum.py"
+        return {key: _CODEX_RETIRED_PS1[key]}
+    return {}
+
+
+def _retirement_lacks_historical_owner(path: Path, linked_authorities: tuple[Any, ...]) -> bool:
+    """A current route to linked storage does not prove a catalogue byte match is ours."""
+    if any(path.is_relative_to(root) for authority in linked_authorities
+           for root in (authority.logical_root, authority.resolved_root)):
+        return True
+    # An undeclared alias (including a linked leaf) does not become
+    # authority merely because this name is outside all declared prefixes.
+    try:
+        return _contains_reparse(path)
+    except (OSError, RuntimeError):
+        return True
+
+
 def _post_materialization_writer_destinations(
     *,
     provider: str,
@@ -8602,6 +8808,8 @@ def _post_materialization_writer_destinations(
     codex_hook_inventory: Path | None = None,
     codex_role_manifest: dict[str, Any] | None = None,
     claude_skills_target: Path | None = None,
+    linked_authorities: tuple[Any, ...] = (),
+    retirement_register_hooks: bool | None = None,
 ) -> tuple[_PostMaterializationWriterDestination, ...]:
     """Enumerate every durable destination written after canonical lead publication."""
 
@@ -8646,12 +8854,6 @@ def _post_materialization_writer_destinations(
             )
 
     if provider == "codex":
-        if hooks_enabled:
-            current_hooks = _universal_hook_manifest_module().registered_hook_stems(provider)
-            for stem, directory, _event, _matcher in _HOOK_METADATA:
-                relative = Path("skills") / "lead" / directory / _HOOK_SCRIPT_OVERRIDES.get(stem, f"{stem}.py")
-                if stem not in current_hooks and relative.as_posix() in _CODEX_RETIRED_PS1:
-                    add("retired-reclaim", canonical_skills_target.parent / relative)
         add("native-config", target / "config.toml")
         add("native-config", target / CODEX_LEGACY_LUNA_ROLE)
         manifest = (
@@ -8669,9 +8871,13 @@ def _post_materialization_writer_destinations(
             add("agents-mode", mode_target)
         if shared_mode_target is not None:
             add("agents-mode", shared_mode_target)
-        for relative in sorted({**_CLAUDE_RETIRED_PS1, **_CLAUDE_RETIRED_SH}):
-            add("retired-reclaim", target / relative)
 
+    retired_root = target if provider == "claude" else canonical_skills_target.parent
+    register_retirement = hooks_enabled if retirement_register_hooks is None else retirement_register_hooks
+    for relative in sorted(_installer_retirement_manifest(provider, register_hooks=register_retirement)):
+        path = retired_root / relative
+        if not _retirement_lacks_historical_owner(path, linked_authorities):
+            add("retired-reclaim", path)
     return tuple(records)
 
 
@@ -8834,12 +9040,18 @@ def _installer_mutation_paths(
     claude_projection_snapshot_paths: tuple[Path, ...] = (),
     claude_transport_migration_paths: tuple[Path, ...] = (),
     kimi_runtime_binding: Path | None = None,
+    linked_authorities: tuple[Any, ...] = (),
 ) -> list[Path]:
     """Return only paths whose contents this installer can mutate."""
     if provider not in {"codex", "claude"}:
         raise ValueError(f"unsupported provider: {provider}")
 
     paths: list[Path] = [target / ".orche-install.v1.json"]
+    marker = target / _CLAUDE_TRANSPORT_LAYOUT_NAME
+    if provider == "claude" and _claude_transport_layout_slot(marker, allow_absent=True):
+        # Capture only the reserved slot; a linked or foreign object we don't
+        # own need not participate in a transport transaction.
+        paths.append(marker)
     retained_transport_witnesses = {
         Path(os.path.abspath(path)) for path in claude_transport_migration_paths
     }
@@ -8849,8 +9061,7 @@ def _installer_mutation_paths(
         # ledger, never snapshot restoration, so accepted-prior inode recovery
         # remains identity-preserving.
         helper_target = target_tree / "lead" / "scripts"
-        retired_root = agents_root
-        retired_manifest = _CODEX_RETIRED_PS1
+        retired_root = canonical_skills_target.parent
     else:
         commands_target = claude_commands_target or target / "commands"
         skills_target = claude_skills_target or target / "skills"
@@ -8866,7 +9077,6 @@ def _installer_mutation_paths(
         paths.append(target / "AGENTS.md")
         helper_target = target_tree / "scripts"
         retired_root = target
-        retired_manifest = _CLAUDE_RETIRED_PS1
 
     mutable_runtime_helpers = (
         RUNTIME_HELPERS
@@ -8888,7 +9098,8 @@ def _installer_mutation_paths(
         if Path(os.path.abspath(manifest_target)) not in retained_transport_witnesses:
             paths.append(manifest_target)
     canonical_contract_target = (
-        canonical_skills_target.parent / UI_CONTINUITY_CONTRACT_TARGET
+        (canonical_skills_target.parent if provider == "codex" else target)
+        / UI_CONTINUITY_CONTRACT_TARGET
     )
     provider_contract_target = agents_root / UI_CONTINUITY_CONTRACT_TARGET
     paths.append(canonical_contract_target)
@@ -8922,13 +9133,15 @@ def _installer_mutation_paths(
         )
     if kimi_runtime_binding is not None:
         paths.append(kimi_runtime_binding)
-    for relative in retired_manifest:
+    for relative in _installer_retirement_manifest(provider, register_hooks=register_hooks):
         relative_path = Path(relative)
-        paths.append(
+        candidate = (
             target_tree / relative_path.relative_to("agents")
             if provider == "claude" and relative_path.parts[0] == "agents"
             else retired_root / relative_path
         )
+        if not _retirement_lacks_historical_owner(candidate, linked_authorities):
+            paths.append(candidate)
     return [
         path
         for path in paths
@@ -10502,6 +10715,8 @@ def _preflight_canonical_skills(
     replace_modified_lead: tuple[str, ...] = (),
     replace_unreceipted_skill_sha256: tuple[str, ...] = (),
     claude_transport_optional: bool = False,
+    claude_transport_profile: Path | None = None,
+    claude_transport_token: str | None = None,
     member_selection: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
     dry_run: bool = False,
 ) -> _CanonicalSkillsPlan:
@@ -10735,6 +10950,9 @@ def _preflight_canonical_skills(
                 transport_stage = _stage_claude_transport_projection(
                     root, stage.path / "scripts", claude_transport_root,
                     predecessor=predecessor,
+                    describe_unknown=dry_run and global_install and not claude_transport_optional,
+                    current_profile=claude_transport_profile,
+                    current_token=claude_transport_token,
                 )
             # Optional peers lacking complete ownership stay preserved/unclaimed.
 
@@ -10887,6 +11105,7 @@ def _assert_canonical_skills_plan_current(
         current_transport = _stage_claude_transport_projection(
             root, plan.stage.path / "scripts", claude_transport_root,
             predecessor=plan.transport_stage.predecessor,
+            current_selection=plan.transport_stage.current_selection,
         )
         if current_transport != plan.transport_stage:
             raise ValueError("E_TRANSPORT_PROJECTION_PARITY: preflight drift")
@@ -12868,6 +13087,10 @@ def _resolve_global_claude_linked_subroot(
         )
     except (OSError, ValueError) as exc:
         raise ValueError(f"E_MUTABLE_PATH_REPARSE: {logical_root}") from exc
+    if authority is not None:
+        _assert_global_claude_linked_subroot_authority(root, authority)
+    elif mode == "global":
+        _assert_claude_payload_disjoint(target.parent, logical_root, logical_root)
     return (authority.resolved_root, authority) if authority is not None else (logical_root, None)
 
 
@@ -12880,6 +13103,47 @@ def _assert_global_claude_linked_subroot_authority(
         authority.assert_current()
     except ValueError as exc:
         raise ValueError("E_MUTABLE_PATH_IDENTITY_CHANGED") from exc
+    _assert_claude_payload_disjoint(
+        authority.logical_root.parent.parent, authority.logical_root, authority.resolved_root)
+
+
+def _assert_claude_payload_disjoint(anchor: Path, logical_root: Path, physical_root: Path) -> None:
+    """Use physical roots, not provider names or which side supplied a link."""
+    storage = physical_root.resolve(strict=False)
+
+    def directory_id(path: Path) -> tuple[int, int] | None:
+        try:
+            node = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return (node.st_dev, node.st_ino) if stat.S_ISDIR(node.st_mode) else None
+
+    own_id = directory_id(storage)
+    parents = None
+
+    def assert_disjoint(declared: Path) -> None:
+        nonlocal parents
+        if declared == logical_root:
+            return
+        other = declared.resolve(strict=False)
+        collision = storage.is_relative_to(other) or other.is_relative_to(storage)
+        if not collision and own_id is not None:
+            other_id = directory_id(other)
+            if other_id is not None:
+                if parents is None:
+                    parents = {directory_id(parent) for parent in (storage, *storage.parents)}
+                collision = (other_id in parents
+                             or any(directory_id(parent) == own_id for parent in other.parents))
+        if collision:
+            raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration")
+
+    for client in INSTALL_CLIENTS.values():
+        for relative in client["payload_roots"]:
+            assert_disjoint(anchor / relative)
+        if client["id"] != "claude":
+            for logical, _dependency in client["legacy_shared_roots"]:
+                for candidate in _declared_legacy_consumer_paths(anchor, logical):
+                    assert_disjoint(candidate)
 
 
 def _install_codex_legacy_skill_compatibility(
@@ -14066,6 +14330,7 @@ def _reclaim_retired(
     transaction: _InstallTransaction | None = None,
     mutable_owner: _CreateOnlyMutablePath | None = None,
     fallback_owners: tuple[_CreateOnlyMutablePath, ...] = (),
+    linked_authorities: tuple[Any, ...] = (),
 ) -> tuple[tuple[Path, str], ...]:
     reclaimed: list[tuple[Path, str]] = []
     registered_targets: list[Path] = []
@@ -14086,8 +14351,16 @@ def _reclaim_retired(
                         unresolved_targets = True
         except (OSError, ValueError, RuntimeError):
             unresolved_targets = True
+    linked_authorities += tuple(
+        owner.linked_authority for owner in (mutable_owner, *fallback_owners)
+        if owner is not None and owner.linked_authority is not None
+    )
     for relative, expected in manifest.items():
         path = target_root / Path(relative)
+        if _retirement_lacks_historical_owner(path, linked_authorities):
+            if os.path.lexists(path):
+                print(f"  Preserving retired candidate without historical ownership: {relative}")
+            continue
         if not path.is_file():
             continue
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -14151,6 +14424,39 @@ def _verify_files(
     return missing
 
 
+def _declared_legacy_consumer_paths(base: Path, logical: str) -> list[Path]:
+    peer = base / logical
+    return [peer, *peer.iterdir()] if peer.is_dir() else [peer]
+
+
+def _claude_transport_layout_slot(path: Path, *, allow_absent: bool = False) -> bool:
+    """A reserved slot may contain foreign data; don't snapshot a link or oversized file."""
+    try:
+        if _contains_reparse(path):
+            return False
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return allow_absent
+    except OSError:
+        return False
+    return (stat.S_ISREG(metadata.st_mode)
+            and metadata.st_size == len(_CLAUDE_TRANSPORT_LAYOUT_PAYLOAD))
+
+
+def _assert_independent_claude_transport_layout(root: Path, target: Path, mode: str) -> None:
+    """Verify declared physical locations, without auditing peer customization."""
+    agents, _ = _resolve_global_claude_linked_subroot(root, target, mode, "agents")
+    skills, _ = _resolve_global_claude_linked_subroot(root, target, mode, "skills")
+    if mode != "global":
+        for name, physical in (("agents", agents), ("skills", skills)):
+            _assert_claude_payload_disjoint(target.parent, target / name, physical)
+    for path in (agents / "shared" / TRANSPORT_PROJECTION_MANIFEST,
+                 agents / "scripts/provider_prompt.py",
+                 skills / "lead/scripts/provider_prompt.py"):
+        if _contains_reparse(path) or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("incomplete independent Claude transport location")
+
+
 def _require_provider_copy_isolation(root, provider, mode, target, project, *, removing=False):
     """Preserve declared legacy consumers of the selected client's storage."""
     base = target.parent if mode == "global" else project
@@ -14182,19 +14488,23 @@ def _require_provider_copy_isolation(root, provider, mode, target, project, *, r
                     # This is layout admission, not an integrity audit of an
                     # unselected application. Its later code customization must
                     # not make another independent client's updates dependent on it.
-                    if any(member.relative_to(base).as_posix() not in record["files"] for member in members):
-                        raise ValueError("incomplete peer layout record")
+                    has_legacy_evidence = all(
+                        member.relative_to(base).as_posix() in record["files"] for member in members)
+                    if not has_legacy_evidence:
+                        marker = receipt.parent / _CLAUDE_TRANSPORT_LAYOUT_NAME
+                        if (client["id"] != "claude"
+                                or record["files"].get(marker.relative_to(base).as_posix()) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST
+                                or not _claude_transport_layout_slot(marker)
+                                or _file_sha256(marker) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST):
+                            raise ValueError("incomplete peer layout record")
+                        _assert_independent_claude_transport_layout(root, receipt.parent, mode)
                 except (OSError, ValueError, RuntimeError) as exc:
                     raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration", exc) from exc
         for logical, dependency in dependencies:
             if not any(dependency == path or dependency.startswith(path + "/") or path.startswith(dependency + "/") for path in selected):
                 continue
             shared = (base / dependency).resolve(strict=False)
-            peer = base / logical
-            candidates = [peer]
-            if peer.is_dir():
-                candidates.extend(peer.iterdir())
-            for candidate in candidates:
+            for candidate in _declared_legacy_consumer_paths(base, logical):
                 resolved = candidate.resolve(strict=False)
                 if resolved == shared or shared in resolved.parents:
                     raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration",
@@ -14289,12 +14599,12 @@ def _selected_lead_prior_files(plan: _CanonicalSkillsPlan, target: Path, transac
             if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None}
 
 
-def _provider_payload_bindings(provider, mode, target, transaction, owners):
+def _provider_payload_bindings(root, provider, mode, target, transaction, owners):
     """Receive existing linked payload owners without acquiring new storage."""
     bindings = tuple(owner for owner in owners if owner.linked_authority is not None)
     if not bindings:
         return ()
-    allowed = {"claude": {target / "agents", target / "commands"},
+    allowed = {"claude": {target / name for name in _CLAUDE_LINKED_SUBROOT_NAMES},
                "codex": {target.parent / ".agents", target / "agents"}}.get(provider, set())
     for index, bound in enumerate(bindings):
         authority = bound.linked_authority
@@ -14303,7 +14613,10 @@ def _provider_payload_bindings(provider, mode, target, transaction, owners):
                 or authority.resolved_root != bound.anchor
                 or any(authority.logical_root == prior.linked_authority.logical_root for prior in bindings[:index])):
             raise ValueError("E_PROVIDER_RECEIPT_INVALID: linked payload owner")
-        authority.assert_current()
+        if provider == "claude":
+            _assert_global_claude_linked_subroot_authority(root, authority)
+        else:
+            authority.assert_current()
     # A canonical container may hold unrelated vendor storage. Compare only
     # declared payload roots, and use the specific native owner within it.
     bindings = tuple(sorted(bindings, key=lambda bound: len(bound.anchor.parts), reverse=True))
@@ -14337,7 +14650,7 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
         return
     codec = _provider_ownership_module(root)
     scope = "global" if mode == "global" else "project"
-    bindings = _provider_payload_bindings(provider, mode, target, transaction, payload_owners)
+    bindings = _provider_payload_bindings(root, provider, mode, target, transaction, payload_owners)
     controls = {}
     if hook_control is not None:
         hook_owner, hook_health, hook_authority = hook_control
@@ -14354,7 +14667,8 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
         for path, node in controls.items():
             if node is None or node.kind != "file" or not transaction._point_matches(path, node, check_file_content=True):
                 raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
-    prior = codec.decode_record(before.encode("utf-8"), provider, scope)["files"] if before else {}
+    prior_record = codec.decode_record(before.encode("utf-8"), provider, scope) if before else {}
+    prior = prior_record.get("files", {})
     payload_roots = get_client(provider)["payload_roots"]
     original = {path: node for image in transaction._original.values() for path, node in image.items()}
     current = {path: node for image in transaction._expected.values() for path, node in image.items()}
@@ -14403,6 +14717,8 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
     # members. Carry that existing authority into the uninstall record, including
     # unchanged old files. Copied user extras are NOT ownership evidence.
     managed_directories = set()
+    marker = target / _CLAUDE_TRANSPORT_LAYOUT_NAME if provider == "claude" else None
+    marker_key = marker.relative_to(anchor).as_posix() if marker is not None else None
     if canonical_plan is not None:
         if canonical_target is None:
             raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
@@ -14473,7 +14789,33 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
                         raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
                 if node is None or node.kind != "file" or node.data != digest:
                     raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
-                files[relative] = digest
+                # Layout parity includes unchanged members; removal rights do not.
+                # Only a recorded write or already-owned matching preimage may claim a leaf.
+                if original.get(path) != node or prior.get(relative) == digest:
+                    files[relative] = digest
+                else:
+                    files.pop(relative, None)
+            if marker is not None:
+                _assert_independent_claude_transport_layout(root, target, mode)
+                # Keep the ownership receipt wire unchanged for retained readers.
+                # Claim only the tiny attestation this transaction creates or already owns.
+                marker_digest = _CLAUDE_TRANSPORT_LAYOUT_DIGEST
+                if marker in transaction.paths:
+                    node = current.get(marker)
+                    if node is None and marker not in original:
+                        owner.create_file(marker.relative_to(owner.anchor),
+                                          _CLAUDE_TRANSPORT_LAYOUT_PAYLOAD, require_absent=True)
+                        node = _admitted_mutation_image(transaction, marker).get(marker)
+                        if (node is None or node.kind != "file" or node.data != marker_digest
+                                or not transaction._point_matches(marker, node, check_file_content=True)):
+                            raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+                        files[marker_key] = marker_digest
+                    elif (prior.get(marker_key) == marker_digest and node is not None
+                          and node.kind == "file" and node.data == marker_digest
+                          and transaction._point_matches(marker, node, check_file_content=True)):
+                        files[marker_key] = marker_digest
+                if marker_key not in files:
+                    print("  Preserving an unowned transport-layout marker; no new layout claim.")
         for name in (_LEAD_RECEIPT_NAME, _NONLEAD_RECEIPT_NAME):
             path = canonical_target / name
             node = current.get(path)
@@ -14481,6 +14823,8 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
                 files[_provider_payload_path(path, bindings, logical=True).relative_to(anchor).as_posix()] = node.data
     # Retain prior ownership of unchanged payloads outside this run's write set.
     for relative, digest in prior.items():
+        if relative == marker_key:
+            continue  # The explicit attestation owner handled this slot.
         candidate = _provider_payload_path(anchor / relative, bindings)
         if relative not in files and candidate not in original and not temporary(candidate):
             payload_owner = next((bound for bound in bindings if candidate.is_relative_to(bound.anchor)), owner)
@@ -14490,13 +14834,12 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
     receipt = target / codec.RECEIPT_NAME
     if _read_owned_text(receipt, owner, preserve_newlines=True) != before:
         raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
-    prior_configs = codec.decode_record(before.encode("utf-8"), provider, scope).get("configs", {}) if before else {}
+    prior_configs = prior_record.get("configs", {})
     configs = _capture_provider_configs(root, provider, scope, target, anchor, owner,
         config_before, prior_configs, docs_target, mode_target, registration,
         installed_hook_root, hooks_enabled)
     created_roots = [record.leaf_path for record in transaction._slice_a_created
                      if record.current_node.kind == "directory"]
-    prior_record = codec.decode_record(before.encode("utf-8"), provider, scope) if before else {}
     directories = set(prior_record.get("directories", [])) | managed_directories
     for path, node in current.items():
         if temporary(path) or node.kind != "directory" or not any(path == base or base in path.parents for base in created_roots):
@@ -14513,15 +14856,20 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
         owner.create_file(relative, payload)
     elif selected_updates is not None:
         owner.replace_exact_file(relative, hashlib.sha256(selected_updates.receipt_before).hexdigest(), payload)
-    else:
+    elif before.encode("utf-8") != payload:
         owner.replace_file_atomic(relative, payload, fsync="required")
+    elif _read_owned_text(receipt, owner, preserve_newlines=True) != before:
+        raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
     if selected_updates is not None:
         for key, selected in selected_updates.items.items():
             _assert_selected_replacement(selected, selected.owner, selected_updates.received[key], provider)
         if _read_owned_text(receipt, owner, preserve_newlines=True) != payload.decode("utf-8"):
             raise _selected_error(provider, "receipt outcome")
     for bound in bindings:
-        bound.linked_authority.assert_current()
+        if provider == "claude":
+            _assert_global_claude_linked_subroot_authority(root, bound.linked_authority)
+        else:
+            bound.linked_authority.assert_current()
     assert_controls()
 
 def _fresh_provider_receipt_candidate(target: Path) -> Path | None:
@@ -14956,7 +15304,7 @@ def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
     read_owner = _CreateOnlyMutablePath(home, read_transaction, dry_run=True)
     skills_reader = _canonical_agents_writer(authority, read_owner)
     bindings = _provider_payload_bindings(
-        "codex", "global", target, read_transaction, (skills_reader,))
+        root, "codex", "global", target, read_transaction, (skills_reader,))
     prior = _read_nonlead_receipt(map_path)
     before_members = dict(prior.entries).get(name) if prior is not None else None
     if (prior is None or prior.native_node is None or prior.schema != _NONLEAD_MEMBER_RECEIPT_SCHEMA
@@ -15288,6 +15636,14 @@ def _hooks_enabled(args: argparse.Namespace) -> bool:
 
 def _install_usage_error(provider: str, args: argparse.Namespace, register_hooks: bool) -> tuple[int, str] | None:
     """Return the original argument diagnostic without resolving or changing any target."""
+    if args.replace_current_claude_transport:
+        selection = args.replace_current_claude_transport
+        defaults = vars(_parser(provider).parse_args([]))
+        allowed = {"global_install", "dry_run", "no_hypothesis_hook", "replace_current_claude_transport"}
+        if (provider != "claude" or not args.global_install or len(selection) != 1
+                or re.fullmatch(r"v1:[0-9a-f]{64}", selection[0]) is None
+                or any(value != defaults[key] for key, value in vars(args).items() if key not in allowed)):
+            return 2, 'FAIL: E_TRANSPORT_SELECTION_INVALID: one exact global Claude transport selection'
     if args.hooks_only:
         compatible = {"global_install", "shared_hook_runtime", "hooks_only", "dry_run", "previous_retained_release"}
         if not args.shared_hook_runtime or any(
@@ -15516,6 +15872,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             claude_commands_target, commands_authority = (
                 _resolve_global_claude_linked_subroot(root, target, mode, "commands")
             )
+            canonical_skills_target = claude_skills_projection_target
             claude_link_authorities = tuple(
                 authority
                 for authority in (agents_authority, skills_authority, commands_authority)
@@ -15576,6 +15933,10 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 codex_hook_inventory = _hook_health_module(
                     root
                 )._codex_inventory_sidecar(registration)
+        retirement_link_authorities = tuple(
+            authority for authority in (*claude_link_authorities,
+                canonical_agents_authority, codex_agents_authority) if authority is not None
+        )
         post_materialization_writers = _post_materialization_writer_destinations(
             provider=provider,
             root=root,
@@ -15589,9 +15950,11 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             shared_mode_target=shared_mode_target,
             hooks_enabled=hooks_enabled,
             codex_post_tree_runtime=codex_post_tree_runtime,
+            retirement_register_hooks=register_hooks,
             codex_hook_inventory=codex_hook_inventory,
             codex_role_manifest=codex_role_manifest,
             claude_skills_target=claude_skills_projection_target,
+            linked_authorities=retirement_link_authorities,
         )
         _assert_canonical_lead_postwrite_free(
             canonical_lead, post_materialization_writers
@@ -15608,14 +15971,15 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 canonical_skills_target,
                 root=root,
                 claude_transport_root=target_tree / "scripts",
+                claude_transport_profile=target if mode == "global" and (
+                    args.dry_run or args.replace_current_claude_transport) else None,
+                claude_transport_token=next(iter(args.replace_current_claude_transport), None),
                 global_install=mode == "global",
                 replace_unreceipted_lead_sha256=args.replace_unreceipted_lead_sha256,
                 replace_modified_lead=tuple(args.replace_modified_lead),
                 replace_unreceipted_skill_sha256=tuple(args.replace_unreceipted_skill_sha256),
                 dry_run=args.dry_run,
             )
-            if claude_skills_projection_target != canonical_skills_target:
-                raise ValueError("E_PROVIDER_SKILLS_MIGRATION_REQUIRED: linked Claude skills root")
             if (
                 args.dry_run
                 and canonical_plan.transport_stage is not None
@@ -15723,7 +16087,8 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 if canonical_plan is not None
                 and canonical_plan.transport_stage is not None
                 and (canonical_plan.transport_stage.accepted_prior_set is not None
-                     or canonical_plan.transport_stage.predecessor is not None)
+                     or canonical_plan.transport_stage.predecessor is not None
+                     or canonical_plan.transport_stage.current_selection is not None)
                 else ()
             ),
             kimi_runtime_binding=(
@@ -15731,6 +16096,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 if args.enroll_kimi or args.replace_kimi_enrollment
                 else None
             ),
+            linked_authorities=retirement_link_authorities,
         )
         # Byte producers write ordinary resolved storage; keep a selected leaf
         # link's existing write-through snapshot and never snapshot an alias as
@@ -15861,7 +16227,8 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             claude_skills_owner: _CreateOnlyMutablePath | None = None
             claude_commands_owner: _CreateOnlyMutablePath | None = None
             codex_agents_owner: _CreateOnlyMutablePath | None = None
-            canonical_skills_owner = _canonical_agents_writer(canonical_agents_authority, create_only)
+            canonical_agents_owner = _canonical_agents_writer(canonical_agents_authority, create_only)
+            canonical_skills_owner = canonical_agents_owner
             owned_peer_transport_owner = create_only
             if owned_peer_transport_authority is not None:
                 owned_peer_transport_owner = _CreateOnlyMutablePath(
@@ -15895,8 +16262,9 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                         linked_authority=claude_skills_authority,
                     )
                     if claude_skills_authority is not None
-                    else create_only
+                    else canonical_agents_owner
                 )
+                canonical_skills_owner = claude_skills_owner
                 claude_commands_owner = (
                     _CreateOnlyMutablePath(
                         claude_commands_target, transaction, dry_run=args.dry_run,
@@ -15912,8 +16280,8 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                     linked_authority=codex_agents_authority,
                 )
             payload_candidates = ((canonical_skills_owner, codex_agents_owner) if provider == "codex"
-                                  else (claude_agents_owner, claude_commands_owner))
-            payload_owners = _provider_payload_bindings(provider, mode, target, transaction,
+                                  else (claude_agents_owner, claude_skills_owner, claude_commands_owner))
+            payload_owners = _provider_payload_bindings(root, provider, mode, target, transaction,
                 tuple(bound for bound in payload_candidates if bound is not None))
             instruction_updates = _prepare_selected_claude_instructions(
                 instruction_grants, source, target, "global" if mode == "global" else "project",
@@ -15990,7 +16358,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             # Publish that leaf before the canonical skills tree, while the
             # transaction still owns both canonical and provider destinations.
             _install_ui_continuity_contract(
-                root, canonical_agents_root, args.dry_run, mutable_owner=canonical_skills_owner
+                root, canonical_agents_root, args.dry_run, mutable_owner=canonical_agents_owner
             )
             if provider == "codex":
                 migrate_global_preferences()
@@ -16226,14 +16594,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                     )
             reclaimed = _reclaim_retired(
                 target if provider == "claude" else canonical_agents_root,
-                (
-                    {**_CLAUDE_RETIRED_PS1, **_CLAUDE_RETIRED_SH}
-                    if provider == "claude"
-                    else {
-                        "skills/lead/hooks/check-mcp-momentum.py":
-                        _CODEX_RETIRED_PS1["skills/lead/hooks/check-mcp-momentum.py"],
-                    } if hooks_enabled else {}
-                ),
+                _installer_retirement_manifest(provider, register_hooks=register_hooks),
                 args.dry_run,
                 registration=registration if provider == "codex" else None,
                 platform=provider,
@@ -16243,6 +16604,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 mutable_owner=canonical_skills_owner,
                 fallback_owners=tuple(owner for owner in (
                     claude_agents_owner, claude_commands_owner, create_only) if owner is not None),
+                linked_authorities=retirement_link_authorities,
             )
             assert canonical_plan is not None
             finalized_lead_digest = _finalize_canonical_lead_receipt(
@@ -16268,4 +16630,16 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 _discard_canonical_skills_plan(canonical_plan, strict=True)
             except BaseException as exc:
                 cleanup_error = exc
+    if args.dry_run and primary is None and cleanup_error is None and canonical_plan is not None:
+        selected = canonical_plan.transport_stage.current_selection if canonical_plan.transport_stage else None
+        if selected is not None and selected.token is not None:
+            print("  [dry-run] current Claude transport: " + _transport_effect_summary(selected.rows))
+            for member, (_name, before, after) in zip(selected.witnesses, selected.rows, strict=True):
+                if before == after:
+                    continue
+                relative = (Path("agents") / member.path.relative_to(selected.projection_root.parent)).as_posix()
+                action = "add" if before is None else "replace"
+                print(f"  [dry-run] transport change: {action} {relative}")
+            print("  Other planned installer changes still apply.")
+            print("  Reviewed candidate only, not approval: --replace-current-claude-transport " + selected.token)
     return _finish_install_result(provider, target, args.dry_run, applied, primary, cleanup_error)

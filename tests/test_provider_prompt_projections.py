@@ -3177,23 +3177,59 @@ def test_global_claude_declared_linked_subroots_are_bound_and_dry_run_is_read_on
         installer._assert_global_claude_linked_subroot_authority(ROOT, authority)
 
     assert _tree_bytes(logical / "skills") == ordinary_skills
-    # A linked skills root is a separate, explicitly refused migration input.
+    from test_legacy_obligation_migration import make_directory_link
+
     shutil.move(str(logical / "skills"), str(backing / "skills"))
-    os.symlink(backing / "skills", logical / "skills", target_is_directory=True)
-    skills_link = os.readlink(logical / "skills")
-    assert os.path.samefile(logical / "skills", backing / "skills")
-    failures = []
-    render = installer._installer_failure_text
-    def capture_failure(error):
-        failures.append(str(error))
-        return render(error)
-    monkeypatch.setattr(installer, "_installer_failure_text", capture_failure)
-    assert installer.install("claude", ["--global", "--dry-run", "--no-hypothesis-hook"]) == 1
-    assert any(message.startswith("E_PROVIDER_SKILLS_MIGRATION_REQUIRED:") for message in failures)
-    assert os.readlink(logical / "skills") == skills_link
-    assert os.path.samefile(logical / "skills", backing / "skills")
+    make_directory_link(logical / "skills", backing / "skills")
+    skills = logical / "skills"
+    link_before = (skills.lstat().st_ino, os.readlink(skills))
+    receipt = logical / ".orche-install.v1.json"
+    receipt_before = receipt.read_bytes()
+    receipt_identity = receipt.stat().st_ino
+    assert skills.samefile(backing / "skills")
+    assert installer.install("claude", ["--global", "--dry-run", "--no-hypothesis-hook"]) == 0
+    assert (skills.lstat().st_ino, os.readlink(skills)) == link_before
+    assert skills.samefile(backing / "skills")
+    assert receipt.read_bytes() == receipt_before
     assert _tree_bytes(backing / "skills") == ordinary_skills
     assert {name: _tree_bytes(backing / name) for name in before} == before
+
+    assert installer.install("claude", ["--global", "--no-hypothesis-hook"]) == 0
+    assert (skills.lstat().st_ino, os.readlink(skills)) == link_before
+    assert receipt.read_bytes() == receipt_before
+    assert receipt.stat().st_ino == receipt_identity
+    assert _tree_bytes(backing / "skills") == ordinary_skills
+
+    # A logical v1 receipt is not historical authority over a linked store.
+    assert installer.install("claude", ["--global", "--uninstall"]) == 1
+    assert _tree_bytes(backing / "skills") == ordinary_skills
+    assert receipt.stat().st_ino == receipt_identity
+    assert (skills.lstat().st_ino, os.readlink(skills)) == link_before
+    assert {name: os.readlink(logical / name) for name in before} == links
+
+
+@pytest.mark.parametrize("subroot", ["agents", "commands", "skills"])
+def test_global_claude_payload_link_cannot_reuse_codex_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    subroot: str,
+) -> None:
+    from test_legacy_obligation_migration import make_directory_link
+
+    installer = _load_installer()
+    home = tmp_path / "home"
+    peer = home / ".agents" / "skills"
+    linked = home / ".claude" / subroot
+    make_directory_link(linked, peer)
+    marker = peer / "user-owned.txt"
+    marker.write_bytes(b"keep the other client's data\n")
+    before = (linked.lstat().st_ino, os.readlink(linked), marker.stat().st_ino, _tree_bytes(peer))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for flags in (["--dry-run"], []):
+        assert installer.install("claude", ["--global", "--no-hypothesis-hook", *flags]) == 1
+        assert "E_SHARED_LAYOUT_MIGRATION_REQUIRED" in capsys.readouterr().err
+        assert (linked.lstat().st_ino, os.readlink(linked), marker.stat().st_ino, _tree_bytes(peer)) == before
+        assert not (home / ".claude" / ".orche-install.v1.json").exists()
 
 
 def test_linked_claude_subroot_is_rejected_outside_global_scope(
@@ -3318,3 +3354,437 @@ def test_installer_projection_failure_reports_safe_phase(tmp_path, phase):
     assert text.startswith("E_TRANSPORT_PROJECTION_PARITY | context=transport-projection | ")
     assert f"cause=projection-{phase}" in text
     assert str(tmp_path) not in text and private.decode() not in text
+
+
+@pytest.mark.parametrize("shape", ("fresh", "current", "partial", "legacy", "predecessor"))
+def test_transport_preflight_classifies_each_destination_from_one_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str,
+) -> None:
+    installer = _load_installer()
+    source, canonical, peer, source_manifest = _fixture(tmp_path)
+    manifest = peer.parent / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    legacy = b"fixture predecessor content"
+    if shape == "current":
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_bytes(source_manifest.read_bytes())
+    else:
+        retained = {"invoke-codex-prompt.py", "invoke-claude-prompt.py"}
+        if shape == "legacy":
+            retained.add("provider_prompt.py")
+        if shape in {"predecessor", "legacy"}:
+            (peer / "provider_prompt.py").write_bytes(legacy)
+        if shape == "legacy":
+            monkeypatch.setattr(installer, "ACCEPTED_LEGACY_PROVIDER_PROMPT_SHA256",
+                                frozenset({_sha(legacy)}))
+        if shape == "predecessor":
+            retained = {"provider_prompt.py"}
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_bytes(b"fixture predecessor manifest")
+            monkeypatch.setattr(installer, "ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS", {
+                "fixture": (("provider_prompt.py", _sha(legacy)),
+                            (installer.TRANSPORT_PROJECTION_MANIFEST, _sha(manifest.read_bytes()))),
+            })
+        for name in set(TRANSPORT_FILES) - (retained if shape != "fresh" else set()):
+            (peer / name).unlink()
+    observations = []
+    original = installer._projection_witness
+
+    def observe(path: Path):
+        observations.append(path)
+        return original(path)
+
+    monkeypatch.setattr(installer, "_projection_witness", observe)
+    before = _tree_bytes(peer.parent)
+    stage = installer._stage_claude_transport_projection(source, canonical, peer)
+    assert _tree_bytes(peer.parent) == before
+    assert observations == [peer / name for name in TRANSPORT_FILES] + [manifest]
+    assert tuple(observations) == tuple(item.path for item in stage.witnesses)
+    assert (not stage.pending_files) == (shape == "current")
+    assert stage.manifest_pending == (shape != "current")
+    assert stage.replace_legacy_singleton == (shape == "legacy")
+    if shape == "legacy":
+        assert stage.replacement_digest == _sha(legacy)
+    assert stage.accepted_prior_set == ("fixture" if shape == "predecessor" else None)
+
+
+def test_transport_preflight_does_not_treat_invalid_destination_as_predecessor_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installer = _load_installer()
+    source, canonical, peer, _ = _fixture(tmp_path)
+    for name in TRANSPORT_FILES[1:]:
+        (peer / name).unlink()
+    manifest = peer.parent / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes(b"fixture predecessor manifest")
+    first, later = TRANSPORT_FILES[:2]
+    (peer / later).mkdir()
+    neighbor = peer / later / "operator.txt"
+    neighbor.write_bytes(b"keep this")
+    monkeypatch.setattr(installer, "ACCEPTED_CLAUDE_TRANSPORT_PROJECTION_PRIORS", {
+        "fixture": ((first, _sha((peer / first).read_bytes())),
+                    (installer.TRANSPORT_PROJECTION_MANIFEST, _sha(manifest.read_bytes()))),
+    })
+    before = _tree_bytes(peer.parent)
+    with pytest.raises(ValueError, match="E_TRANSPORT_PROJECTION_PARITY: atomic projection state"):
+        installer._stage_claude_transport_projection(source, canonical, peer)
+    assert _tree_bytes(peer.parent) == before
+
+
+@pytest.mark.parametrize(
+    "shape", ("coherent", "missing-old", "changed-old", "bad-binding", "unexpected-new", "manifest-drift"),
+)
+def test_unknown_current_transport_preview_reports_only_coherent_complete_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shape: str,
+) -> None:
+    installer = _load_installer()
+    source, canonical, peer, source_manifest = _fixture(tmp_path)
+    old = json.loads(source_manifest.read_bytes())
+    names = _load_validator().PRE_COPILOT_TRANSPORT_FILES
+    pending = set(TRANSPORT_FILES) - set(names)
+    assert len(names) == 30 and len(pending) == 3
+    old["files"] = {name: old["files"][name] for name in names}
+    sentinel = b"unclassified operator-local fixture"
+    (peer / "provider_prompt.py").write_bytes(sentinel)
+    old["files"]["provider_prompt.py"]["sha256"] = _sha(sentinel)
+    for name in pending:
+        (peer / name).unlink()
+    if shape == "missing-old":
+        (peer / "provider_prompt.py").unlink()
+    elif shape == "changed-old":
+        (peer / "provider_prompt.py").write_bytes(sentinel + b" changed")
+    elif shape == "bad-binding":
+        old["files"]["provider_prompt.py"]["destination"] = "scripts/other.py"
+    elif shape == "unexpected-new":
+        name = sorted(pending)[0]
+        _write_transport(peer, name, (canonical / name).read_bytes())
+    manifest = peer.parent / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((json.dumps(old, indent=2) + "\n").encode())
+    neighbor = peer / "operator-local.txt"
+    neighbor.write_bytes(b"outside the managed declaration")
+    if shape == "manifest-drift":
+        validator = installer._projection_validator(source)
+        monkeypatch.setattr(installer, "_projection_validator", lambda root: validator)
+        open_file = validator._open_ordinary_file
+
+        def varied(path, label):
+            handle = open_file(path, label)
+            if path == manifest:
+                original = handle.read_bytes
+                handle.read_bytes = lambda: original() + b" "
+            return handle
+
+        monkeypatch.setattr(validator, "_open_ordinary_file", varied)
+    snapshot = lambda: {path: (path.read_bytes(), installer._CreateOnlyMutablePath._identity(path))
+                        for path in peer.parent.rglob("*") if path.is_file()}
+    before = snapshot()
+    with pytest.raises(ValueError, match="E_TRANSPORT_PROJECTION_PARITY: atomic projection state"):
+        installer._stage_claude_transport_projection(source, canonical, peer, describe_unknown=True)
+    observed = capsys.readouterr().out
+    if shape == "coherent":
+        assert "29 unchanged, 2 replacements, 3 additions, 0 removals" in observed
+        assert "diagnostic only" in observed
+        assert str(peer) not in observed and sentinel.decode() not in observed
+    else:
+        assert "diagnostic only" not in observed
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("settlement", ("rollback", "commit"))
+@pytest.mark.parametrize("mode", ("known", "selected"))
+def test_mixed_receipted_transport_replaces_and_rolls_back_through_linked_root(
+    tmp_path: Path, settlement: str, mode: str,
+) -> None:
+    installer = _load_installer()
+    source, canonical_stage, peer, source_manifest = _fixture(tmp_path)
+    logical = tmp_path / "operator" / ".claude"
+    logical.mkdir(parents=True)
+    logical_agents = logical / "agents"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J",
+                        str(logical_agents), str(peer.parent)], check=True, capture_output=True)
+    else:
+        logical_agents.symlink_to(peer.parent, target_is_directory=True)
+    physical, authority = installer._resolve_global_claude_linked_subroot(
+        ROOT, logical, "global", "agents",
+    )
+    assert authority is not None and physical == peer.parent
+    def identity(path: Path) -> tuple[int, int, int, int]:
+        return installer._CreateOnlyMutablePath._identity(path)
+    link_image = (identity(logical_agents), os.readlink(logical_agents))
+    old_names = _load_validator().PRE_COPILOT_TRANSPORT_FILES
+    retained = frozenset(old_names[:10])
+    added = set(TRANSPORT_FILES) - set(old_names)
+    changed = set(old_names) - retained
+    assert (len(retained), len(changed), len(added)) == (10, 20, 3)
+    canonical = tmp_path / "installed" / "skills"
+    lead = canonical / "lead"
+    old_manifest = json.loads(source_manifest.read_bytes())
+    old_manifest["files"] = {name: old_manifest["files"][name] for name in old_names}
+    for name in old_names:
+        old_bytes = (peer / name).read_bytes()
+        if name in changed:
+            old_bytes += b"\nfixture old runtime\n"
+            (peer / name).write_bytes(old_bytes)
+            old_manifest["files"][name]["sha256"] = _sha(old_bytes)
+        _write_transport(lead / "scripts", name, old_bytes)
+    for name in added:
+        (peer / name).unlink()
+    predecessor_manifest = (json.dumps(old_manifest, indent=2) + "\n").encode()
+    for base in (peer.parent, lead):
+        manifest_path = base / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_bytes(predecessor_manifest)
+    receipt = canonical / installer._LEAD_RECEIPT_NAME
+    receipt.write_bytes(installer._lead_receipt_bytes(installer._tree_sha256(lead, ignore_runtime_cache=True)))
+    receipt_image = (identity(receipt), receipt.read_bytes())
+    manifest = peer.parent / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    neighbor = peer / "operator-local.txt"
+    neighbor.write_bytes(b"untouched operator file")
+    def image():
+        return {path.relative_to(peer.parent): (identity(path), path.read_bytes())
+                for path in peer.parent.rglob("*") if path.is_file()}
+    before = image()
+    if mode == "known":
+        proof = installer._transport_predecessor(source, canonical, peer)
+        assert proof is not None
+        plan = installer._stage_claude_transport_projection(source, canonical_stage, peer, predecessor=proof)
+    else:
+        with pytest.raises(ValueError, match="atomic projection state"):
+            installer._stage_claude_transport_projection(source, canonical_stage, peer)
+        paths = tuple(peer / name for name in TRANSPORT_FILES) + (manifest,)
+        rows = tuple((name, _sha((peer / name).read_bytes()) if name in old_names else None,
+                      _sha((canonical_stage / name).read_bytes())) for name in TRANSPORT_FILES)
+        rows += ((installer.TRANSPORT_PROJECTION_MANIFEST, _sha(predecessor_manifest),
+                  _sha(source_manifest.read_bytes())),)
+        expected = installer._CurrentTransportSelection(
+            peer, tuple(installer._projection_witness(path) for path in paths), rows,
+        )
+        plan = installer._stage_claude_transport_projection(
+            source, canonical_stage, peer, current_selection=expected,
+        )
+        assert plan.predecessor is None and plan.accepted_prior_set is None
+        assert plan.current_selection == expected
+        with pytest.raises(ValueError, match="atomic projection state"):
+            installer._stage_claude_transport_projection(
+                source, canonical_stage, peer,
+                current_selection=installer.replace(expected, projection_root=tmp_path / "other"),
+            )
+        assert image() == before
+    assert {name for name, _payload in plan.pending_files} == changed | added
+    assert plan.manifest_pending and not plan.replace_legacy_singleton
+    paths = tuple(peer / name for name in TRANSPORT_FILES) + (manifest,)
+    transaction = installer._InstallTransaction(paths, enabled=True, copy_paths=paths)
+    def apply():
+        with transaction:
+            owner = installer._CreateOnlyMutablePath(physical, transaction, dry_run=False,
+                                                    linked_authority=authority)
+            installer._apply_claude_transport_projection(plan, peer, owner)
+            installer._validate_committed_transport_projection(source, plan, canonical_stage, peer)
+            after = image()
+            assert manifest.read_bytes() == source_manifest.read_bytes()
+            assert identity(manifest) != before[manifest.relative_to(peer.parent)][0]
+            assert all(after[Path("scripts") / name] == before[Path("scripts") / name]
+                       for name in retained)
+            assert all(after[Path("scripts") / name][0] != before[Path("scripts") / name][0]
+                       for name in changed)
+            assert (identity(logical_agents), os.readlink(logical_agents)) == link_image
+            assert after[neighbor.relative_to(peer.parent)] == before[neighbor.relative_to(peer.parent)]
+            if settlement == "rollback":
+                raise RuntimeError("injected after manifest, before commit")
+            transaction.commit()
+    if settlement == "rollback":
+        with pytest.raises(RuntimeError, match="injected after manifest, before commit"):
+            apply()
+        assert image() == before
+        assert all(not (peer / name).exists() for name in added)
+    else:
+        apply()
+        landed = image()
+        repeated = installer._stage_claude_transport_projection(source, canonical_stage, peer)
+        assert repeated.pending_files == () and not repeated.manifest_pending
+        with installer._InstallTransaction(paths, enabled=True, copy_paths=paths) as repeated_txn:
+            owner = installer._CreateOnlyMutablePath(physical, repeated_txn, dry_run=False,
+                                                    linked_authority=authority)
+            installer._apply_claude_transport_projection(repeated, peer, owner)
+            repeated_txn.commit()
+        assert image() == landed
+    assert (identity(logical_agents), os.readlink(logical_agents)) == link_image
+    assert (identity(receipt), receipt.read_bytes()) == receipt_image
+
+
+@pytest.mark.parametrize(("settlement", "route"),
+                         (("rollback", "linked"), ("commit", "linked"), ("commit", "ordinary"),
+                          ("preview", "linked")))
+def test_global_claude_reviewed_transport_uses_normal_installer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    settlement: str, route: str,
+) -> None:
+    installer = _load_installer()
+    home = tmp_path / "home"
+    logical = home / ".claude"
+    backing = tmp_path / "own-claude-agents" if route == "linked" else logical / "agents"
+    logical.mkdir(parents=True)
+    backing.mkdir()
+    if route == "linked":
+        _native_transport_directory_link(logical / "agents", backing)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    newest = ROOT / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    old = json.loads(newest.read_bytes())
+    old_names = _load_validator().PRE_COPILOT_TRANSPORT_FILES
+    old["files"] = {name: old["files"][name] for name in old_names}
+    unchanged = frozenset(old_names[:10])
+    for name in old_names:
+        data = _current_transport_payload(name)
+        if name not in unchanged:
+            data += b"\nselected old transport fixture\n"
+            old["files"][name]["sha256"] = _sha(data)
+        _write_transport(backing / "scripts", name, data)
+    manifest = backing / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    manifest.parent.mkdir()
+    manifest.write_bytes((json.dumps(old, indent=2) + "\n").encode())
+    neighbor = backing / "keep-local.txt"
+    neighbor.write_bytes(b"not installer owned")
+    receipt = logical / ".orche-install.v1.json"
+    identity = installer._CreateOnlyMutablePath._identity
+
+    def image():
+        return {
+            (base, path.relative_to(base)): (identity(path), path.read_bytes())
+            for base in (logical, backing) for path in base.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        }
+
+    def root_identity():
+        return (identity(logical / "agents"),
+                os.readlink(logical / "agents") if route == "linked" else None)
+    link = root_identity()
+    before = image()
+    failures = []
+    finish = installer._finish_install_result
+    def observe_finish(provider, target, dry_run, applied, primary, cleanup_error):
+        failures.append(primary)
+        return finish(provider, target, dry_run, applied, primary, cleanup_error)
+    monkeypatch.setattr(installer, "_finish_install_result", observe_finish)
+    injected = ValueError("injected after transport receipt")
+    flags = ["--global", "--no-hypothesis-hook"]
+    assert installer.install("claude", flags) == 1
+    assert "cause=atomic-projection-state" in capsys.readouterr().err
+    assert image() == before and not receipt.exists()
+    assert installer.install("claude", [*flags, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    match = re.search(r"--replace-current-claude-transport (v1:[0-9a-f]{64})", out)
+    assert match is not None, out
+    assert "10 unchanged, 21 replacements, 3 additions, 0 removals" in out
+    changes = tuple(line for line in out.splitlines() if line.startswith("  [dry-run] transport change: "))
+    expected = {
+        "  [dry-run] transport change: " + ("replace " if name in old_names else "add ")
+        + "agents/scripts/" + name for name in TRANSPORT_FILES if name not in unchanged
+    }
+    expected.add("  [dry-run] transport change: replace agents/shared/" + manifest.name)
+    assert len(changes) == len(expected) and set(changes) == expected
+    assert "Other planned installer changes still apply." in out
+    token = match.group(1)
+    assert image() == before and not receipt.exists()
+    if settlement == "preview":
+        return
+    if settlement == "rollback":
+        record = installer._record_provider_install
+        def fail_after_receipt(*args, **kwargs):
+            record(*args, **kwargs)
+            assert receipt.is_file()
+            assert manifest.read_bytes() == newest.read_bytes()
+            raise injected
+        monkeypatch.setattr(installer, "_record_provider_install", fail_after_receipt)
+    else:
+        assert installer.install(
+            "claude", [*flags, "--replace-current-claude-transport", "v1:" + "0" * 64],
+        ) == 1
+        assert "E_TRANSPORT_SELECTION_MISMATCH" in capsys.readouterr().err
+        assert image() == before and not receipt.exists()
+    result = installer.install("claude", [*flags, "--replace-current-claude-transport", token])
+    out = capsys.readouterr()
+    assert root_identity() == link
+    if settlement == "rollback":
+        assert result == 1 and failures[-1] is injected, (failures[-1], out)
+        assert image() == before and not receipt.exists()
+        return
+    assert result == 0, (failures[-1], out)
+    codec = installer._provider_ownership_module(ROOT)
+    record = codec.decode_record(receipt.read_bytes(), "claude", "global")
+    accepted = record["files"]
+    marker = logical / ".orche-claude-transport-layout.v1.json"
+    assert "transport_layout" not in record
+    assert accepted[".claude/" + marker.name] == _sha(marker.read_bytes())
+    assert accepted[".claude/agents/shared/" + manifest.name] == _sha(newest.read_bytes())
+    after = image()
+    observed = {}
+    for name in TRANSPORT_FILES:
+        logical_name = ".claude/agents/scripts/" + name
+        observed[logical_name] = _sha(_current_transport_payload(name))
+        if name in unchanged:
+            row = (backing, Path("scripts") / name)
+            assert logical_name not in accepted, logical_name
+            assert after[row] == before[row]
+        else:
+            assert accepted[logical_name] == observed[logical_name]
+    assert not (set(codec.plan_file_removal(record, observed)["remove"]) &
+                {".claude/agents/scripts/" + name for name in unchanged})
+    assert after[(backing, neighbor.relative_to(backing))] == before[(backing, neighbor.relative_to(backing))]
+    installer._require_provider_copy_isolation(ROOT, "codex", "global", home / ".codex", None)
+    assert installer.install("claude", flags) == 0
+    assert image() == after
+    installer._require_provider_copy_isolation(ROOT, "codex", "global", home / ".codex", None)
+
+
+def _native_transport_directory_link(path: Path, target: Path) -> None:
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)],
+                       check=True, capture_output=True)
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("peer", ("independent", "missing-role", "shared-skills",
+                                  "marker-tampered", "marker-unowned", "legacy-incomplete", "legacy-complete"))
+def test_copy_layout_admission_does_not_require_removal_claim_for_witnessed_transport(
+    tmp_path: Path, peer: str,
+) -> None:
+    installer = _load_installer()
+    claude = tmp_path / ".claude"
+    agents = claude / "agents"
+    skills = claude / "skills"
+    codec = installer._provider_ownership_module(ROOT)
+    manifest = agents / "shared" / installer.TRANSPORT_PROJECTION_MANIFEST
+    projection = agents / "scripts" / "provider_prompt.py"
+    canonical = skills / "lead" / "scripts" / "provider_prompt.py"
+    for path in (manifest, projection, canonical):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture content; the layout check is not a content audit")
+    if peer == "shared-skills":
+        alias = tmp_path / ".agents" / "skills"
+        alias.parent.mkdir()
+        skills.rename(alias)
+        _native_transport_directory_link(skills, alias)
+    if peer == "missing-role":
+        projection.unlink()
+    files = {p.relative_to(tmp_path).as_posix(): _sha(p.read_bytes())
+             for p in (manifest, projection, canonical)} if peer == "legacy-complete" else {}
+    receipt = claude / codec.RECEIPT_NAME
+    if not peer.startswith("legacy-"):
+        marker = claude / ".orche-claude-transport-layout.v1.json"
+        expected = b'{"schema":"orche.claude-independent-transport.v1"}\n'
+        marker.write_bytes(b"foreign modified data" if peer == "marker-tampered" else expected)
+        if peer != "marker-unowned":
+            files[marker.relative_to(tmp_path).as_posix()] = _sha(expected)
+    raw = codec.encode_record(files, "claude", "global", configs={})
+    receipt.write_bytes(raw)
+    assert not receipt.is_symlink()
+    if peer in {"independent", "legacy-complete"}:
+        installer._require_provider_copy_isolation(ROOT, "codex", "global", tmp_path / ".codex", None)
+    else:
+        with pytest.raises(installer._InstallFailure, match="E_SHARED_LAYOUT_MIGRATION_REQUIRED"):
+            installer._require_provider_copy_isolation(ROOT, "codex", "global", tmp_path / ".codex", None)

@@ -105,6 +105,9 @@ def _selection(argv: list[str], *, prog: str | None = None):
         if options.list_clients or (options.clients is not None and set(options.clients) != {"codex"}):
             parser.error("An owned skill update is a separate Codex-only installation.")
         return parser, options, forwarded, "owned", ("codex",)
+    if any(arg.partition("=")[0] == "--replace-current-claude-transport" for arg in forwarded):
+        if options.list_clients or options.clients != ["claude"]:
+            parser.error("A reviewed Claude transport selection requires explicit --clients claude.")
     if options.list_clients:
         return parser, options, forwarded, "list", ()
     if "--shared-hook-runtime" in forwarded:

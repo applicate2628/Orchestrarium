@@ -362,12 +362,48 @@ ownership over arbitrary legacy files. Unknown/external referents and nested lin
 are refused. An unselected client that still depends on shared storage blocks
 mutation of that storage; select and migrate that consumer first.
 
+An existing global Claude skills-root link can point to an independent skill
+store. Normal installation keeps the link itself, updating only the admitted
+contents. A root shared with another provider is not an independent store;
+legacy individual skill aliases must still be handled separately. A logical
+v1 copy-layout ownership record does not authorize uninstall from a linked
+store. The same isolation check applies to each supported linked Claude
+payload subroot, including agents and commands.
+
 For an old shared installation, conversion alone is not an SDK upgrade. After
 conversion, run the normal installer for that same selected secondary client
 (for example, `python install.py --clients claude --global`). This installs its
 own transport and records the independent layout. Only then update Codex. Old
 receipts are carried only for authenticated converted skill trees; unknown or
 modified files do not acquire removal authority through conversion.
+
+### Reviewing an unrecognized installed Claude transport
+
+A normal global Claude preview can review a complete, coherent older transport
+set without changing the profile. Use
+`python install.py --clients claude --global --dry-run` and review the listed
+transport additions and replacements, plus the other effects in the installation
+preview. The report summarizes how many transport files will stay unchanged.
+If it provides a selection value, that value describes the transport preview;
+it is not approval. To accept those exact transport changes, pass
+`--replace-current-claude-transport <selection>` to the same single-client
+global installation without `--dry-run`. This still applies the other planned
+installation changes. A changed target, linked root, member, or staged
+transport invalidates the selection. No approval is needed to keep an
+otherwise supported user-managed directory link.
+
+A successful update records its independent transport layout in a small
+provider-local attestation, separate from the unchanged provider receipt
+format. The receipt can own that attestation without acquiring removal rights
+over an unchanged file solely because its bytes match the package. A later
+ordinary update does not silently adopt untouched pre-existing files. A
+foreign attestation file is preserved and does not authorize a new claim.
+
+Reading the receipt with an older installer is not the same as qualifying a
+return to that installer. An older coordination check may not understand the
+new attestation. Where a supported return is prescribed, restore the matching
+profile data and its receipt through the existing recovery path, not just the
+older runtime package.
 
 Fresh-install/uninstall and the migrated secondary-client roundtrip pass on
 Windows (Python 3.15.2) and Linux (Python 3.12.14). Exact Codex alias retirement
