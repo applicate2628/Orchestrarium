@@ -75,6 +75,10 @@ PROCESS_TIMEOUT_SECONDS = 8.0
 ORACLE_TIMEOUT_SECONDS = 45.0
 SCAN_SNAPSHOT_BYTE_CAP = 1024 * 1024
 SCAN_OUTPUT_BYTE_CAP = 256 * 1024
+# Isolated Python ignores PYTHONDONTWRITEBYTECODE; keep bundled stdlib read-only.
+_SCAN_CHILD_PYTHON_FLAGS = ("-I", "-B", "-c")
+# Executable, flags, bootstrap source, and the Git executable option/value.
+_SCAN_CHILD_ARGUMENTS_OFFSET = 1 + len(_SCAN_CHILD_PYTHON_FLAGS) + 1 + 2
 def _publication_scan_budget_seconds() -> float:
     """Explicit, bounded per-process budget; never changes scan coverage."""
     value = os.environ.get("ORCHE_PUBLICATION_SCAN_SECONDS")
@@ -405,7 +409,8 @@ class SourceLayout:
 
 SOURCE_ROLE_ORDER = (
     "gate", "hook_common", "classifier", "posix_helper", "windows_job",
-    "scanner", "publication_review_policy", "linked_runtime_subroots", "receiver_scope", "matcher_wire",
+    "scanner", "publication_review_policy", "linked_runtime_subroots", "private_object_namespace",
+    "receiver_scope", "matcher_wire",
 )
 
 
@@ -421,6 +426,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "universal-hooks/scripts/check-publication-safety.py"),
             ("publication_review_policy", "universal-hooks/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "linked_runtime_subroots.py"),
+            ("private_object_namespace", "private_object_namespace.py"),
             ("receiver_scope", "universal-hooks/scripts/transfer_binding.py"),
             ("matcher_wire", "universal-hooks/scripts/publication_match_wire.py"),
         ),
@@ -436,6 +442,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "src.codex/skills/lead/scripts/check-publication-safety.py"),
             ("publication_review_policy", "src.codex/skills/lead/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "src.codex/skills/lead/scripts/transfer_binding.py"),
             ("matcher_wire", "src.codex/skills/lead/scripts/publication_match_wire.py"),
         ),
@@ -451,6 +458,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "adapters/claude/agents/scripts/check-publication-safety.py"),
             ("publication_review_policy", "adapters/claude/agents/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "adapters/claude/agents/scripts/transfer_binding.py"),
             ("matcher_wire", "adapters/claude/agents/scripts/publication_match_wire.py"),
         ),
@@ -466,6 +474,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "scripts/check-publication-safety.py"),
             ("publication_review_policy", "scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "scripts/transfer_binding.py"),
             ("matcher_wire", "scripts/publication_match_wire.py"),
         ),
@@ -1569,7 +1578,7 @@ if type(bundle) is not dict or type(bundle.get("payloadVersion")) is not int or 
 native_mode=bundle["payloadVersion"] in (2,3)
 scoped_mode=bundle["payloadVersion"]==3
 exact_object(bundle,(("payloadVersion","sources","review","nativePush","receiverScope") if scoped_mode else ("payloadVersion","sources","review","nativePush")) if native_mode else ("payloadVersion","sources","review"),"payload shape")
-roles=("hook_common","classifier","posix_helper","windows_job","scanner","publication_review_policy","linked_runtime_subroots","receiver_scope","matcher_wire")
+roles=("hook_common","classifier","posix_helper","windows_job","scanner","publication_review_policy","linked_runtime_subroots","private_object_namespace","receiver_scope","matcher_wire")
 encoded_sources=exact_object(bundle["sources"],roles,"source roles")
 sources={}
 for key,value in encoded_sources.items():
@@ -1691,6 +1700,16 @@ git_executable=sys.argv[2]
 scanner_path="<closure>/check-publication-safety.py"
 scanner={"__name__":"__main__","__file__":scanner_path,"__package__":None,"__cached__":None,"__injected_find_machine_paths__":finder,"__injected_git_executable__":git_executable,"__injected_posix_process_group_module__":posix_helper,"__injected_windows_job_module__":windows_job,"__injected_review_policy_snapshot__":snapshot,"__injected_review_repository_observation__":observation,"__injected_review_execution__":"gate-captured-v1"}
 scanner[policy.POLICY_INJECTION_KEY]=policy
+# Bind the existing captured private-storage factory without acquiring scratch here.
+private_name="_orche_private_object_namespace_v1"
+private_namespace=types.ModuleType(private_name)
+private_namespace.__file__="<closure>/private_object_namespace.py"
+sys.modules[private_name]=private_namespace
+exec(compile(sources["private_object_namespace"],private_namespace.__file__,"exec"),private_namespace.__dict__,private_namespace.__dict__)
+stage_owner=getattr(private_namespace,"publication_blob_stage_owner",None)
+if sys.modules.get(private_name) is not private_namespace or private_namespace.__name__!=private_name or private_namespace.__file__!="<closure>/private_object_namespace.py" or not callable(stage_owner):
+    raise RuntimeError("private stage owner contract")
+scanner["__injected_blob_stage_owner__"]=stage_owner
 wire={"__name__":"_orchestrarium_matcher_wire_v1","__file__":"<closure>/publication_match_wire.py"}
 exec(compile(sources["matcher_wire"],wire["__file__"],"exec"),wire,wire)
 scanner["__injected_matcher_wire__"]=wire
@@ -3205,7 +3224,7 @@ def _run_snapshot_child(
         if quiet_deadline is not None and observed_at < quiet_deadline:
             quiet_deadline = observed_at + interval
 
-    args = pending.exact_argv[6:]
+    args = pending.exact_argv[_SCAN_CHILD_ARGUMENTS_OFFSET:]
     native_scan = (("--native-push",) if isinstance(pending.binding, NativePushScanBinding) else
                    ("--range", pending.binding.remote, pending.binding.destination,
                     "--range-source", pending.binding.source_oid))
@@ -3638,7 +3657,7 @@ def _run_authoritative_scan(
         if native is not None:
             scan_arguments = ("--gate-progress-attempt", attempt_id, *scan_arguments)
         argv = (
-            interpreter_before.absolute_resolved_path, "-I", "-c", _SCAN_BOOTSTRAP,
+            interpreter_before.absolute_resolved_path, *_SCAN_CHILD_PYTHON_FLAGS, _SCAN_BOOTSTRAP,
             "--gate-git-executable", git_exe,
             *scan_arguments,
         )
@@ -3949,12 +3968,17 @@ def _resolve_generic_scan_binding(
     )
 
 
+def _native_git_callback_command(interpreter: str, entry: Path) -> str:
+    # This is a separate Python process, not the already isolated scan child.
+    return shlex.join((interpreter, "-B", os.fspath(entry), "--git-pre-push"))
+
+
 def native_git_config_arguments() -> tuple[str, ...]:
     """Explicit per-command registration; the caller chooses the actual push."""
     interpreter = _interpreter_identity().absolute_resolved_path
-    entry = os.path.abspath(__file__)
-    _regular_identity(Path(entry), single_link=True)
-    command = shlex.join((interpreter, entry, "--git-pre-push"))
+    entry = Path(os.path.abspath(__file__))
+    _regular_identity(entry, single_link=True)
+    command = _native_git_callback_command(interpreter, entry)
     prefix = f"hook.{NATIVE_PUBLICATION_HOOK}."
     return tuple(argument for assignment in (
         prefix + "command=" + command,
@@ -4074,7 +4098,7 @@ def _qualify_native_parsed_push(parsed, repository_workdir: str, workdir_source:
     interpreter_before = _interpreter_identity()
     entry = Path(os.path.abspath(__file__))
     entry_before = _regular_identity(entry, single_link=True)
-    expected = shlex.join((interpreter_before.absolute_resolved_path, str(entry), "--git-pre-push"))
+    expected = _native_git_callback_command(interpreter_before.absolute_resolved_path, entry)
     own_prefix = f"hook.{NATIVE_PUBLICATION_HOOK}."
     supplied = git_prefix_configuration(push)
     own = [(key, value) for key, value in supplied if key.startswith(own_prefix)]

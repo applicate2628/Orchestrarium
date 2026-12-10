@@ -428,10 +428,14 @@ def test_native_entry_denial_reports_only_fixed_decision_stage(tmp_path: Path, m
     denied([], "invocation-unqualified")
     interpreter = gate._interpreter_identity().absolute_resolved_path
     entry = os.path.abspath(gate.__file__)
+    assert shlex.split(base[1].split("=", 1)[1]) == [interpreter, "-B", entry, "--git-pre-push"]
+    old_command = base.copy()
+    old_command[1] = "hook.orchestrarium-publication.command=" + shlex.join((interpreter, entry, "--git-pre-push"))
+    denied(old_command, "command-mismatch", hint=True)
     for executable, script in ((str(repo / sentinel / "python.exe"), entry),
                                (interpreter, str(repo / sentinel / "gate.py"))):
         wrong = base.copy()
-        wrong[1] = "hook.orchestrarium-publication.command=" + shlex.join((executable, script, "--git-pre-push"))
+        wrong[1] = "hook.orchestrarium-publication.command=" + shlex.join((executable, "-B", script, "--git-pre-push"))
         denied(wrong, "command-mismatch", hint=True)
     wrong_event = base.copy()
     wrong_event[5] = "hook.orchestrarium-publication.event=unexpected"
@@ -492,7 +496,7 @@ def test_native_hint_uses_fired_runner_interpreter(tmp_path: Path, monkeypatch) 
     label = " Native callback arguments JSON (local only): "
     hint = json.loads(reason.split(label, 1)[1])
     assert hint[1] == "hook.orchestrarium-publication.command=" + shlex.join((
-        str(alternate.resolve()), str(CANONICAL_HOOK.resolve()), "--git-pre-push"))
+        str(alternate.resolve()), "-B", str(CANONICAL_HOOK.resolve()), "--git-pre-push"))
     assert hint[2:] == list(source_args[2:])
 
 
@@ -1240,9 +1244,9 @@ class TestPublicationSafetyTrustedScanR2(unittest.TestCase):
         )
         self.assertEqual(observation.parsed_outcome.receipt.source, head)
         self.assertEqual(observation.parsed_outcome.receipt.tip, head)
-        range_tip_index = observation.execution.launched.exact_argv.index(
-            "--range-source"
-        )
+        argv = observation.execution.launched.exact_argv
+        self.assertEqual(argv[1:4], ("-I", "-B", "-c"))
+        range_tip_index = argv.index("--range-source")
         self.assertEqual(
             observation.execution.launched.exact_argv[range_tip_index + 1],
             head,
@@ -1328,6 +1332,9 @@ class TestPublicationSafetyTrustedScanR2(unittest.TestCase):
             )
             (scripts / "linked_runtime_subroots.py").write_bytes(
                 (REPO_ROOT / "scripts" / "linked_runtime_subroots.py").read_bytes()
+            )
+            (scripts / "private_object_namespace.py").write_bytes(
+                (REPO_ROOT / "scripts" / "private_object_namespace.py").read_bytes()
             )
             original_file = module.__file__
             try:
@@ -1471,6 +1478,7 @@ class TestPublicationComponentRoot(unittest.TestCase):
                 ("scripts/process_supervision/windows_job.py", REPO_ROOT / "scripts/process_supervision/windows_job.py"),
                 ("scripts/publication_review_policy.py", CANONICAL_HOOK.with_name("publication_review_policy.py")),
                 ("scripts/linked_runtime_subroots.py", REPO_ROOT / "scripts/linked_runtime_subroots.py"),
+                ("scripts/private_object_namespace.py", REPO_ROOT / "scripts/private_object_namespace.py"),
                 ("scripts/transfer_binding.py", CANONICAL_HOOK.with_name("transfer_binding.py")),
                 ("scripts/publication_match_wire.py", CANONICAL_HOOK.with_name("publication_match_wire.py")),
             )
@@ -1784,6 +1792,10 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
             "posix_helper": b"",
             "windows_job": b"WINDOWS_JOB_SENTINEL = True\n",
             "linked_runtime_subroots": b"LINKED_SUBROOT_SENTINEL = True\n",
+            "private_object_namespace": (
+                b"from contextlib import nullcontext\n"
+                b"def publication_blob_stage_owner(): return nullcontext('held')\n"
+            ),
             "receiver_scope": CANONICAL_HOOK.with_name("transfer_binding.py").read_bytes(),
             "matcher_wire": b"MATCHER_WIRE_SENTINEL = True\n",
             "publication_review_policy": (
@@ -1794,10 +1806,12 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
             ),
             "scanner": (
                 b"import sys\n"
+                b"assert sys.flags.isolated and sys.dont_write_bytecode\n"
                 b"assert __injected_windows_job_module__.__name__ == "
                 b"'_orchestrarium_windows_job_v1'\n"
                 b"assert __injected_windows_job_module__.WINDOWS_JOB_SENTINEL\n"
                 b"assert __injected_matcher_wire__['MATCHER_WIRE_SENTINEL']\n"
+                b"with __injected_blob_stage_owner__() as stage: assert stage == 'held'\n"
                 b"assert __injected_review_policy_module__ is "
                 b"sys.modules['_orchestrarium_publication_review_policy_v1']\n"
                 b"assert __injected_review_policy_module__.POLICY_MODULE_CONTRACT_ID == "
@@ -1830,7 +1844,7 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
             },
         }, sort_keys=True, separators=(",", ":")).encode("ascii")
         result = subprocess.run(
-            [sys.executable, "-I", "-c", module._SCAN_BOOTSTRAP,
+            [sys.executable, *module._SCAN_CHILD_PYTHON_FLAGS, module._SCAN_BOOTSTRAP,
              "--gate-git-executable", sys.executable],
             input=payload,
             capture_output=True,
@@ -1838,6 +1852,24 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
         self.assertEqual(result.stdout.strip(), b"WINDOWS_JOB_INJECTED")
+
+        for failure, diagnostic in (("missing", b"source roles"), ("unusable", b"private stage owner contract")):
+            with self.subTest(stage_owner=failure):
+                invalid = json.loads(payload)
+                if failure == "missing":
+                    del invalid["sources"]["private_object_namespace"]
+                else:
+                    invalid["sources"]["private_object_namespace"] = base64.b64encode(
+                        b"publication_blob_stage_owner = None\n"
+                    ).decode("ascii")
+                refused = subprocess.run(
+                    [sys.executable, *module._SCAN_CHILD_PYTHON_FLAGS, module._SCAN_BOOTSTRAP,
+                     "--gate-git-executable", sys.executable],
+                    input=json.dumps(invalid).encode("ascii"), capture_output=True, timeout=10.0,
+                )
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(diagnostic, refused.stderr)
+                self.assertEqual(refused.stdout, b"")
 
     def test_frozen_bootstrap_injects_held_posix_helper_and_reaches_range_main(
         self,
@@ -1877,8 +1909,7 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
                 result = subprocess.run(
                     [
                         sys.executable,
-                        "-I",
-                        "-c",
+                        *module._SCAN_CHILD_PYTHON_FLAGS,
                         module._SCAN_BOOTSTRAP,
                         "--gate-git-executable",
                         git_executable,
@@ -2112,6 +2143,7 @@ class TestPublicationSafetyTrustedScanR3(unittest.TestCase):
                 "publication_review_policy.py"
             ),
             "linked_runtime_subroots": REPO_ROOT / "scripts" / "linked_runtime_subroots.py",
+            "private_object_namespace": REPO_ROOT / "scripts" / "private_object_namespace.py",
             "receiver_scope": CANONICAL_HOOK.with_name("transfer_binding.py"),
             "matcher_wire": CANONICAL_HOOK.with_name("publication_match_wire.py"),
         }
@@ -2984,6 +3016,7 @@ class TestPublicationSafetyTrustedScanR5Proof(unittest.TestCase):
                 "publication_review_policy.py"
             ),
             "linked_runtime_subroots": REPO_ROOT / "scripts" / "linked_runtime_subroots.py",
+            "private_object_namespace": REPO_ROOT / "scripts" / "private_object_namespace.py",
             "receiver_scope": CANONICAL_HOOK.with_name("transfer_binding.py"),
             "matcher_wire": CANONICAL_HOOK.with_name("publication_match_wire.py"),
         }
@@ -3384,6 +3417,7 @@ class TestPublicationReviewedExceptionGateR2(unittest.TestCase):
                     ("scanner", "universal-hooks/scripts/check-publication-safety.py"),
                     ("publication_review_policy", "universal-hooks/scripts/publication_review_policy.py"),
                     ("linked_runtime_subroots", "linked_runtime_subroots.py"),
+                    ("private_object_namespace", "private_object_namespace.py"),
                     ("receiver_scope", "universal-hooks/scripts/transfer_binding.py"),
                     ("matcher_wire", "universal-hooks/scripts/publication_match_wire.py"),
                 ),
@@ -3401,6 +3435,7 @@ class TestPublicationReviewedExceptionGateR2(unittest.TestCase):
                     ("scanner", "src.codex/skills/lead/scripts/check-publication-safety.py"),
                     ("publication_review_policy", "src.codex/skills/lead/scripts/publication_review_policy.py"),
                     ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+                    ("private_object_namespace", "scripts/private_object_namespace.py"),
                     ("receiver_scope", "src.codex/skills/lead/scripts/transfer_binding.py"),
                     ("matcher_wire", "src.codex/skills/lead/scripts/publication_match_wire.py"),
                 ),
@@ -3418,6 +3453,7 @@ class TestPublicationReviewedExceptionGateR2(unittest.TestCase):
                     ("scanner", "adapters/claude/agents/scripts/check-publication-safety.py"),
                     ("publication_review_policy", "adapters/claude/agents/scripts/publication_review_policy.py"),
                     ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+                    ("private_object_namespace", "scripts/private_object_namespace.py"),
                     ("receiver_scope", "adapters/claude/agents/scripts/transfer_binding.py"),
                     ("matcher_wire", "adapters/claude/agents/scripts/publication_match_wire.py"),
                 ),
@@ -3435,6 +3471,7 @@ class TestPublicationReviewedExceptionGateR2(unittest.TestCase):
                     ("scanner", "scripts/check-publication-safety.py"),
                     ("publication_review_policy", "scripts/publication_review_policy.py"),
                     ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+                    ("private_object_namespace", "scripts/private_object_namespace.py"),
                     ("receiver_scope", "scripts/transfer_binding.py"),
                     ("matcher_wire", "scripts/publication_match_wire.py"),
                 ),

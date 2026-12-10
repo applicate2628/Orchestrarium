@@ -94,7 +94,7 @@ publication check or its output.
 
 ## Large full-history checks
 
-New native branches may require a conservative full-history scan. Blob payloads are reacquired and hash-verified per path instead of retained for the entire history. Every selected object is still checked, with existing per-object, count, tree, coverage and cleanup constraints.
+New native branches may require a conservative full-history scan. Blob identity is verified during acquisition. Large blobs are read in bounded chunks, and the private staged bytes used for classification must match the verified object. Each path keeps its own classification and review context; the scanner does not retain all raw blob payloads in memory. Every selected object still receives the existing coverage and cleanup checks.
 
 For an explicitly initiated full-history run, set `ORCHE_PUBLICATION_SCAN_SECONDS` before launching the gate process, for that invocation only (for example, `900`). Do not mutate it inside an already-loaded gate process. Canonical decimal integers from `240` to `3600` are accepted; absent means `240`. Invalid values fail closed. Git object reads use this same deadline. A shorter explicit reader deadline still takes precedence; a reader without a scan owner retains its short fallback. The supervising gate permits 60 additional seconds for settlement. Do not persist this as a live client setting. The budget never supplies scan credit, changes graph selection, suppresses findings or skips currentness checks. Both fresh V3 and V4 evidence remain mandatory before Git transfers.
 
@@ -109,7 +109,8 @@ publication, and display truncation of findings is not permission to continue.
 | --- | --- | --- |
 | Git subprocess input and selection output | `selection-bytes`, `bytes`, `count` | Bound revision input, framed output and the in-memory selection or union. Fixed-width object IDs tie the output byte envelope to its row budget; malformed output still must not grow the buffer. |
 | Remote advertisement | `destination-ref`, `remote-ref-count` | Bound individual names and accumulated ref records before using the advertisement as evidence. |
-| Individual acquired objects | `commit-bytes`, `tree-bytes`, `tag-bytes`, `blob-bytes` | Reject an oversized object before reading its declared body into memory. |
+| Individual non-blob objects | `commit-bytes`, `tree-bytes`, `tag-bytes` | Bound acquisition that still requires an individual in-memory object. |
+| Blob acquisition | In-memory or private staged storage | Crossing the in-memory blob threshold selects bounded staged I/O instead of a size-only refusal. Full Git framing and identity are required, and the held staged bytes are verified before classification. Storage or verification failure leaves the scan incomplete. |
 | Text processing | `message` | Bound individual commit-message decoding. An admitted object is checked without an independent line-size refusal. Whole subjects outside the native batching unit use the complete local detector; an actual native matcher failure remains incomplete. Each path still receives its own detector and review context. Object, framing, coverage, and scan lifecycle requirements remain in force. |
 | Tree traversal | tree-frontier | Bound simultaneously pending paths. Cache capacity evicts entries, not evidence; a repeated tree at a different path keeps its own path evidence. |
 | Paths and scanned blobs | path-bytes, blob-count | Bound an individual expanded path and the current unique blob inventory. Exact coverage rows and distinct path/blob pairs do not have a cardinality ceiling. |

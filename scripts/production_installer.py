@@ -195,6 +195,13 @@ SDK_RUNTIME_HELPERS = (
     "sdk_execution/worker.py",
     "sdk_execution/native_binding.py",
 )
+# These component sources are opened by the publication gate as single-link leaves.
+_GATE_COMPONENT_RUNTIME_HELPERS = (
+    "process_supervision/posix_process_group.py",
+    "process_supervision/windows_job.py",
+    "linked_runtime_subroots.py",
+    "private_object_namespace.py",
+)
 RUNTIME_HELPERS = (
     "model_routing/launch_policy.py",
     "agent-run-ledger.py",
@@ -204,15 +211,13 @@ RUNTIME_HELPERS = (
     "check-work-items-state.sh",
     "mutate-work-item.py",
     "provider_prompt.py",
-    "process_supervision/posix_process_group.py",
-    "process_supervision/windows_job.py",
+    *_GATE_COMPONENT_RUNTIME_HELPERS,
     "process_supervision/process_runner.py",
     "invoke-codex-prompt.py",
     "invoke-claude-prompt.py",
     "invoke-copilot-prompt.py",
     "invoke-kimi-prompt.py",
     "invoke-grok-prompt.py",
-    "linked_runtime_subroots.py",
     "resolve-agents-mode.py",
     "review_loop_state.py",
     "skill_pack_validator_runtime.py",
@@ -2441,6 +2446,7 @@ class _CopyMetadataParticipant:
     unknown: bool = False
     target_text: str | None = field(default=None, compare=False, repr=False)
     created_origin: _PhysicalNode | None = field(default=None, compare=False, repr=False)
+    observation_only: bool = False  # A snapshot alone grants no copy inverse on this leaf.
 
 
 @dataclass(frozen=True)
@@ -2514,6 +2520,7 @@ class _InstallTransaction:
 
     def __init__(self, paths: list[Path], *, enabled: bool,
                  copy_paths: tuple[Path, ...] = (),
+                 deferred_copy_paths: tuple[Path, ...] = (),
                  link_object_paths: tuple[Path, ...] = (),
                  readonly_paths: tuple[Path, ...] = (),
                  track_fresh_files: bool = False) -> None:
@@ -2553,9 +2560,11 @@ class _InstallTransaction:
         self._backup_root_state: dict[Path, _PhysicalNode] = {}
         self._direct_operation_depth = 0
         self._transition_order = 0
+        deferred_copies = {Path(os.path.abspath(path)) for path in deferred_copy_paths}
         self._copy_metadata: dict[Path, _CopyMetadataParticipant] = {
             Path(target_text): _CopyMetadataParticipant(
-                None, None, None, target_text=_CopySetterDiagnostic._bounded_target(target_text))
+                None, None, None, target_text=_CopySetterDiagnostic._bounded_target(target_text),
+                observation_only=Path(target_text) in deferred_copies)
             for path in copy_paths for target_text in (os.path.abspath(path),)
         }
         self._copy_current: dict[Path, _CopyMetadataImage] = {}
@@ -3257,6 +3266,8 @@ class _InstallTransaction:
                 nonlocal current, node, operation_ordinal
                 operation_ordinal += 1
                 if participant is not None:
+                    if not restored:
+                        participant.observation_only = False  # Before any possibly partial setter.
                     participant.unknown = True
                 primary = None
                 operation_result = None
@@ -5552,6 +5563,10 @@ class _InstallTransaction:
             node = next((image[selected] for image in self._expected.values() if selected in image), None)
             if node is None:
                 raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: restored copy missing")
+            if participant.observation_only and node == participant.origin:
+                # An unchanged original may acquire a new atime on read. We did
+                # not write it and must not compensate with a setter.
+                continue
             self._apply_copy_metadata(selected, node, participant.before,
                 stat.S_IMODE(participant.origin.python_identity[2]),
                 lambda member, value: self._advance(member, {member: value}), participant, restored=True)
@@ -6903,7 +6918,7 @@ class _CreateOnlyMutablePath:
         return path
 
     @_InstallTransaction.direct_writer
-    def copy_file(self, relative: Path, source: Path) -> Path:
+    def copy_file(self, relative: Path, source: Path, *, single_link=False) -> Path:
         """Ordinary copy participant: its admitted snapshot is the sole inverse."""
         path = self.destination(relative)
         if self.dry_run:
@@ -6970,11 +6985,14 @@ class _CreateOnlyMutablePath:
                     if self.transaction._scalar_descriptor_node(path, outgoing, existing) != existing:
                         raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: copy restore preflight drift")
                     restoration_verified = True
+                if single_link and os.fstat(outgoing).st_nlink != 1:
+                    raise _InstallFailure("E_PROVIDER_PAYLOAD_MODIFIED", "file-copy", relative)
                 if existing is None:
                     participant.created_origin = node  # Exclusive creator, never a moved-in original.
                 participant.current = self.transaction._read_copy_metadata(os.fstat(outgoing), outgoing, target_bound)
                 self.transaction._copy_current[path] = participant.current
                 if node.data != expected.data:
+                    participant.observation_only = False  # Truncation may precede the first progress record.
                     def written(member, value):
                         record(member, value)
                         participant.unknown = True
@@ -7903,12 +7921,12 @@ def _target(provider: str, args: argparse.Namespace) -> tuple[str, Path, Path | 
 
 
 def _copy_file(source: Path, target: Path, dry_run: bool, *,
-               mutable_owner: _CreateOnlyMutablePath | None = None) -> None:
+               mutable_owner: _CreateOnlyMutablePath | None = None, single_link=False) -> None:
     if dry_run:
         print(f"    [dry-run] would copy {source} -> {target}")
         return
     if mutable_owner is not None and mutable_owner.transaction.enabled:
-        mutable_owner.copy_file(target.relative_to(mutable_owner.anchor), source)
+        mutable_owner.copy_file(target.relative_to(mutable_owner.anchor), source, single_link=single_link)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
@@ -7954,6 +7972,48 @@ def _runtime_file_destinations(
     return helper_files + resource_files
 
 
+def _assert_single_link_runtime_file(transaction, path, node):
+    with transaction._copy_reference(path, node) as (descriptor, _bound):
+        if os.fstat(descriptor).st_nlink != 1:
+            raise _InstallFailure("E_PROVIDER_PAYLOAD_MODIFIED", "file-copy", path.name)
+
+
+def _admit_runtime_file_copies(destinations, owner, anchor, bindings, receipt_files, single_link_sources):
+    """A runtime declaration can create a leaf, not take over an existing one."""
+    admitted, retained = [], []
+    for source, destination in destinations:
+        path = owner.destination(destination.relative_to(owner.anchor))
+        key = _provider_payload_path(path, bindings, logical=True).relative_to(anchor).as_posix()
+        node = _admitted_mutation_image(owner.transaction, path).get(path)
+        if node is None:
+            admitted.append((source, destination))
+            continue
+        previous = receipt_files.get(key)
+        if node.kind != "file" or (previous is not None and node.data != previous):
+            raise _InstallFailure("E_PROVIDER_PAYLOAD_MODIFIED", "file-copy", key)
+        if node.data == _file_sha256(source):
+            single_link = source in single_link_sources
+            if single_link:
+                _assert_single_link_runtime_file(owner.transaction, path, node)
+            # Equal unowned bytes are never written or added to the receipt.
+            retained.append((path, node, single_link))
+        elif previous is None:
+            raise _InstallFailure("E_PROVIDER_PAYLOAD_MODIFIED", "file-copy", key)
+        else:
+            _assert_single_link_runtime_file(owner.transaction, path, node)
+            admitted.append((source, destination))
+    return tuple(admitted), tuple(retained)
+
+
+def _verify_retained_runtime_files(retained, owner):
+    for path, node, single_link in retained:
+        owner.destination(path.relative_to(owner.anchor))
+        if not owner.transaction._point_matches(path, node, check_file_content=True):
+            raise _InstallFailure("E_PROVIDER_PAYLOAD_MODIFIED", "verify", path.name)
+        if single_link:
+            _assert_single_link_runtime_file(owner.transaction, path, node)
+
+
 def _install_runtime_files(
     root: Path,
     helper_target: Path,
@@ -7968,7 +8028,7 @@ def _install_runtime_files(
         else destinations
     )
     for source, target in selected:
-        _copy_file(source, target, dry_run, mutable_owner=mutable_owner)
+        _copy_file(source, target, dry_run, mutable_owner=mutable_owner, single_link=True)
 
 
 @dataclass(frozen=True)
@@ -8678,6 +8738,7 @@ _POST_MATERIALIZATION_NONWRITER_CALLS = frozenset(
     {
         "_warn_codex_project_budget",
         "_discard_canonical_skills_plan",
+        "_verify_retained_runtime_files",
         "_assert_global_claude_linked_subroot_authority",
     }
 )
@@ -16219,6 +16280,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             transaction_paths,
             enabled=not args.dry_run,
             copy_paths=tuple(sorted(copy_paths)),
+            deferred_copy_paths=tuple(path for _, path in claude_runtime_destinations),
             link_object_paths=byte_pointer_objects,
             readonly_paths=readonly_transport_paths,
             track_fresh_files=fresh_receipt is not None or selected_requested,
@@ -16256,10 +16318,9 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             if receipt_path.exists() and receipt_path.stat().st_size > 4 * 1024 * 1024:
                 raise ValueError("E_PROVIDER_RECEIPT_INVALID: size")
             ownership_before = _read_owned_text(receipt_path, create_only, preserve_newlines=True)
-            if ownership_before is not None:
-                _provider_ownership_module(root).decode_record(
-                    ownership_before.encode("utf-8"), provider,
-                    "global" if mode == "global" else "project")
+            previous_record = (_provider_ownership_module(root).decode_record(
+                ownership_before.encode("utf-8"), provider,
+                "global" if mode == "global" else "project") if ownership_before is not None else {})
             config_paths = {docs_target}
             if register_hooks:
                 config_paths.add(registration)
@@ -16337,6 +16398,12 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                                   else (claude_agents_owner, claude_skills_owner, claude_commands_owner))
             payload_owners = _provider_payload_bindings(root, provider, mode, target, transaction,
                 tuple(bound for bound in payload_candidates if bound is not None))
+            retained_runtime = ()
+            if claude_runtime_destinations:
+                claude_runtime_destinations, retained_runtime = _admit_runtime_file_copies(
+                    claude_runtime_destinations, claude_agents_owner, mutable_anchor,
+                    payload_owners, previous_record.get("files", {}),
+                    {root / "scripts" / name for name in _GATE_COMPONENT_RUNTIME_HELPERS})
             instruction_updates = _prepare_selected_claude_instructions(
                 instruction_grants, source, target, "global" if mode == "global" else "project",
                 create_only,
@@ -16355,9 +16422,6 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                     prefer_global=mode != "global" and not args.standalone_instructions)
                 if document_grant is not None else instruction_updates)
             if ownership_before is not None:
-                previous_record = _provider_ownership_module(root).decode_record(
-                    ownership_before.encode("utf-8"), provider,
-                    "global" if mode == "global" else "project")
                 observed = {path: node for image in transaction._expected.values() for path, node in image.items()}
                 selected_lead_files = _selected_lead_prior_files(canonical_plan, canonical_skills_target, transaction)
                 for relative, expected in previous_record["files"].items():
@@ -16554,6 +16618,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 migrate_global_preferences()
 
             if hooks_enabled and provider != "codex":
+                _verify_retained_runtime_files(retained_runtime, claude_agents_owner)
                 _install_hooks(
                     root, provider, registration, installed_hook_root, mode,
                     transaction=transaction, mutable_owner=create_only,
@@ -16672,6 +16737,8 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                                      canonical_target=canonical_skills_target,
                                      selected_updates=selected_updates, reclaimed=reclaimed,
                                      payload_owners=payload_owners, hook_control=hook_control)
+            if retained_runtime:
+                _verify_retained_runtime_files(retained_runtime, claude_agents_owner)
             transaction.commit()
         applied = not args.dry_run
     except BaseException as exc:

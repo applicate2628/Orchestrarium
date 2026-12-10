@@ -500,6 +500,7 @@ def synthetic_review_payload(owner):
     ).encode()
     scanner_source = (
         "import base64,sys\n"
+        "assert sys.flags.isolated and sys.dont_write_bytecode\n"
         "if '--native-push' in sys.argv:\n"
         " assert __injected_native_push__['inputSha256']\n"
         " assert base64.b64decode(__injected_native_push__['wireBase64']) == b'opaque\\nbytes'\n"
@@ -512,6 +513,7 @@ def synthetic_review_payload(owner):
         "gate": b"gate", "hook_common": b"", "classifier": b"def find_machine_paths(value): return []\n",
         "posix_helper": b"", "windows_job": b"", "scanner": scanner_source,
         "publication_review_policy": policy_source, "linked_runtime_subroots": b"", "receiver_scope": b"", "matcher_wire": b"",
+        "private_object_namespace": b"def publication_blob_stage_owner(): raise AssertionError('unexpected stage acquisition')\n",
     }
     interpreter = owner._interpreter_identity()
     root = owner.PathComponentIdentity(".", "directory", (1,))
@@ -534,7 +536,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
     _, request, _ = selected(owner, wire=b"opaque\nbytes", endpoint="native-endpoint-" + chr(0xDCFF))
     payload = owner._closure_payload(closure, review, owner._native_canonical_bytes, native_push=request)
     for arguments, expected in ((("--native-push",), 0), (("--range", "origin", "main"), 1)):
-        result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
+        result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
         assert (result.returncode == 0) == (expected == 0)
         if expected == 0:
             assert result.stdout.splitlines() == [b"native-transport-received"]
@@ -545,7 +547,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
         "review": review,
     }
     assert original == owner._native_canonical_bytes(expected_payload)
-    result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
+    result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
     assert result.returncode == 0 and result.stdout.splitlines() == [b"legacy-transport-received"]
 
 
@@ -1279,7 +1281,7 @@ for unit in range(1, 8):
     sys.stderr.buffer.flush()
     time.sleep(.22)
 """
-    argv = (sys.executable, "-B", "-c", emitter, mode, token,
+    argv = (sys.executable, *gate._SCAN_CHILD_PYTHON_FLAGS, emitter, mode, token,
             "--gate-progress-attempt", token, "--native-push")
     pending = gate.PendingScanInvocation(
         "synthetic-native-watchdog", token, binding, None, gate._interpreter_identity(), argv,

@@ -7,6 +7,10 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-09
 
+- Stream large publication blobs through independently verified private storage instead of refusing at the in-memory threshold. Path-specific findings, Git object identity, and both ordinary publication receipts are still required. If staging or verification fails, the check remains incomplete.
+
+- Keep the retained Python runtime read-only during the ordinary publication check: both the registered Git callback and the isolated scanner child disable bytecode generation explicitly. The same checks, captured inputs, and receipt requirements still apply.
+
 - Warn during an ordinary Codex installer preview if the required command for
   hook verification is unavailable. Apply stops before placing files in that
   case. Verification after registration and rollback for later failures are
