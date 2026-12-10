@@ -1757,7 +1757,12 @@ def _regular_identity(path: Path, *, single_link: bool) -> tuple[int, ...]:
 def _directory_identity(value: os.stat_result) -> tuple[int, ...]:
     if _is_link_or_reparse(value) or not stat.S_ISDIR(value.st_mode):
         raise ValueError("parent-kind")
-    return _stat_identity(value)
+    identity = _stat_identity(value)
+    if os.name == "nt":
+        # Path and handle observations can disagree only on reported
+        # directory size for the same object. Keep all other evidence.
+        return (*identity[:4], 0, identity[5])
+    return identity
 
 
 def _directory_generation(path: Path) -> tuple[int, ...]:
@@ -2074,8 +2079,9 @@ def _observe_root_locator(
         else:
             raise ValueError("root-locator-kind")
         raw_target = os.readlink(logical_root)
+        logical_identity = _stat_identity(value)
     else:
-        _directory_identity(value)
+        logical_identity = _directory_identity(value)
         kind = "directory"
     # Only the selected root is resolved. Fixed descendants are acquired with
     # the ordinary/no-follow owners, so in-component links remain observable.
@@ -2088,7 +2094,7 @@ def _observe_root_locator(
     if _regular_identity(physical_gate, single_link=True) != gate_identity:
         raise ValueError("logical-gate-identity")
     return RootLocatorIdentity(
-        str(gate), str(logical_root), kind, _stat_identity(value), raw_target,
+        str(gate), str(logical_root), kind, logical_identity, raw_target,
         str(physical_root), root_identity, str(physical_gate), gate_identity,
     )
 

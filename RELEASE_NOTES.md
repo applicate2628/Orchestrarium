@@ -5,6 +5,10 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-10
+
+- Keep Windows publication verification stable when a pathname and an open directory handle report different directory sizes for the same directory. Object identity, modification evidence, link checks and file contents are still verified.
+
 ## 2026-12-09
 
 - Stream large publication blobs through independently verified private storage instead of refusing at the in-memory threshold. Path-specific findings, Git object identity, and both ordinary publication receipts are still required. If staging or verification fails, the check remains incomplete.

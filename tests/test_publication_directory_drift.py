@@ -201,3 +201,86 @@ def test_native_capture_drops_unsupported_directory_ordinal(gate, ordinal):
         " Capture step: scanner-source."
         " Source detail: operation=path-components kind=invalid cleanup=closed."
     )
+
+
+
+def _directory_metadata_with_size(value, size):
+    from types import SimpleNamespace
+    # Isolate the raw lookup size reported by Windows; keep the native
+    # volume, file ID, type, flags, links and modification time.
+    fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_mtime", "st_mtime_ns",
+              "st_file_attributes", "st_reparse_tag")
+    return SimpleNamespace(st_size=size, **{name: getattr(value, name, 0) for name in fields})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows directory metadata")
+@pytest.mark.parametrize("wrong_size", [4096, 12288])
+def test_windows_directory_capture_accepts_size_only_disagreement(gate, tmp_path, wrong_size):
+    directory = tmp_path / "directory-size-witness"
+    directory.mkdir()
+    stored_lstat, stored_fstat = gate.os.lstat, gate.os.fstat
+    actual = stored_lstat(directory)
+    assert actual.st_ino != 0
+    calls = {"path": 0, "descriptor": 0}
+
+    def path_metadata(path, *args, **kwargs):
+        value = stored_lstat(path, *args, **kwargs)
+        if Path(path) == directory:
+            calls["path"] += 1
+            return _directory_metadata_with_size(value, 0)
+        return value
+
+    def descriptor_metadata(fd, *args, **kwargs):
+        value = stored_fstat(fd, *args, **kwargs)
+        if (value.st_dev, value.st_ino) == (actual.st_dev, actual.st_ino):
+            calls["descriptor"] += 1
+            return _directory_metadata_with_size(value, wrong_size)
+        return value
+
+    with mock.patch.object(gate.os, "lstat", side_effect=path_metadata), \
+         mock.patch.object(gate.os, "fstat", side_effect=descriptor_metadata):
+        fd, identity = gate._capture_directory(directory)
+        try:
+            assert identity == gate._directory_generation(directory)
+            assert identity[:2] == (actual.st_dev, actual.st_ino)
+        finally:
+            os.close(fd)
+    assert calls["path"] >= 2 and calls["descriptor"] >= 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows directory metadata")
+def test_windows_direct_root_locator_stays_bound_across_size_views(gate):
+    layout, root = gate._layout_for_gate(GATE)
+    stored_lstat = gate.os.lstat
+    sizes = [0, 12288]
+
+    def observe_with_size(size):
+        def directory_lookup(path, *args, **kwargs):
+            value = stored_lstat(path, *args, **kwargs)
+            if Path(path) == root:
+                return _directory_metadata_with_size(value, size)
+            return value
+        with mock.patch.object(gate.os, "lstat", side_effect=directory_lookup):
+            return gate._observe_root_locator(GATE, layout, root)
+
+    before, after = map(observe_with_size, sizes)
+    assert before.kind == after.kind == "directory"
+    assert before == after
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows file metadata")
+def test_windows_regular_file_identity_remains_size_sensitive(gate, tmp_path):
+    target = tmp_path / "file-size-witness"
+    target.write_bytes(b"control")
+    stored_lstat = gate.os.lstat
+    original = gate._regular_identity(target, single_link=True)
+
+    def wrong_size(path, *args, **kwargs):
+        value = stored_lstat(path, *args, **kwargs)
+        if Path(path) == target:
+            return _directory_metadata_with_size(value, value.st_size + 1)
+        return value
+
+    with mock.patch.object(gate.os, "lstat", side_effect=wrong_size):
+        other = gate._regular_identity(target, single_link=True)
+    assert [index for index, pair in enumerate(zip(original, other)) if pair[0] != pair[1]] == [4]
