@@ -364,7 +364,6 @@ _MAX_BLOB_BYTES = 64 * 1_048_576
 _MAX_REVIEW_CAPTURE_BYTES = 64 * 1_048_576
 # Blob payloads are not retained across acquisition: the per-object reader
 # bound limits resident payload memory, while aggregate_bytes remains evidence.
-_MAX_LINE_BYTES = 8 * 1_048_576
 _MAX_PARENT_GRAPH_BYTES = 16 * 1_048_576
 _MAX_FINDINGS = 32
 _READ_CHUNK_BYTES = 64 * 1_024
@@ -2937,13 +2936,17 @@ def _binary_content_hits(
     )
 
 
+# An accelerator scheduling unit, never a detector input limit.
+_MATCHER_BATCH_CHARS = 2 * 1024 * 1024
+
+
 def _matcher_batches(rows):
     batch = []
     size = 0
     for row in rows:
         batch.append(row)
         size += len(row[-1])
-        if len(batch) >= 8192 or size >= 2 * 1024 * 1024:
+        if len(batch) >= 8192 or size >= _MATCHER_BATCH_CHARS:
             yield batch
             batch, size = [], 0
     if batch:
@@ -5024,23 +5027,6 @@ def _parse_tree(
     return tuple(entries)
 
 
-def _line_limit_refusal(raw: bytes) -> Refusal | None:
-    # No individual line can be larger than the entire payload.
-    if len(raw) <= _MAX_LINE_BYTES:
-        return None
-    start = 0
-    while True:
-        end = raw.find(b"\n", start)
-        if end < 0:
-            return (
-                _refusal("PS-MSG-LIMIT", "line-bytes")
-                if len(raw) - start > _MAX_LINE_BYTES else None
-            )
-        if end - start > _MAX_LINE_BYTES:
-            return _refusal("PS-MSG-LIMIT", "line-bytes")
-        start = end + 1
-
-
 def _append_findings(target: list[Finding], rows: Iterable[Finding]) -> None:
     remaining = _MAX_FINDINGS - len(target)
     if remaining > 0:
@@ -5754,6 +5740,22 @@ class _HistoryProcesses:
         return await self._reader.read(oid, expected_type, scan_deadline=scan_deadline)
 
     async def match(self, rows, deadline):
+        # Whole subjects outside the accelerator's batching unit use the
+        # canonical local detector. None asks the existing row classifier to
+        # evaluate this complete original subject; it never means "no hits".
+        # Select up front: an actual native failure is not an engine fallback.
+        native = [(index, row) for index, row in enumerate(rows)
+                  if len(row[0]) <= _MATCHER_BATCH_CHARS]
+        if len(native) == len(rows):
+            return await self._match_native(rows, deadline)
+        results = [None] * len(rows)
+        if native:
+            matches = await self._match_native(tuple(row for _, row in native), deadline)
+            for (index, _), result in zip(native, matches, strict=True):
+                results[index] = result
+        return tuple(results)
+
+    async def _match_native(self, rows, deadline):
         if self._serial:
             await self._pause_reader()
         if self._matcher_context is None:
@@ -6113,9 +6115,6 @@ async def _acquire_indexed_history(
                 return record
             if native:
                 header = result.raw[:result.raw.find(b"\n\n")]
-                line_refusal = _line_limit_refusal(header)
-                if line_refusal is not None:
-                    return line_refusal
                 header_text = header.decode("utf-8", "replace")
                 if not grouped_metadata:
                     _append_findings(findings, _content_hits(
@@ -6149,9 +6148,6 @@ async def _acquire_indexed_history(
             target = _decode_tag_target(result.raw, selection.object_format)
             if isinstance(target, Refusal):
                 return target
-            line_refusal = _line_limit_refusal(result.raw)
-            if line_refusal is not None:
-                return line_refusal
             tag_text = result.raw.decode("utf-8", "replace")
             _append_findings(findings, _content_hits(
                 tag_text, oid, find_machine_paths,
@@ -6176,11 +6172,9 @@ async def _acquire_indexed_history(
             # Compact receipts seal the exact SQLite-backed set instead.
             if not indexed_objects and index.blob_count >= _MAX_BLOBS:
                 return _refusal("PS-MSG-LIMIT", "blob-count")
-            # The line bound is a property of the verified bytes, not their paths.
+            # The object reader has already admitted the complete frame.
+            # A line or binary run is a detector subject, not an input quota.
             # Every path reuses only data whose identity is checked again.
-            line_refusal = _line_limit_refusal(result.raw)
-            if line_refusal is not None:
-                return line_refusal
             aggregate_blobs += len(result.raw)
             # Keep identity and disposition, not the complete payload history.
             index.add_blob(

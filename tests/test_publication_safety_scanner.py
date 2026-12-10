@@ -3294,11 +3294,16 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_history_line_bound_is_checked_once_per_verified_blob(self):
-        module = _load_canonical_scanner("_scanner_line_bound_owner")
+    def test_history_passes_whole_admitted_blob_to_each_policy_path(self):
+        module = _load_canonical_scanner("_scanner_whole_line_owner")
         paths = (b"a.txt", b"b.txt")
-        for payload, clean in ((b"clean\nlines\n", True), (b"unbroken\n", False)):
-            with self.subTest(clean=clean):
+        former_cap = 8 * 1024 * 1024
+        for size, binary in (
+            (former_cap, False), (former_cap + 1, False),
+            (former_cap + 1, True), (module._MAX_BLOB_BYTES, True),
+        ):
+            with self.subTest(size=size, binary=binary):
+                payload = (b"\0" if binary else b"X") * (size - 4) + b"TAIL"
                 blob = _fixture_object_id("blob", payload)
                 raw_tree = b"".join(b"100644 " + path + b"\0" + bytes.fromhex(blob)
                                     for path in paths)
@@ -3312,34 +3317,77 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
                 selection = module.RangeSelection(
                     "origin", "main", "main", commit, (commit,), (commit, tree, blob)
                 )
+                seen = []
 
                 class Reader:
                     async def read(self, oid, _object_type, *, scan_deadline):
                         kind, raw = records[oid]
                         return module.ObjectReadSuccess(oid, oid, kind, raw)
 
+                def observe_text(text, path, _machine_paths, *, subject_kind, **_):
+                    if subject_kind == "history-blob":
+                        number, offset, line = next(module._selected_text_lines(text, path, subject_kind))
+                        self.assertEqual((number, offset, len(line), line[-4:]), (1, 0, size, "TAIL"))
+                        seen.append(path)
+                    return []
+
+                def observe_binary(raw, path, _machine_paths, **_):
+                    self.assertEqual((len(raw), raw[-4:]), (size, b"TAIL"))
+                    seen.append(path)
+                    return []
+
                 async def exercise():
-                    with (mock.patch.object(module, "_line_limit_refusal",
-                                            wraps=module._line_limit_refusal) as bounds,
-                          mock.patch.object(module, "_MAX_LINE_BYTES", 7),
-                          mock.patch.object(module, "_content_hits", return_value=()) as detector):
+                    with (mock.patch.object(module, "_content_hits", side_effect=observe_text),
+                          mock.patch.object(module, "_binary_content_hits", side_effect=observe_binary)):
                         result = await module._acquire_history(
                             selection, Reader(), None, module.CoverageRecorder((commit,)),
-                            asyncio.get_running_loop().time() + 10,
+                            asyncio.get_running_loop().time() + 15,
                         )
-                    bounds.assert_called_once_with(payload)
-                    if not clean:
-                        self.assertEqual((result.failure_id, result.reason),
-                                         ("PS-MSG-LIMIT", "line-bytes"))
-                        return
-                    history, _coverage, findings = result
-                    self.assertEqual({call.args[1] for call in detector.call_args_list
-                                      if call.kwargs["subject_kind"] == "history-blob"},
-                                     {path.decode() for path in paths})
+                    self.assertNotIsInstance(result, module.Refusal)
+                    history, coverage, findings = result
+                    self.assertEqual(seen, [path.decode() for path in paths])
                     self.assertEqual(len(history.subjects), len(paths))
+                    self.assertEqual(coverage.scanned_message_oids, (commit,))
                     self.assertEqual(findings, ())
 
                 asyncio.run(exercise())
+
+    def test_oversize_transport_subject_is_classified_locally_without_native_failure_fallback(self):
+        module = _load_canonical_scanner("_scanner_large_matcher_subject")
+        native_inputs = []
+        short = ("fixture small", False)
+        large = ("x" * (2 * 1024 * 1024) + " suffix", True)
+        candidate = (short, large, ("tail", False))
+
+        class NativeMatcher:
+            async def match(self, rows, deadline):
+                native_inputs.append(tuple(rows))
+                if any(len(text) > 2 * 1024 * 1024 for text, _ in rows):
+                    raise ValueError("fixture native engine cannot classify this subject")
+                return tuple((("native evidence", text),) for text, _ in rows)
+
+        async def probe():
+            owner = module._HistoryProcesses(None, None)
+            owner._serial = False
+            owner._matcher_context = object()
+            owner._matcher = NativeMatcher()
+            deadline = asyncio.get_running_loop().time() + 10
+            matched = await owner.match(candidate, deadline)
+            self.assertEqual(native_inputs, [(short, candidate[2])])
+            self.assertEqual(matched, ((("native evidence", "fixture small"),),
+                                       None, (("native evidence", "tail"),)))
+            self.assertIsNone((await owner.match((large,), deadline))[0])
+            self.assertEqual(len(native_inputs), 1)
+
+            class BrokenMatcher:
+                async def match(self, rows, deadline):
+                    raise ValueError("fixture existing worker failure")
+
+            owner._matcher = BrokenMatcher()
+            with self.assertRaisesRegex(ValueError, "existing worker failure"):
+                await owner.match(candidate, deadline)
+
+        asyncio.run(probe())
 
     def test_range_first_push_empty_remote_scans_clean_initial_commit(self) -> None:
         with tempfile.TemporaryDirectory() as td:

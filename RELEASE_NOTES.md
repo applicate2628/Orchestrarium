@@ -114,7 +114,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 - Resolve standalone scanner file and directory paths relative to the calling directory, not the repository root. Git-index and history scans still use the repository root.
 
-- Explain publication refusals caused by the historical line-size limit as incomplete content checks, not leak findings. Existing publication safeguards and scan limits are unchanged.
+- Scan complete lines in admitted Git history without a separate line-size refusal. Object-size and commit-message limits, exact coverage, and publication authorization are unchanged. Older scanner versions may still report a line-size refusal as an incomplete scan, not a finding.
 
 - When a normal global update encounters an existing retained shared-hook profile, the installer now names that reason and gives the supported preview command. The preview does not activate hooks or change their trust.
 
