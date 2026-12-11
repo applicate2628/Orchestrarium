@@ -7,7 +7,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-11
 
-- Prefer GPT-6.3 Astra for a new Orche dispatch when the target host reports the exact model and reasoning effort. Keep GPT-6.2 Astra as a compatible choice on older hosts; a reported inventory that lacks both pairs cannot authorize either. Preserve explicit pins, and do not reuse a GPT-6.2 approval for GPT-6.3. See [rollout and benchmark evidence](docs/routing/gpt-6-3-astra-hotfix-2026-12-11.md).
+- Set GPT-6.3 Astra as the factory default for the ordinary resolver and newly provisioned native science roles. Use GPT-6.2 Astra for compatible hosts only when their exact older pair is observed, or when an explicit supported pin requests it. Preserve user-owned configurations. A model list reports availability, not permission; a GPT-6.2 approval never authorizes GPT-6.3. See [rollout and benchmark evidence](docs/routing/gpt-6-3-astra-hotfix-2026-12-11.md).
 
 - Run Windows hook verification from temporary storage owned by the installer, not from the protected package directory. A standard user can verify an administrator-retained package without changing its permissions or weakening the process, script and hook checks.
 

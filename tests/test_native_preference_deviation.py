@@ -31,7 +31,7 @@ def select(model, effort, *args, rationale="Review the accepted scientific evide
 def test_admitted_nonpreferred_selection_needs_a_reason(flags):
     result = select("gpt-6.2-sol", "xhigh", *flags)
     assert result["stableId"] == REQUIRED
-    assert result["configurationDiagnostic"]["preferredModel"] == "gpt-6.2-astra"
+    assert result["configurationDiagnostic"]["preferredModel"] == "gpt-6.3-astra"
     assert "invocation" not in result
     assert result["fallback"] == "none"
 
@@ -42,16 +42,16 @@ def test_equal_reason_text_and_unavailable_preference_do_not_create_false_refusa
     assert result["status"] == "resolved"
     assert result["invocation"]["model"] == "gpt-6.2-sol"
     assert result["preferenceDeviation"] == {
-        "preferredModel": "gpt-6.2-astra", "preferredEffort": "high", "reason": REASON,
+        "preferredModel": "gpt-6.3-astra", "preferredEffort": "high", "reason": REASON,
     }
     assert "preferenceDeviationChoices" not in result
 
 
 def test_preference_does_not_grant_approval_and_effort_changes_need_a_reason():
-    extra = select("gpt-6.2-astra", "xhigh", "--preference-deviation-reason", REASON)
+    extra = select("gpt-6.3-astra", "xhigh", "--preference-deviation-reason", REASON)
     assert extra["configurationDiagnostic"]["stage"] == "model-launch-policy"
-    assert select("gpt-6.2-astra", "xhigh", "--user-approved-launch")["stableId"] == REQUIRED
-    same = select("gpt-6.2-astra", "high", "--user-approved-launch")
+    assert select("gpt-6.3-astra", "xhigh", "--user-approved-launch")["stableId"] == REQUIRED
+    same = select("gpt-6.3-astra", "high", "--user-approved-launch")
     assert same["status"] == "resolved"
     assert "preferenceDeviation" not in same
 
@@ -81,7 +81,7 @@ def test_offered_deviation_reasons_are_advisory_and_use_the_same_argument():
     assert selected["preferenceDeviation"]["reason"] == reasons["task-fit"]
     assert "preferenceDeviationChoices" not in selected
 
-    denied = select("gpt-6.2-astra", "xhigh", "--preference-deviation-reason", reasons["user-preference"])
+    denied = select("gpt-6.3-astra", "xhigh", "--preference-deviation-reason", reasons["user-preference"])
     assert denied["status"] == "denied"
     assert denied["configurationDiagnostic"]["stage"] == "model-launch-policy"
     assert "preferenceDeviationChoices" not in denied["configurationDiagnostic"]
@@ -104,7 +104,7 @@ def test_consultant_review_recovers_an_admissible_astra_deviation_with_an_offere
 
     select_astra = (
         "--ordinary-native-action", "resolve", "--caller-rationale", "Review the proposed design.",
-        "--approved-scope-json", '{"read":true}', "--requested-model", "gpt-6.2-astra",
+        "--approved-scope-json", '{"read":true}', "--requested-model", "gpt-6.3-astra",
         "--requested-effort", "xhigh",
     )
     # This models a separate caller approval; no host launch or provider is exercised.
@@ -116,7 +116,7 @@ def test_consultant_review_recovers_an_admissible_astra_deviation_with_an_offere
     diag = missing["configurationDiagnostic"]
     assert diag["stage"] == "preference-deviation"
     assert (diag["preferredModel"], diag["preferredEffort"]) == ("gpt-6.2-sol", "high")
-    assert (diag["requestedModel"], diag["requestedEffort"]) == ("gpt-6.2-astra", "xhigh")
+    assert (diag["requestedModel"], diag["requestedEffort"]) == ("gpt-6.3-astra", "xhigh")
 
     choices = diag["preferenceDeviationChoices"]
     assert choices == description["preferenceDeviationChoices"]
@@ -130,7 +130,7 @@ def test_consultant_review_recovers_an_admissible_astra_deviation_with_an_offere
     assert chosen["status"] == "resolved"
     assert chosen["callerRationale"] == "Review the proposed design."
     assert chosen["preferenceDeviation"]["reason"] == chosen_text
-    assert (chosen["invocation"]["model"], chosen["invocation"]["reasoningEffort"]) == ("gpt-6.2-astra", "xhigh")
+    assert (chosen["invocation"]["model"], chosen["invocation"]["reasoningEffort"]) == ("gpt-6.3-astra", "xhigh")
     assert "preferenceDeviationChoices" not in chosen
 
     no_approval = run(*select_astra, "--preference-deviation-reason", reasons["user-preference"])

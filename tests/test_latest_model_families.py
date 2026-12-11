@@ -13,7 +13,10 @@ class LatestFamiliesTests(unittest.TestCase):
         policy = json.loads((ROOT / "shared/role-routing-policy.v1.json").read_bytes())
         stock = {p["codexModel"] for p in policy["profiles"].values()}
         self.assertEqual(policy["codexModelUpgrades"], {"gpt-6.2-astra": "gpt-6.3-astra"})
-        self.assertEqual(stock | set(policy["codexModelUpgrades"].values()), CURRENT_CODEX_FAMILY_MODELS)
+        self.assertIn("gpt-6.3-astra", stock)
+        self.assertNotIn("gpt-6.2-astra", stock)
+        compatibility = set(policy["codexModelUpgrades"]) | set(policy["codexModelUpgrades"].values())
+        self.assertEqual(stock | compatibility, CURRENT_CODEX_FAMILY_MODELS)
         for group in ("roles", "skillOnlyRoles"):
             for role in policy[group].values():
                 self.assertIn(role["defaultProfile"], role["allowedProfiles"])
@@ -111,7 +114,12 @@ class LatestFamiliesTests(unittest.TestCase):
         policy = json.loads((ROOT / "shared/role-routing-policy.v1.json").read_bytes())
         prior_dir = ROOT / "tests/fixtures/native-luna-policy-priors/no-low-previous"
         prior = json.loads((prior_dir / "role-routing-policy.v1.json").read_bytes())
-        self.assertEqual(policy["profiles"], {k: v for k, v in prior["profiles"].items() if v["effort"] != "low"})
+        expected = {name: profile for name, profile in prior["profiles"].items() if profile["effort"] != "low"}
+        upgrades = policy["codexModelUpgrades"]
+        for profile in expected.values():
+            if profile["codexModel"] in upgrades:
+                profile["codexModel"] = upgrades[profile["codexModel"]]
+        self.assertEqual(policy["profiles"], expected)
         self.assertEqual(policy["taskRoleEligibility"], prior["taskRoleEligibility"])
         for catalog in ("roles", "skillOnlyRoles"):
             for name, role in policy[catalog].items():

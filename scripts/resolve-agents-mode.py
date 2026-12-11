@@ -1712,24 +1712,32 @@ def _describe_ordinary_native_role_options_in_layout(
     for name in option_names:
         profile = policy["profiles"][name]
         model, effort = profile["codexModel"], profile["effort"]
-        # An upgrade is an observed alternative for this effort, never a rewrite
-        # of role or carrier controls, or an inference from unrelated host lists.
-        preferred = upgrades.get(model)
-        compatible = None
-        if (preferred and reported_pairs is not None and effort in reported_pairs.get(preferred, ())
-                and (model, effort) not in (role_pin, carrier)):
-            if effort in reported_pairs.get(model, ()):
-                compatible = model
-            model = preferred
-        forbidden, _needs_agreement = launch_policy.launch_requirements("codex", model, effort)
-        if forbidden is not None:
+        candidates = (model,)
+        successor = upgrades.get(model)
+        predecessors = [prior for prior, current in upgrades.items() if current == model]
+        if reported_pairs is not None and successor is not None:
+            candidates = (successor, model)
+        elif len(predecessors) == 1:
+            # Old stock is a fallback only with an exact observed pair. A
+            # literal configured pin remains discoverable without that proof.
+            predecessor = predecessors[0]
+            if reported_pairs is not None or (predecessor, effort) in (role_pin, carrier):
+                candidates = (model, predecessor)
+        for pin in (role_pin, carrier):
+            if pin is not None and pin[1] == effort and pin[0] in candidates:
+                candidates = (pin[0],)
+                break
+        allowed = [
+            candidate for candidate in candidates
+            if launch_policy.launch_requirements("codex", candidate, effort)[0] is None
+            and (reported_pairs is None or effort in reported_pairs.get(candidate, ()))
+            and (reported_models is None or candidate in reported_models)
+            and (reported_efforts is None or effort in reported_efforts)
+        ]
+        if not allowed:
             continue
-        if reported_pairs is not None and effort not in reported_pairs.get(model, ()):
-            continue
-        if reported_models is not None and model not in reported_models:
-            continue
-        if reported_efforts is not None and effort not in reported_efforts:
-            continue
+        model = allowed[0]
+        compatible = allowed[1] if len(allowed) == 2 else None
         capability = (
             "controls-unavailable"
             if not explicit_controls
@@ -1761,7 +1769,9 @@ def _describe_ordinary_native_role_options_in_layout(
     if contract["roleKind"] == "native":
         model, effort = contract["configuredModel"], contract["configuredEffort"]
         factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
-        user_control = (model, effort) != (factory["codexModel"], factory["effort"]) or (configured and model in upgrades)
+        user_control = (model, effort) != (factory["codexModel"], factory["effort"]) or (
+            configured and (model in upgrades or model in upgrades.values())
+        )
         if model is not None and effort is not None and user_control:
             effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
             if effective is None:

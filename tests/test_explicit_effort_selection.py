@@ -127,11 +127,15 @@ class ExplicitSelectionTests(unittest.TestCase):
 
     def test_astra_compatibility_is_not_a_silent_alias_or_flattened_promotion(self):
         old, new = "gpt-6.2-astra", "gpt-6.3-astra"
-        for inventory in ({}, {"reportedModels": [old, new], "reportedEfforts": ["high", "max"]},
-                          {"reportedModelEfforts": {old: ["high", "max"]}}):
+        for inventory in ({}, {"reportedModels": [old, new], "reportedEfforts": ["high", "max"]}):
             desc = self.describe("computational-scientist", "critical-design", {**HOST, **inventory})
-            self.assertEqual(self.select(desc, user_approved_launch=True)["resolvedModel"], old)
-            self.assertEqual(self.select(desc, new, "high", user_approved_launch=True)["status"], "denied")
+            default = self.select(desc, user_approved_launch=True)
+            self.assertEqual((default["resolvedModel"], default["hostCapability"]), (new, "capability-unknown"))
+            self.assertEqual(self.select(desc, old, "high", user_approved_launch=True)["status"], "denied")
+        desc = self.describe("computational-scientist", "critical-design",
+                             {**HOST, "reportedModelEfforts": {old: ["high", "max"]}})
+        self.assertEqual(self.select(desc, user_approved_launch=True)["resolvedModel"], old)
+        self.assertEqual(self.select(desc, new, "high", user_approved_launch=True)["status"], "denied")
         only_max = self.describe("computational-scientist", "critical-design",
                                  {**HOST, "reportedModelEfforts": {new: ["max"]}})
         self.assertIsNone(only_max["defaultInvocation"])
@@ -178,18 +182,29 @@ class ExplicitSelectionTests(unittest.TestCase):
             roles = Path(temporary) / "agents"
             shutil.copytree(ROOT / "src.codex/agents", roles)
             path = roles / (role + ".toml")
-            path.write_bytes(path.read_bytes() + b"\n# Keep the configured model.\n")
+            factory = path.read_bytes()
+
             def discover(models):
+                observed = {m: ["high"] for m in models}
+                observed["gpt-6.2-sol"] = ["xhigh"]
                 return resolver._describe_ordinary_native_role_options_in_layout(
-                    role, "critical-design", {**HOST, "reportedModelEfforts": {m: ["high"] for m in models}},
+                    role, "critical-design", {**HOST, "reportedModelEfforts": observed},
                     repo_root=ROOT, manifest_path=roles / "orchestrarium-role-manifest.json", role_root=roles)
-            pinned = discover([old, new])
-            self.assertEqual(self.select(pinned, user_approved_launch=True)["resolvedModel"], old)
-            unavailable = self.select(discover([new]), user_approved_launch=True)
-            self.assertEqual(unavailable["status"], "denied")
-            self.assertNotIn("invocation", unavailable)
-            self.assertEqual(path.read_bytes(), (ROOT / "src.codex/agents" / path.name).read_bytes()
-                             + b"\n# Keep the configured model.\n")
+
+            for pinned, other in ((old, new), (new, old)):
+                with self.subTest(pinned=pinned):
+                    configured = factory.replace(f'model = "{new}"'.encode(), f'model = "{pinned}"'.encode())
+                    configured += b"\n# Keep the configured model.\n"
+                    path.write_bytes(configured)
+                    both = discover([old, new])
+                    self.assertEqual(self.select(both, user_approved_launch=True)["resolvedModel"], pinned)
+                    override = self.select(both, "gpt-6.2-sol", "xhigh", preference_deviation_reason=CHOICE_REASON)
+                    self.assertEqual(override["status"], "denied", override)
+                    self.assertEqual(override["configurationDiagnostic"]["reason"], "requested-tuple-overridden")
+                    unavailable = self.select(discover([other]), user_approved_launch=True)
+                    self.assertEqual(unavailable["status"], "denied")
+                    self.assertNotIn("invocation", unavailable)
+                    self.assertEqual(path.read_bytes(), configured)
 
     def test_legacy_host_lists_do_not_confirm_cross_product(self):
         described = self.describe(host={**HOST,
@@ -243,7 +258,7 @@ class ExplicitSelectionTests(unittest.TestCase):
         self.assertEqual(self.select(no_controls, "gpt-6.1-terra", "high")["stableId"], "E_ORDINARY_NATIVE_CONTROLS_UNAVAILABLE")
         filtered = self.describe(host={**HOST, "reportedModels": ["gpt-6.2-sol"], "reportedEfforts": ["high"]})
         self.assertEqual(self.select(filtered, "gpt-6.1-terra", "high")["status"], "denied")
-        for model, effort in (("gpt-6.2-astra", "high"), ("gpt-6.1-terra", "max")):
+        for model, effort in (("gpt-6.3-astra", "high"), ("gpt-6.1-terra", "max")):
             denied = self.select(desc, model, effort, preference_deviation_reason=CHOICE_REASON)
             self.assertEqual(denied["status"], "denied")
             self.assertEqual(denied["configurationDiagnostic"]["reason"], "individual-launch-approval-required")

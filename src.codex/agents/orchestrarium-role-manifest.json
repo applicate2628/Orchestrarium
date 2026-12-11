@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
   "packRevision": "1.x-native-role-policy-v1",
-  "policySha256": "4cbc1f616791b5071604955d397b643f2e338fc9ee03b85f55989ee65d9d5627",
+  "policySha256": "fc3ed928abbc4e2b56b90309310a00d456aae90933f968d625686e66c77ceca4",
   "roles": {
     "algorithm-scientist": {
       "relativePath": "algorithm-scientist.toml",
-      "sha256": "fcf89a9be74b37259c767415253e9f498004a5402d6e867e7f8bd4a1140769a7",
+      "sha256": "c59108d9df0b7f74bbb3083b2847111967373821caca4c912b0d91164d740826",
       "developerInstructionsSha256": "ae6d8000250d892796c08e5264153e82616750dd94215e87168c4ee43906069b"
     },
     "analyst": {
@@ -30,7 +30,7 @@
     },
     "computational-scientist": {
       "relativePath": "computational-scientist.toml",
-      "sha256": "b10b4f9f37057f9fa5d4f4dad0ca1d3abd5990a1ddf6db52bbc43d22c1f112f6",
+      "sha256": "6d0edd8dab99ae03e260f60ad79afeb5b543ca5d1ccc890aee459adcdc4f30c8",
       "developerInstructionsSha256": "8ae2d9dd61ed5d128f4c8e7e0d0bf66375b606568993e5bf91d2665c38291263"
     },
     "default": {

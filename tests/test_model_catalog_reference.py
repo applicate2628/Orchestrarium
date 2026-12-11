@@ -110,7 +110,14 @@ class ModelCatalogueTests(unittest.TestCase):
             self.assertNotIn("Traceback", raised.exception.stderr)
 
     def test_benchmark_uses_one_cost_unit_per_allowed_effort(self):
-        description = self.describe(role="worker", task="engineering")
+        efforts = {"gpt-6.2-astra": ["high"], "gpt-6.2-sol": ["medium", "high"], "gpt-6-luna": ["high"]}
+        rows = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in supported]}
+                for model, supported in efforts.items()]
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "catalog.json"
+            report.write_text(json.dumps({"pages": [{"requestCursor": None,
+                "result": {"data": rows, "nextCursor": None}}]}), encoding="utf-8")
+            description = self.describe("--host-model-list-json", str(report), role="worker", task="engineering")
         basis = description["modelCatalogBenchmark"]
         self.assertEqual(basis["baseline"], {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"})
         self.assertEqual(basis["observedDate"], "2026-11-22")

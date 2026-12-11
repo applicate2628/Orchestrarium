@@ -22,15 +22,18 @@ class CriticalReviewTriggerTests(unittest.TestCase):
         command = [sys.executable, "-B", str(RESOLVER), "--provider", "codex",
                    "--ordinary-native-action", "resolve", "--critical-checkpoint-json",
                    json.dumps(facts), "--json", "--host-controls", host,
-                   "--reported-model", "gpt-6.2-sol", "--reported-effort", "high",
-                   "--reported-effort", "xhigh", "--caller-rationale", "offline fixture",
+                   "--host-model-list-json", "-", "--caller-rationale", "offline fixture",
                    "--approved-scope-json", '{"readOnly":true}']
+        models = ["gpt-6.2-sol"]
         if available:
-            command.extend(["--reported-model", "gpt-6.2-astra"])
+            models.append("gpt-6.3-astra")
+        rows = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("high", "xhigh")]}
+                for model in models]
+        inventory = {"pages": [{"requestCursor": None, "result": {"data": rows, "nextCursor": None}}]}
         if approved:  # Synthetic consent flag; this test never invokes a model.
             command.append("--user-approved-launch")
         return subprocess.run(command + list(extra), cwd=ROOT, capture_output=True,
-                              text=True, timeout=20)
+                              input=json.dumps(inventory), text=True, timeout=20)
 
     def result(self, **kw):
         p = self.select(**kw)

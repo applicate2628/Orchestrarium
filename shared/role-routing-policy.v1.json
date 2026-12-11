@@ -202,25 +202,25 @@
     "astra-medium": {
       "modelTier": "apex",
       "effort": "medium",
-      "codexModel": "gpt-6.2-astra",
+      "codexModel": "gpt-6.3-astra",
       "useCriteria": "Explicit exception for difficult unknown-model research, conflicting assumptions, or costly latent error; direct selection allowed without an automatic ladder."
     },
     "astra-high": {
       "modelTier": "apex",
       "effort": "high",
-      "codexModel": "gpt-6.2-astra",
+      "codexModel": "gpt-6.3-astra",
       "useCriteria": "Preferred scientific formulation candidate and eligible for complex substantive audits, architecture and security when the authorized task warrants it. Scoped task authorization may cover retries; provider, spending and Max approvals remain separate."
     },
     "astra-xhigh": {
       "modelTier": "apex",
       "effort": "xhigh",
-      "codexModel": "gpt-6.2-astra",
+      "codexModel": "gpt-6.3-astra",
       "useCriteria": "Select when scientific formulation, complex audit, architecture or security needs additional reasoning. Same scoped task authorization boundary as Astra High; no automatic promotion or unbounded spending grant."
     },
     "astra-max": {
       "modelTier": "apex",
       "effort": "max",
-      "codexModel": "gpt-6.2-astra",
+      "codexModel": "gpt-6.3-astra",
       "useCriteria": "Maximum Astra effort only with explicit user approval."
     },
     "terra-6.1-medium": {

@@ -88,7 +88,8 @@ class ScopedAstraTests(unittest.TestCase):
         spec.loader.exec_module(resolver)
         description = resolver.describe_ordinary_native_role_options(
             "qa-engineer", "review",
-            {"explicitModelControl": True, "explicitReasoningEffortControl": True},
+            {"explicitModelControl": True, "explicitReasoningEffortControl": True,
+             "reportedModelEfforts": {"gpt-6.2-astra": ["high", "max"]}},
             repo_root=root)
         self.assertEqual(description["status"], "available", description)
         grant = self.grant("review")

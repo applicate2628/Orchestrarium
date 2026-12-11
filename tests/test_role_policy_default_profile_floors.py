@@ -175,7 +175,7 @@ def test_scientific_role_discovery_exposes_explicit_default_and_astra_range() ->
         for option in description["options"]
     }
     assert {
-        ("gpt-6.2-astra", effort, "capability-unknown")
+        ("gpt-6.3-astra", effort, "capability-unknown")
         for effort in ("medium", "high", "xhigh", "max")
     } <= discovered
     assert {
@@ -206,7 +206,7 @@ def test_ordinary_resolver_uses_generic_for_default_and_explicit_tuple() -> None
     )
     explicit = RESOLVER.resolve_ordinary_native_dispatch(
         description,
-        requested_model="gpt-6.2-astra",
+        requested_model="gpt-6.3-astra",
         requested_effort="medium",
         caller_rationale="The contract is bounded, clear, and directly testable.", preference_deviation_reason="The bounded written requirements make the requested lower effort sufficient.",
         approved_execution_scope=scope,
@@ -218,7 +218,7 @@ def test_ordinary_resolver_uses_generic_for_default_and_explicit_tuple() -> None
     assert default["invocation"]["omitAgentType"] is True
     assert default["requestedModel"] is None
     assert default["resolvedEffort"] == "high"
-    assert explicit["invocation"]["model"] == "gpt-6.2-astra"
+    assert explicit["invocation"]["model"] == "gpt-6.3-astra"
     assert explicit["invocation"]["reasoningEffort"] == "medium"
     assert explicit["invocation"]["forkTurns"] == "none"
     assert "agentType" not in explicit["invocation"]
@@ -311,7 +311,7 @@ def test_ordinary_discovery_filters_reported_host_capabilities_and_max_needs_app
         {
             "explicitModelControl": True,
             "explicitReasoningEffortControl": True,
-            "reportedModels": ["gpt-6.2-astra"],
+            "reportedModels": ["gpt-6.3-astra"],
             "reportedEfforts": ["low", "max"],
         },
         repo_root=ROOT,
@@ -322,14 +322,14 @@ def test_ordinary_discovery_filters_reported_host_capabilities_and_max_needs_app
 
     denied = RESOLVER.resolve_ordinary_native_dispatch(
         description,
-        requested_model="gpt-6.2-astra",
+        requested_model="gpt-6.3-astra",
         requested_effort="max",
         caller_rationale="Maximum effort was requested.",
         approved_execution_scope=_scientific_scope(),
     )
     admitted = RESOLVER.resolve_ordinary_native_dispatch(
         description,
-        requested_model="gpt-6.2-astra",
+        requested_model="gpt-6.3-astra",
         requested_effort="max",
         caller_rationale="The user explicitly approved maximum effort.", preference_deviation_reason="This commissioning case requires a separately explained maximum-depth pass.",
         approved_execution_scope=_scientific_scope(),
@@ -354,7 +354,7 @@ def test_every_ordinary_eligibility_edge_has_default_and_astra_options() -> None
             intersection = set(role["allowedProfiles"]) & set(task["admissibleProfiles"])
             assert role["defaultProfile"] in intersection
             assert any(
-                policy["profiles"][profile]["codexModel"] == "gpt-6.2-astra"
+                policy["profiles"][profile]["codexModel"] == "gpt-6.3-astra"
                 for profile in intersection
             ), (task_name, role_name)
 
@@ -406,7 +406,7 @@ def test_ordinary_native_cli_projects_explicit_host_controls_without_launching()
             "--host-controls",
             "explicit",
             "--requested-model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "--requested-effort",
             "xhigh",
             "--caller-rationale",
@@ -427,7 +427,7 @@ def test_ordinary_native_cli_projects_explicit_host_controls_without_launching()
     assert result.returncode == 0, result.stdout + result.stderr
     decision = json.loads(result.stdout)
     assert decision["status"] == "resolved"
-    assert decision["invocation"]["model"] == "gpt-6.2-astra"
+    assert decision["invocation"]["model"] == "gpt-6.3-astra"
     assert decision["invocation"]["reasoningEffort"] == "xhigh"
     assert "agentType" not in decision["invocation"]
 
@@ -451,7 +451,7 @@ def test_skill_only_catalog_resolves_default_and_explicit_choices_without_agent_
     )
     explicit = RESOLVER.resolve_ordinary_native_dispatch(
         description,
-        requested_model="gpt-6.2-astra",
+        requested_model="gpt-6.3-astra",
         requested_effort="medium",
         caller_rationale="The accepted UI change is bounded and directly testable.", preference_deviation_reason="Bounded UI behavior makes the requested alternate pair a deliberate fit.",
         approved_execution_scope=_scientific_scope(),
@@ -468,7 +468,7 @@ def test_skill_only_catalog_resolves_default_and_explicit_choices_without_agent_
     assert default["invocation"]["reasoningEffort"] == "high"
     assert default["invocation"]["forkTurns"] == "none"
     assert "agentType" not in default["invocation"]
-    assert explicit["resolvedModel"] == "gpt-6.2-astra"
+    assert explicit["resolvedModel"] == "gpt-6.3-astra"
     assert explicit["resolvedEffort"] == "medium"
     assert "agentType" not in explicit["invocation"]
     assert explicit["profession"] == default["profession"]
@@ -1073,7 +1073,7 @@ def _supervised_luna_host() -> dict:
         "explicitModelControl": True,
         "explicitReasoningEffortControl": True,
         "reportedModels": [
-            "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
+            "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
         ],
         "reportedEfforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "reportedAgentTypes": [
@@ -1212,7 +1212,7 @@ def test_supervised_luna_keeps_input_pairing_and_preserves_refused_bytes(
 
 
 @pytest.mark.parametrize("model,effort,legacy", [
-    ("gpt-6.2-astra", "high", False), ("gpt-6.2-astra", "max", True),
+    ("gpt-6.3-astra", "high", False), ("gpt-6.3-astra", "max", True),
     ("gpt-6.1-terra", "max", True), ("gpt-6-luna", "max", True),
     ("gpt-6.2-sol", "max", True),
 ])
@@ -1249,7 +1249,7 @@ def test_sol_default_preserves_current_terra_medium_choice():
     assert all(option["model"] != "gpt-5.6-terra" for option in description["options"])
 
 
-@pytest.mark.parametrize("model,effort", [("gpt-6.1-terra", "low"), ("gpt-6-luna", "medium"), ("gpt-6.2-astra", "low")])
+@pytest.mark.parametrize("model,effort", [("gpt-6.1-terra", "low"), ("gpt-6-luna", "medium"), ("gpt-6.3-astra", "low"), ("gpt-6.2-astra", "low")])
 def test_raw_description_and_explicit_low_cannot_use_approval_to_lower_minimum(model, effort):
     original = RESOLVER.describe_ordinary_native_role_options("backend-engineer", "engineering", _unknown_astra_host(), repo_root=ROOT)
     # JSON/plain description compatibility is not runtime/authority attestation.
@@ -1273,9 +1273,9 @@ def test_public_role_option_order_is_advisory_and_retains_scientific_choice(role
     options = description["options"]
     positions = {option["profile"]: index for index, option in enumerate(options)}
     for current in ("terra-6.1-high", "terra-6.1-xhigh"):
-        assert all(positions[current] < index for index, option in enumerate(options) if option["model"] == "gpt-6.2-astra")
-    agreement = [index for index, option in enumerate(options) if option["model"] == "gpt-6.2-astra" or option["effort"] == "max"]
-    ordinary = [index for index, option in enumerate(options) if option["model"] != "gpt-6.2-astra" and option["effort"] != "max"]
+        assert all(positions[current] < index for index, option in enumerate(options) if option["model"] == "gpt-6.3-astra")
+    agreement = [index for index, option in enumerate(options) if option["model"] == "gpt-6.3-astra" or option["effort"] == "max"]
+    ordinary = [index for index, option in enumerate(options) if option["model"] != "gpt-6.3-astra" and option["effort"] != "max"]
     assert max(ordinary) < min(agreement)
     science = RESOLVER.resolve_ordinary_native_dispatch(description,
         requested_model="gpt-6.2-sol", requested_effort="high",
