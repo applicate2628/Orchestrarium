@@ -1920,7 +1920,7 @@ this is not evidence that an actual AGY/Gemini Lead session invoked the route.
 Active SDK implementation owner: the existing PR19 lane. Shared main routing and
 global installation changes belong to their existing separate owner and are
 integrated by revision, not overwritten. Current managed Codex families are
-Luna 6, Terra 6.1, Sol 6.2 and Astra 6.2; Low is excluded by the shared owner.
+Luna 6, Terra 6.1, Sol 6.2 and Astra; Low is excluded by the shared owner.
 A native-acceptance wait must not block independent source work.
 
 The historical setup checkpoints were `ee794cf2` and `264f629d`; their package

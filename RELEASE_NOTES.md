@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-11
 
+- Prefer GPT-6.3 Astra for a new Orche dispatch when the target host reports the exact model and reasoning effort. Keep GPT-6.2 Astra as a compatible choice on older hosts; a reported inventory that lacks both pairs cannot authorize either. Preserve explicit pins, and do not reuse a GPT-6.2 approval for GPT-6.3. See [rollout and benchmark evidence](docs/routing/gpt-6-3-astra-hotfix-2026-12-11.md).
+
 - Run Windows hook verification from temporary storage owned by the installer, not from the protected package directory. A standard user can verify an administrator-retained package without changing its permissions or weakening the process, script and hook checks.
 
 - When the bugfix-discipline guard blocks an edit, its message now says it did not see a supported diagnostic report or diagnostic skill invocation in the current turn. The conditions for allowing edits are unchanged.

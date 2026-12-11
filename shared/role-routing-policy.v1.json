@@ -120,8 +120,12 @@
     },
     "models": {
       "codex": {
+        "gpt-6.3-astra": {
+          "strength": "Preferred Astra generation for admitted tasks when the host reports the exact effort.",
+          "tradeoff": "Verify the selected host and scope. Earlier Astra measurements do not apply."
+        },
         "gpt-6.2-astra": {
-          "strength": "Top capability in this policy for difficult science, engineering and critical review.",
+          "strength": "Compatibility Astra choice for existing controls or hosts without the preferred pair.",
           "tradeoff": "Higher token rates; reserve for tasks where a reasoning error or missed finding is expensive."
         },
         "gpt-6.2-sol": {
@@ -138,6 +142,9 @@
         }
       }
     }
+  },
+  "codexModelUpgrades": {
+    "gpt-6.2-astra": "gpt-6.3-astra"
   },
   "modelTierOrder": [
     "mechanical",

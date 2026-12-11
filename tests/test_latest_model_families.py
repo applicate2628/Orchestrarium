@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class LatestFamiliesTests(unittest.TestCase):
     def test_current_policy_has_only_latest_confirmed_families(self):
         policy = json.loads((ROOT / "shared/role-routing-policy.v1.json").read_bytes())
-        self.assertEqual({p["codexModel"] for p in policy["profiles"].values()}, CURRENT_CODEX_FAMILY_MODELS)
+        stock = {p["codexModel"] for p in policy["profiles"].values()}
+        self.assertEqual(policy["codexModelUpgrades"], {"gpt-6.2-astra": "gpt-6.3-astra"})
+        self.assertEqual(stock | set(policy["codexModelUpgrades"].values()), CURRENT_CODEX_FAMILY_MODELS)
         for group in ("roles", "skillOnlyRoles"):
             for role in policy[group].values():
                 self.assertIn(role["defaultProfile"], role["allowedProfiles"])
@@ -24,6 +26,14 @@ class LatestFamiliesTests(unittest.TestCase):
                 if admitted is not None:
                     self.assertIn(default, admitted)
                     self.assertTrue(set(admitted) & set(role["allowedProfiles"]))
+
+    def test_new_astra_keeps_the_effective_approval_and_effort_boundary(self):
+        model = "gpt-6.3-astra"
+        for effort in ("medium", "high", "xhigh", "max"):
+            self.assertEqual(qualify_launch("codex", model, effort), "individual-launch-approval-required")
+            self.assertIsNone(qualify_launch("codex", model, effort, user_approved_launch=True))
+        for effort in ("low", "ultra", "persistent", "MAX", "unexpected"):
+            self.assertIsNotNone(qualify_launch("codex", model, effort, user_approved_launch=True))
 
     def test_old_or_unconfirmed_generation_cannot_be_approved_back_in(self):
         retired = ("gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "GPT-5.6-sol", "gpt-5.4", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol",

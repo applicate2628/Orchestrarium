@@ -4,7 +4,7 @@
   "files": {
     "model_routing/launch_policy.py": {
       "source": "scripts/model_routing/launch_policy.py",
-      "sha256": "eaf751a2d6347e01a78f38d0946b06296e1c596aeb78c761bc491795f7a12c78",
+      "sha256": "37ebaadafec08f2a727fde3948c174150d9d53c5ce0afd1622538e735966dbb0",
       "destination": "scripts/model_routing/launch_policy.py"
     },
     "provider_prompt.py": {

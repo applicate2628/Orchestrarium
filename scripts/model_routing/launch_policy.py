@@ -6,9 +6,10 @@ with their actual owners. This module has no runtime or filesystem dependency.
 from __future__ import annotations
 
 
-# Confirmed current families, not a numeric version ladder (Terra remains 6.1).
+# Astra generations share approval requirements; discovery owns host eligibility.
+_ASTRA_MODELS = frozenset({"gpt-6.2-astra", "gpt-6.3-astra"})
 CURRENT_CODEX_FAMILY_MODELS = frozenset({
-    "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra",
+    "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", *_ASTRA_MODELS,
 })
 
 
@@ -23,11 +24,13 @@ def launch_requirements(provider: str, model: str, effort: str) -> tuple[str | N
     if effort == "ultra":
         return "automatic-delegation-effort-not-admitted", False
     if provider == "codex":
+        if model in _ASTRA_MODELS and effort not in {"medium", "high", "xhigh", "max"}:
+            return "astra-effort-not-admitted", False
         if model == "gpt-6-luna" and effort not in {"high", "xhigh", "max"}:
             return "luna-minimum-high", False
         if model == "gpt-6.1-terra" and effort not in {"medium", "high", "xhigh", "max"}:
             return "terra-minimum-medium", False
-    return None, (provider == "codex" and model == "gpt-6.2-astra") or effort == "max"
+    return None, (provider == "codex" and model in _ASTRA_MODELS) or effort == "max"
 
 
 def qualify_launch(provider: str, model: str, effort: str, *,
@@ -40,12 +43,15 @@ def qualify_launch(provider: str, model: str, effort: str, *,
     if reason is not None:
         return reason
     # This is caller-carried evidence of an existing task grant, not permission
-    # minted by a flag. Outer provider/quota permissions remain with their owner.
+    # minted by a flag. An unbound legacy grant covered only Astra 6.2.
+    # Outer provider/quota permissions remain with their owner.
     scoped_astra = (
-        provider == "codex" and model == "gpt-6.2-astra"
+        provider == "codex" and model in _ASTRA_MODELS
         and effort in {"high", "xhigh"}
         and task_class in {"critical-design", "critical-security", "review"}
         and type(astra_task_authorization) is dict
+        and type(granted_model := astra_task_authorization.get("model", "gpt-6.2-astra")) is str
+        and granted_model == model
         and astra_task_authorization.get("taskClass") == task_class
         and all(type(astra_task_authorization.get(key)) is str
                 and astra_task_authorization[key].strip()

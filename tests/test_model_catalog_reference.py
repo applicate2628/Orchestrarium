@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import runpy
 import subprocess
+import tempfile
 import sys
 import unittest
 
@@ -35,6 +36,78 @@ class ModelCatalogueTests(unittest.TestCase):
     def test_catalogue_never_adds_host_filtered_models(self):
         description = self.describe("--reported-model", "gpt-6.2-sol")
         self.assertEqual([row["model"] for row in description["modelCatalog"]], ["gpt-6.2-sol"])
+
+    def test_app_server_model_list_preserves_exact_pairs_and_declines_partial_pages(self):
+        rows = [
+            {"model": "gpt-6.2-astra", "id": "catalog-id-not-launch-name",
+             "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "High"}]},
+            {"model": "gpt-6.2-sol", "id": "other-catalog-id",
+             "supportedReasoningEfforts": [{"reasoningEffort": "xhigh", "description": "Extra high"}]},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            first = {"requestCursor": None, "result": {"data": rows[:1], "nextCursor": "p2"}}
+            second = {"requestCursor": "p2", "result": {"data": rows[1:], "nextCursor": None}}
+            for pages in ([first, second], [{"requestCursor": None, "result": {"data": rows, "nextCursor": None}}]):
+                report.write_text(json.dumps({"pages": pages}), encoding="utf-8")
+                description = self.describe("--host-model-list-json", str(report))
+                options = {(row["model"], row["effort"], row["hostCapability"]) for row in description["options"]}
+                self.assertEqual(options, {("gpt-6.2-astra", "high", "reported"), ("gpt-6.2-sol", "xhigh", "reported")})
+            for pages in ([first], [second], [first, {**second, "requestCursor": "gap"}],
+                          [{"requestCursor": None, "result": {"data": rows}}],
+                          [first, {**second, "result": {"data": rows[1:]}}],
+                          [first, {**second, "result": {"data": rows[1:], "nextCursor": "p2"}}],
+                          [{"requestCursor": None, "result": {"data": rows + [rows[0]], "nextCursor": None}}],
+                          [{"requestCursor": None, "result": {"data": [{"model": "gpt-6.2-sol",
+                                                                       "supportedReasoningEfforts": [{}]}],
+                                                             "nextCursor": None}}]):
+                report.write_text(json.dumps({"pages": pages}), encoding="utf-8")
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    self.describe("--host-model-list-json", str(report))
+                self.assertIn("complete Codex model/list", raised.exception.stderr)
+            # A bare terminal response carries no proof of a first request.
+            report.write_text(json.dumps(second["result"]), encoding="utf-8")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.describe("--host-model-list-json", str(report))
+
+
+    def test_host_inventory_via_stdin_reaches_the_critical_selector_without_a_file(self):
+        model = "gpt-6.3-astra"
+        rows = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]
+        inventory = json.dumps({"pages": [{"requestCursor": None, "result": {"data": rows, "nextCursor": None}}]})
+        checkpoint = {"checkpoint": "plan", "artifactSha256": "a" * 64, "risks": ["cross-owner"],
+                      "materialDissent": False}
+        args = [sys.executable, "-B", str(RESOLVER), "--provider", "codex", "--repo-root", str(ROOT),
+                "--host-controls", "explicit", "--critical-checkpoint-json", json.dumps(checkpoint),
+                "--ordinary-native-action", "resolve", "--json", "--caller-rationale", "offline",
+                "--approved-scope-json", '{"read":true}', "--host-model-list-json", "-", "--user-approved-launch"]
+        result = subprocess.run(args, input=inventory, capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout)["invocation"]["model"], model)
+        conflict = subprocess.run([*args, "--worker-skill-id", "other"], input=inventory,
+                                  capture_output=True, encoding="utf-8")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("stdin", conflict.stderr)
+
+    def test_app_server_model_list_rejects_ambiguous_properties(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            report.write_text(
+                '{"pages":[{"requestCursor":null,"result":{"data":[{"model":"gpt-6.2-sol",'
+                '"model":"gpt-6.3-astra","supportedReasoningEfforts":[{"reasoningEffort":"max"}]}],"nextCursor":null}}]}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.describe("--host-model-list-json", str(report))
+            self.assertIn("complete Codex model/list", raised.exception.stderr)
+
+    def test_app_server_model_list_malformed_depth_is_a_typed_refusal(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            report.write_text("[" * 10000 + "0" + "]" * 10000, encoding="utf-8")
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.describe("--host-model-list-json", str(report))
+            self.assertIn("complete Codex model/list", raised.exception.stderr)
+            self.assertNotIn("Traceback", raised.exception.stderr)
 
     def test_benchmark_uses_one_cost_unit_per_allowed_effort(self):
         description = self.describe(role="worker", task="engineering")

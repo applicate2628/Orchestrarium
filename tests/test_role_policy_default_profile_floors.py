@@ -317,7 +317,7 @@ def test_ordinary_discovery_filters_reported_host_capabilities_and_max_needs_app
         repo_root=ROOT,
     )
     assert [(option["effort"], option["hostCapability"]) for option in description["options"]] == [
-        ("max", "reported"),
+        ("max", "capability-unknown"),
     ]
 
     denied = RESOLVER.resolve_ordinary_native_dispatch(
@@ -979,7 +979,7 @@ def test_reviewer_keeps_current_tuple_and_refuses_historical_model(
                   if option["profile"] == "frontier-xhigh")
     assert (option["modelTier"], option["model"], option["effort"],
             option["hostCapability"]) == (
-        "frontier", "gpt-6.2-sol", "xhigh", "reported",
+        "frontier", "gpt-6.2-sol", "xhigh", "capability-unknown",
     )
     scope = {"authority": "parent-dispatcher-only", "changeSurface": []}
     default = RESOLVER.resolve_ordinary_native_dispatch(

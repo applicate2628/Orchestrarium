@@ -916,6 +916,14 @@ def load_role_policy(repo_root: Path, *, source_bytes: bytes | None = None) -> t
     if mechanical_execution_contract != _MECHANICAL_EXECUTION_CONTRACT_V1:
         raise ValueError("E_ROLE_POLICY_INVALID: mechanical execution contract")
 
+    upgrades = policy.get("codexModelUpgrades", {})
+    if not isinstance(upgrades, dict) or any(
+        not isinstance(new, str) or not new.startswith("gpt-") or not old.startswith("gpt-")
+        or old == new or old.rsplit("-", 1)[-1] != new.rsplit("-", 1)[-1]
+        for old, new in upgrades.items()
+    ):
+        raise ValueError("E_ROLE_POLICY_INVALID: Codex model upgrades must stay within a family")
+
     model_index = {value: index for index, value in enumerate(model_tiers)}
     effort_index = {value: index for index, value in enumerate(efforts)}
     for name, profile in profiles.items():
@@ -1504,6 +1512,57 @@ def _advisory_model_catalog(policy, provider, options):
     return list(by_model.values()), basis if any("benchmarkByProfile" in row for row in by_model.values()) else None
 
 
+def _host_report_values(values: object) -> bool:
+    return (isinstance(values, list)
+            and all(isinstance(value, str) and bool(value.strip()) for value in values)
+            and len(values) == len(set(values)))
+
+
+def _read_codex_model_list(path: Path) -> dict[str, list[str]]:
+    """Preserve exact pairs from the selected host's first-to-terminal page chain."""
+    def unique_properties(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError("duplicate model/list property")
+        return obj
+
+    raw = sys.stdin.read() if path == Path("-") else path.read_text(encoding="utf-8")
+    data = json.loads(raw, object_pairs_hook=unique_properties)
+    pages = data.get("pages") if isinstance(data, dict) else None
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("missing model/list pages")
+    cursor: str | None = None
+    seen: set[str] = set()
+    report: dict[str, list[str]] = {}
+    for index, page in enumerate(pages):
+        if (not isinstance(page, dict) or "requestCursor" not in page
+                or page["requestCursor"] != cursor or (index > 0 and cursor is None)):
+            raise ValueError("discontinuous model/list pages")
+        result = page.get("result")
+        if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
+                or "nextCursor" not in result):
+            raise ValueError("invalid model/list result")
+        cursor = result["nextCursor"]
+        if cursor is not None:
+            if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+                raise ValueError("invalid model/list continuation cursor")
+            seen.add(cursor)
+        for item in result["data"]:
+            if not isinstance(item, dict):
+                raise ValueError("invalid model/list row")
+            model, options = item.get("model"), item.get("supportedReasoningEfforts")
+            if (not isinstance(model, str) or not model.strip() or model in report
+                    or not isinstance(options, list) or any(not isinstance(option, dict) for option in options)):
+                raise ValueError("invalid model/list row")
+            efforts = [option.get("reasoningEffort") for option in options]
+            if not _host_report_values(efforts):
+                raise ValueError("invalid model/list efforts")
+            report[model] = efforts
+    if cursor is not None:
+        raise ValueError("incomplete model/list pages")
+    return report
+
+
 def _describe_ordinary_native_role_options_in_layout(
     role: Any,
     task_class: Any,
@@ -1576,6 +1635,7 @@ def _describe_ordinary_native_role_options_in_layout(
         "explicitReasoningEffortControl",
         "reportedModels",
         "reportedEfforts",
+        "reportedModelEfforts",
         "reportedAgentTypes",
     }:
         return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
@@ -1587,12 +1647,15 @@ def _describe_ordinary_native_role_options_in_layout(
     reported_efforts = host_observation.get("reportedEfforts")
     reported_agent_types = host_observation.get("reportedAgentTypes")
     for reported in (reported_models, reported_efforts, reported_agent_types):
-        if reported is not None and (
-            not isinstance(reported, list)
-            or len(reported) != len(set(reported))
-            or any(not isinstance(value, str) or not value for value in reported)
-        ):
+        if reported is not None and not _host_report_values(reported):
             return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
+    reported_pairs = host_observation.get("reportedModelEfforts")
+    if "reportedModelEfforts" in host_observation and (
+        not isinstance(reported_pairs, dict) or reported_models is not None or reported_efforts is not None
+        or any(not isinstance(model, str) or not model.strip() or not _host_report_values(efforts)
+               for model, efforts in reported_pairs.items())
+    ):
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
 
     policy = contract["policy"]
     admissible = set(contract["task"]["admissibleProfiles"])
@@ -1605,57 +1668,6 @@ def _describe_ordinary_native_role_options_in_layout(
     except (OSError, ValueError):
         return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
             diagnostic={"stage": "model-launch-policy", "reason": "selected-companion-unavailable"})
-    options = []
-    explicit_controls = (
-        host_observation["explicitModelControl"]
-        and host_observation["explicitReasoningEffortControl"]
-    )
-    for name in option_names:
-        profile = policy["profiles"][name]
-        forbidden, _needs_agreement = launch_policy.launch_requirements("codex", profile["codexModel"], profile["effort"])
-        if forbidden is not None:
-            continue
-        if reported_models is not None and profile["codexModel"] not in reported_models:
-            continue
-        if reported_efforts is not None and profile["effort"] not in reported_efforts:
-            continue
-        capability = (
-            "controls-unavailable"
-            if not explicit_controls
-            else "reported"
-            if reported_models is not None and reported_efforts is not None
-            else "capability-unknown"
-        )
-        options.append(
-            {
-                "profile": name,
-                "modelTier": profile["modelTier"],
-                "model": profile["codexModel"],
-                "effort": profile["effort"],
-                "useCriteria": profile["useCriteria"],
-                "hostCapability": capability,
-            }
-        )
-    if not options:
-        return _ordinary_native_denied(
-            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID"
-        )
-    factory_profile = contract["profile"]
-    default_error = None
-    control_source = "policy-explicit-default"
-    if contract["roleKind"] == "native":
-        model, effort = contract["configuredModel"], contract["configuredEffort"]
-        factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
-        factory_tuples = {(factory["codexModel"], factory["effort"])}
-        if model is not None and effort is not None and (model, effort) not in factory_tuples:
-            effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
-            if effective is None:
-                default_error = {"stage": "configured-profile-policy", "reason": "configured-tuple-not-admitted"}
-            else:
-                contract = {**contract, "profile": effective["profile"], "model": model, "effort": effort}
-                control_source = "role-configuration"
-        elif (model is None) != (effort is None):
-            default_error = {"stage": "inherited-control-unresolved", "reason": "effective-tuple-unacquired"}
     snapshots = list(contract["snapshots"])
     snapshots.append(launch_package.snapshot)
     carrier = None
@@ -1689,6 +1701,76 @@ def _describe_ordinary_native_role_options_in_layout(
         carrier_error = {"stage": "configured-carrier-conflict", "reason": "carrier-contract-invalid"}
     if carrier is not None and (carrier[0] is None) != (carrier[1] is None):
         carrier_error = {"stage": "configured-carrier-conflict", "reason": "incomplete-configured-tuple"}
+    options = []
+    explicit_controls = (
+        host_observation["explicitModelControl"]
+        and host_observation["explicitReasoningEffortControl"]
+    )
+    upgrades = policy.get("codexModelUpgrades", {})
+    configured = contract.get("configurationProvenance", {}).get("classification") == "configured"
+    role_pin = (contract.get("configuredModel"), contract.get("configuredEffort")) if configured else None
+    for name in option_names:
+        profile = policy["profiles"][name]
+        model, effort = profile["codexModel"], profile["effort"]
+        # An upgrade is an observed alternative for this effort, never a rewrite
+        # of role or carrier controls, or an inference from unrelated host lists.
+        preferred = upgrades.get(model)
+        compatible = None
+        if (preferred and reported_pairs is not None and effort in reported_pairs.get(preferred, ())
+                and (model, effort) not in (role_pin, carrier)):
+            if effort in reported_pairs.get(model, ()):
+                compatible = model
+            model = preferred
+        forbidden, _needs_agreement = launch_policy.launch_requirements("codex", model, effort)
+        if forbidden is not None:
+            continue
+        if reported_pairs is not None and effort not in reported_pairs.get(model, ()):
+            continue
+        if reported_models is not None and model not in reported_models:
+            continue
+        if reported_efforts is not None and effort not in reported_efforts:
+            continue
+        capability = (
+            "controls-unavailable"
+            if not explicit_controls
+            else "reported"
+            if reported_pairs is not None
+            else "capability-unknown"
+        )
+        options.append(
+            {
+                "profile": name,
+                "modelTier": profile["modelTier"],
+                "model": model,
+                "effort": effort,
+                "useCriteria": profile["useCriteria"],
+                "hostCapability": capability,
+                **({"explicitCompatibilityModel": compatible} if compatible else {}),
+            }
+        )
+    if not options:
+        return _ordinary_native_denied(
+            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID"
+        )
+    factory_profile = contract["profile"]
+    factory_option = next((option for option in options if option["profile"] == factory_profile), None)
+    if factory_option is not None:
+        contract = {**contract, "model": factory_option["model"]}
+    default_error = None
+    control_source = "policy-explicit-default"
+    if contract["roleKind"] == "native":
+        model, effort = contract["configuredModel"], contract["configuredEffort"]
+        factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
+        user_control = (model, effort) != (factory["codexModel"], factory["effort"]) or (configured and model in upgrades)
+        if model is not None and effort is not None and user_control:
+            effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
+            if effective is None:
+                default_error = {"stage": "configured-profile-policy", "reason": "configured-tuple-not-admitted"}
+            else:
+                contract = {**contract, "profile": effective["profile"], "model": model, "effort": effort}
+                control_source = "role-configuration"
+        elif (model is None) != (effort is None):
+            default_error = {"stage": "inherited-control-unresolved", "reason": "effective-tuple-unacquired"}
     profession = _profession_skill_metadata(
         repo_root, contract["role"], contract["developerInstructions"]
     )
@@ -1755,7 +1837,10 @@ def _describe_ordinary_native_role_options_in_layout(
         "fallback": "none",
     }
     if default_error is not None:
-        values.update(defaultProfile=None, defaultModel=None, defaultEffort=None)
+        values.update(defaultProfile=None, defaultModel=None, defaultEffort=None, defaultInvocation=None)
+    elif reported_pairs is not None and factory_option is None and control_source == "policy-explicit-default":
+        # Keep the policy preference for deviation accounting, not as an executable choice.
+        values["defaultInvocation"] = None
     values["carrierConfigurationError"] = carrier_error
     values["modelCatalog"], basis = _advisory_model_catalog(policy, "codex", options)
     if basis is not None:
@@ -1863,7 +1948,8 @@ def resolve_ordinary_native_dispatch(
             for option in description.get("options", ())
             if (option.get("profile") == description.get("defaultProfile")
                 if requested_model is None else
-                option.get("model") == requested_model and option.get("effort") == requested_effort)
+                requested_model in (option.get("model"), option.get("explicitCompatibilityModel"))
+                and option.get("effort") == requested_effort)
         ),
         None,
     )
@@ -1875,7 +1961,7 @@ def resolve_ordinary_native_dispatch(
         )
     resolved_profile = selected["profile"]
     resolved_model_tier = selected["modelTier"]
-    resolved_model = selected["model"]
+    resolved_model = selected["model"] if requested_model is None else requested_model
     resolved_effort = selected["effort"]
     host_capability = selected["hostCapability"]
     if (
@@ -2720,6 +2806,8 @@ def main() -> int:
     parser.add_argument("--host-controls", choices=("explicit", "unavailable"))
     parser.add_argument("--reported-model", action="append")
     parser.add_argument("--reported-effort", action="append")
+    parser.add_argument("--host-model-list-json", type=Path,
+                        help="Complete Codex App Server model/list page capture for the selected host (path or - for stdin).")
     parser.add_argument("--reported-agent-type", action="append")
     parser.add_argument("--requested-model")
     parser.add_argument("--requested-effort")
@@ -2733,6 +2821,8 @@ def main() -> int:
     parser.add_argument("--astra-task-authorization-json", type=json.loads)
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args = parser.parse_args()
+    if args.host_model_list_json == Path("-") and args.worker_skill_id is not None:
+        parser.error("host catalog and worker skill cannot both consume stdin; supply a host catalog path")
     if args.task_action is not None and args.ordinary_native_action != "resolve":
         parser.error("--task-action requires ordinary native resolve")
 
@@ -2792,6 +2882,10 @@ def main() -> int:
             print(json.dumps({"status": "no-critical-checkpoint", "criticalCheckpoint": critical_checkpoint}))
             return 0
         args.task_class, args.role = critical_checkpoint["taskClass"], critical_checkpoint["role"]
+    if args.host_model_list_json is not None and (
+        not args.ordinary_native_action or args.reported_model is not None or args.reported_effort is not None
+    ):
+        parser.error("--host-model-list-json requires an ordinary Codex selection and replaces flattened inventories")
     if args.ordinary_native_action:
         if (
             args.provider != "codex"
@@ -2809,6 +2903,11 @@ def main() -> int:
             "explicitModelControl": args.host_controls == "explicit",
             "explicitReasoningEffortControl": args.host_controls == "explicit",
         }
+        if args.host_model_list_json is not None:
+            try:
+                host_observation["reportedModelEfforts"] = _read_codex_model_list(args.host_model_list_json)
+            except (OSError, UnicodeError, ValueError, RecursionError):
+                parser.error("--host-model-list-json needs a complete Codex model/list result")
         if args.reported_model is not None:
             host_observation["reportedModels"] = args.reported_model
         if args.reported_effort is not None:
