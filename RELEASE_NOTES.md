@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-11
 
+- Run Windows hook verification from temporary storage owned by the installer, not from the protected package directory. A standard user can verify an administrator-retained package without changing its permissions or weakening the process, script and hook checks.
+
 - When the bugfix-discipline guard blocks an edit, its message now says it did not see a supported diagnostic report or diagnostic skill invocation in the current turn. The conditions for allowing edits are unchanged.
 
 ## 2026-12-10

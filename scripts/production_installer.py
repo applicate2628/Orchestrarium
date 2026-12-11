@@ -12976,22 +12976,32 @@ def _run_hook_health_bounded(
     env = _installer_child_environment()
     spool = None
     spool_path: Path | None = None
+    working_directory: Path | None = None
     capture = None
 
     def dispose_spool() -> None:
         try:
-            if spool is not None:
-                spool.close()
+            try:
+                if spool is not None:
+                    spool.close()
+            finally:
+                if spool_path is not None:
+                    spool_path.unlink(missing_ok=True)
         finally:
-            if spool_path is not None:
-                spool_path.unlink(missing_ok=True)
+            if working_directory is not None:
+                working_directory.rmdir()
 
     try:
+        if os.name == "nt":
+            # The retained package is an immutable input, not a caller-owned cwd.
+            # Keep the spool and child cwd together until the process owner settles.
+            working_directory = Path(tempfile.mkdtemp(prefix="orche-hook-health-"))
         spool = tempfile.NamedTemporaryFile(
             mode="w+b",
             prefix="orchestrarium-hook-health-",
             suffix=".spool",
             delete=False,
+            dir=working_directory,
         )
         spool_path = Path(spool.name)
         deadline = time.monotonic() + _HOOK_HEALTH_DEADLINE_SECONDS
@@ -13028,7 +13038,7 @@ def _run_hook_health_bounded(
                 request = owner.build_hook_health_request(
                     argv=(str(executable), *arguments),
                     resolved_executable=executable,
-                    cwd=str(cwd.resolve()),
+                    cwd=str(working_directory.resolve(strict=True)),
                     environment=tuple(
                         runner_module.EnvironmentRowV1(name, value)
                         for name, value in health_env.items()
@@ -13110,7 +13120,7 @@ def _run_hook_health_bounded(
     except BaseException as exc:
         raise _hook_health_failure(exc) from exc
     finally:
-        if spool is not None:
+        if spool is not None or working_directory is not None:
             try:
                 if capture is None or not capture.defer_hook_health_disposal(dispose_spool):
                     dispose_spool()

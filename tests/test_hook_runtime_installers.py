@@ -549,6 +549,44 @@ def _write_health_program(
     return program
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows hook-health execution ownership")
+@pytest.mark.parametrize("child_failure", (False, True), ids=("success", "failure"))
+def test_windows_hook_health_child_uses_owned_ephemeral_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_failure: bool,
+) -> None:
+    package = tmp_path / "retained-package"
+    package.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(PRODUCTION_INSTALLER.tempfile, "tempdir", str(scratch))
+    helper = package / "check-hook-health.py"
+    observation = tmp_path / "actual-child-cwd.txt"
+    helper.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(pathlib.Path.cwd()), encoding='utf-8')\n"
+        + (
+            "sys.stderr.buffer.write(" + repr(_health_envelope(
+                "E_HOOK_HEALTH_FAILED", context="health", cause="fixture failure"
+            )) + ")\nraise SystemExit(11)\n"
+            if child_failure else "print('healthy')\n"
+        ),
+        encoding="utf-8",
+    )
+    argv = [str(helper), str(observation)]
+    if child_failure:
+        with pytest.raises(PRODUCTION_INSTALLER._InstallFailure) as failure:
+            PRODUCTION_INSTALLER._run_hook_health_bounded(argv, package, helper)
+        assert failure.value.stable_id == "E_HOOK_HEALTH_FAILED"
+        assert str(failure.value.cause) == "fixture failure"
+    else:
+        assert PRODUCTION_INSTALLER._run_hook_health_bounded(argv, package, helper).returncode == 0
+    observed = Path(observation.read_text(encoding="utf-8"))
+    assert observed.parent == scratch.resolve()
+    assert observed != package.resolve()
+    assert not observed.exists()
+    assert list(scratch.iterdir()) == []
+
+
 def test_hook_health_parent_exit_reaps_descendant_with_inherited_pipes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
