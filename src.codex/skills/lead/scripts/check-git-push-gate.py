@@ -1717,7 +1717,7 @@ if native_mode: scanner["__injected_native_push__"]=native
 if scoped_mode: scanner["__injected_receiver_scope__"]=receiver_scope
 if progress_attempt is not None:
     def verified_completion(phase,completed):
-        if (phase not in ("commits","objects","acquired","traversed","classified")
+        if (phase not in ("commits","objects","range-selection","receiver-objects","acquired","traversed","classified")
             or type(completed) is not int or not 0<completed<=9223372036854775807):
             return
         try:
@@ -3112,7 +3112,7 @@ def _announce_scan_threshold(elapsed: float, report) -> None:
 class _ScanProgressFrames:
     """Split private attempt-bound progress frames from ordinary stderr."""
     _MAX_DIGITS = 19
-    _PHASES = (b"commits", b"objects", b"acquired", b"traversed", b"classified")
+    _PHASES = (b"commits", b"objects", b"range-selection", b"receiver-objects", b"acquired", b"traversed", b"classified")
     _MAX_PAYLOAD = max(map(len, _PHASES)) + 1 + _MAX_DIGITS
 
     def __init__(self, attempt: str, *, on_advance=None) -> None:
@@ -4496,6 +4496,89 @@ def _run_native_pre_push(arguments: list[str]) -> int:
         return 2
 
 
+# Keep an exact unresolved Windows owner until this CLI exits, even when the
+# outer handler renders the error. Do not retry an unconfirmed close.
+_WINDOWS_PENDING_TARGET_LOCAL_OWNERS: list[object] = []
+
+
+def _run_target_local_git(
+    argv: tuple[str, ...], root: str, executable_identity: tuple[int, ...],
+) -> int:
+    """Keep Git's native streams and own the Windows tree before it starts."""
+    def verify_executable() -> None:
+        if (_resolve_executable("git", root) != argv[0]
+                or _regular_identity(Path(argv[0]), single_link=False) != executable_identity):
+            raise PrRouteDenied("PGG-EXECUTABLE-MISMATCH")
+
+    if os.name != "nt":
+        verify_executable()
+        return subprocess.run(argv, cwd=root, shell=False, check=False).returncode
+
+    def create_checked(create: Callable[[], bool]) -> bool:
+        # Recheck at native dispatch, after the Job and streams are prepared.
+        # This remains a file-identity observation, not an atomic image load.
+        verify_executable()
+        return create()
+
+    fds, closure = _capture_source_closure()
+    try:
+        source = next(node.source for node in closure.nodes if node.role == "windows_job")
+    finally:
+        if _close_owned_descriptors(list(fds)):
+            raise RuntimeError("target-local process source descriptors did not close")
+
+    module_name = "_orchestrarium_target_local_job_" + secrets.token_hex(8)
+    module = types.ModuleType(module_name)
+    module.__file__ = "<closure>/process_supervision/windows_job.py"
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, module.__file__, "exec"), module.__dict__, module.__dict__)
+        if module.windows_job_module_contract_v1() != (
+            "orchestrarium.windows-job.module.v1", module.WindowsJobOwnerV1, module.WindowsJobError
+        ):
+            raise RuntimeError("target-local Windows process owner mismatch")
+        custody = module.WindowsJobLaunchCustodyV1()
+        settled = None
+        try:
+            module.WindowsJobOwnerV1.launch(
+                executable=argv[0], argv=argv, cwd=root, environment=None,
+                stdin="inherit", stdout="inherit", stderr="inherit",
+                create_gate=create_checked, custody=custody,
+            )
+            process = custody.owner
+            if process is None:
+                raise RuntimeError("target-local Windows process custody not transferred")
+            settled = process.finish()
+            if not settled.complete or settled.direct_exit_code is None:
+                raise RuntimeError("target-local Windows process settlement not confirmed")
+            # The previous Windows subprocess result used the native unsigned code.
+            return settled.direct_exit_code & 0xFFFFFFFF
+        except BaseException as primary:
+            process = custody.owner
+            if process is None:
+                pending = getattr(primary, "windows_job_pending_owner", None)
+                if pending is not None:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(pending)
+            elif settled is not None:
+                if not settled.complete:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(process)
+            else:
+                try:
+                    cancelled = process.close()
+                    if not cancelled.complete:
+                        raise RuntimeError("target-local Windows process cleanup not confirmed")
+                except BaseException as cleanup:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(process)
+                    try:
+                        primary.windows_job_cleanup_error = cleanup
+                    except (AttributeError, TypeError):
+                        pass
+            raise
+    finally:
+        if sys.modules.get(module_name) is module:
+            del sys.modules[module_name]
+
+
 def _target_local_push_main(arguments: list[str]) -> int:
     """Own one literal push locally; this is not remote-carrier admission.
 
@@ -4525,24 +4608,21 @@ def _target_local_push_main(arguments: list[str]) -> int:
         argv = (git_exe, "-C", root, *receiver_config, *native_git_config_arguments(),
                 "push", "--verify", *(("--dry-run",) if dry_run else ()), "--", remote, source + ":" + destination)
         parsed = parse_native_argument_vector(argv, "target-local-push", 0)
-        # Snapshot both selection and executable identity. The callback resolves
-        # Git through the same inherited PATH; any prelaunch drift is fatal.
+        # Snapshot the executable identity for the native dispatch recheck.
+        # The callback still resolves Git through the same inherited PATH.
         identity = _regular_identity(Path(git_exe), single_link=False)
         if not _qualify_native_parsed_push(parsed, "", ""):
             raise PrRouteDenied("PGG-NATIVE-CONFIGURATION")
-        if (_resolve_executable("git", root) != git_exe
-            or _regular_identity(Path(git_exe), single_link=False) != identity):
-            raise PrRouteDenied("PGG-EXECUTABLE-MISMATCH")
-        # Inherit native stdin/stdout/stderr and wait for Git. No captured-output
-        # timeout can leave an unobserved publication child running. The native
-        # callback retains its own bounded scan and failure/currentness checks.
-        return subprocess.run(argv, cwd=root, shell=False, check=False).returncode
+        # Git remains the native transfer owner and its callback owns the
+        # mandatory proofs. No output capture or healthy execution cap here.
+        return _run_target_local_git(argv, root, identity)
     except PrRouteDenied as exc:
         print(f"{exc.failure_id}: Target-local publication did not qualify."
               + _format_scanner_refusal(exc), file=sys.stderr)
         return 2
     except Exception:
-        print("PGG-SCAN-EXECUTION: Target-local publication did not complete.", file=sys.stderr)
+        print("PGG-SCAN-EXECUTION: Target-local publication result could not be confirmed. "
+              "Check the destination before retrying.", file=sys.stderr)
         return 2
 
 

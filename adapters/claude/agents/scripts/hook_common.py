@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import hashlib
 import os
@@ -10,7 +11,7 @@ import stat
 import sys
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Iterable, NamedTuple, TextIO
 from collections import namedtuple
 from concurrent.futures import Future
 import tempfile
@@ -1701,6 +1702,36 @@ def emit_advisory(envelope: object, message: str, *, default_event: str = "PreTo
         print(json.dumps(payload, ensure_ascii=True))
     except Exception:
         pass
+
+
+def finish_advisory_cli_stdout(out: TextIO | None) -> None:
+    """Settle a standalone reminder's pipe before interpreter shutdown.
+
+    Only a process that owns its stdout may call this. The prompt handler
+    still owns the event and bytes; this only handles an absent pipe reader.
+    """
+    try:
+        if out is None or not stat.S_ISFIFO(os.fstat(out.fileno()).st_mode):
+            return  # Leave ordinary output and interpreter cleanup unchanged.
+    except (OSError, ValueError):
+        return  # No identifiable pipe; normal shutdown owns this stream.
+
+    def disconnected(exc: OSError) -> bool:
+        # Windows CRT reports EINVAL on a write to a disconnected pipe.
+        return isinstance(exc, BrokenPipeError) or (os.name == "nt" and exc.errno == errno.EINVAL)
+
+    try:
+        out.flush()
+    except OSError as exc:
+        if not disconnected(exc):
+            raise
+        # Only the standalone process owns this stream, and its reader is gone.
+        # close() may report the same pending write while marking it closed.
+        try:
+            out.close()
+        except OSError as retry:
+            if not disconnected(retry):
+                raise
 
 
 def emit_session_start_context(message: str) -> None:

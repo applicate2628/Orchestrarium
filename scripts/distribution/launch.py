@@ -26,6 +26,9 @@ PUBLICATION_MATCHER_NOTICES = 'native/THIRD-PARTY-NOTICES.txt'
 RETAINED_COPY_TARGET = 'windows-x64'
 RETAINED_COPY_PATH = 'native/orche-retained-copy.dll'
 RETAINED_COPY_NOTICES = 'native/RETAINED-COPY-NOTICES.txt'
+JOURNAL_DLL = 'orche-hotship-journal.dll'
+JOURNAL_NOTICES = 'HOTSHIP-JOURNAL-NOTICES.txt'
+JOURNAL_BUILD_RECORD = 'hotship-journal-build.json'
 _MANIFEST_V3_FIELDS = {'schemaVersion', 'product', 'release', 'target', 'python', 'entry',
                        'runtimeProfile', 'runtimeEvidence', 'runtimeEvidenceSha256'}
 
@@ -133,6 +136,49 @@ def retained_copy(root: Path, data: dict) -> Path | None:
     return module
 
 
+def _native_journal_record(target: str, digest: object) -> dict:
+    if (target != 'windows-x64' or type(digest) is not str
+            or re.fullmatch(r'[0-9a-f]{64}', digest) is None):
+        raise ValueError('Native journal requires a qualified Windows x64 build record')
+    return {'abi': 1, 'buildRecordSha256': digest}
+
+
+def verify_native_journal(directory: Path, target: str, digest: str) -> dict:
+    """Verify a fixed native asset set; verification never loads the library."""
+    _native_journal_record(target, digest)
+    record = directory / JOURNAL_BUILD_RECORD
+    info = _ordinary_native_member(record, label='Native journal build record')
+    if not 0 < info.st_size <= 4096:
+        raise ValueError('Native journal build record exceeds its bound')
+    with record.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        raw = stream.read(4097)
+    if (not os.path.samestat(info, opened) or len(raw) != info.st_size
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError('Native journal build record differs from its qualified SHA-256')
+    data = json.loads(raw)
+    fields = {'schemaVersion', 'target', 'profile', 'feature', 'cargoLockSha256',
+              'nativeSourceSha256', 'librarySha256', 'noticesSha256'}
+    if (type(data) is not dict or set(data) != fields or type(data['schemaVersion']) is not int
+            or data['schemaVersion'] != 1 or data['target'] != target or data['profile'] != 'release'
+            or data['feature'] != 'hotship-journal-module'
+            or any(type(data[k]) is not str or re.fullmatch(r'[0-9a-f]{64}', data[k]) is None
+                   for k in ('cargoLockSha256', 'nativeSourceSha256', 'librarySha256', 'noticesSha256'))
+            or raw != (json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode()):
+        raise ValueError('Invalid qualified native journal build record')
+    _verify_windows_x64_executable(directory / JOURNAL_DLL, data['librarySha256'],
+                                   label='Native journal module', dynamic_library=True)
+    _verify_native_notices(directory / JOURNAL_NOTICES, data['noticesSha256'], label='Native journal')
+    return data
+
+
+def native_journal(root: Path, manifest: dict) -> dict | None:
+    record = manifest.get('nativeJournal')
+    if record is None:
+        return None
+    return verify_native_journal(root / 'native', manifest['target'], record['buildRecordSha256'])
+
+
 def current_target() -> str:
     system = {'win32': 'windows', 'linux': 'linux', 'darwin': 'macos'}.get(sys.platform)
     machine = platform.machine().lower()
@@ -170,12 +216,15 @@ def _manifest(root: Path) -> dict:
     data = json.loads(raw, object_pairs_hook=unique)
     version = data.get('schemaVersion') if type(data) is dict else None
     fields = _MANIFEST_V3_FIELDS
-    matcher = version == 4 or (version == 6 and 'publicationMatcher' in data)
+    matcher = version == 4 or (version in (6, 7) and 'publicationMatcher' in data)
+    retention = version == 6 or (version == 7 and 'retainedCopy' in data)
     if matcher:
         fields = fields | {'publicationMatcher', 'publicationMatcherNoticesSha256'}
-    if version == 6:
+    if retention:
         fields = fields | {'retainedCopy'}
-    if (type(version) is not int or version not in (3, 4, 6)
+    if version == 7:
+        fields = fields | {'nativeJournal'}
+    if (type(version) is not int or version not in (3, 4, 6, 7)
         or set(data) != fields
         or data['runtimeProfile'] != 'cpython-stdlib-only'
         or data['product'] != 'Orche' or type(data['release']) is not str or not data['release'].strip()
@@ -191,26 +240,34 @@ def _manifest(root: Path) -> dict:
         notice_digest = data['publicationMatcherNoticesSha256']
         if type(notice_digest) is not str or re.fullmatch(r'[0-9a-f]{64}', notice_digest) is None:
             raise ValueError('Invalid publication matcher notices record')
-    if version == 6:
+    if retention:
         record = data['retainedCopy']
         if (type(record) is not dict or record != _retained_copy_record(
                 data['target'], record.get('sha256'), record.get('noticesSha256'))):
             raise ValueError('Invalid retained copy record')
+    if version == 7:
+        record = data['nativeJournal']
+        if (type(record) is not dict or type(record.get('abi')) is not int
+                or record != _native_journal_record(data['target'], record.get('buildRecordSha256'))):
+            raise ValueError('Invalid native journal manifest record')
     evidence = _member(root, data['runtimeEvidence']).read_bytes()
     if hashlib.sha256(evidence).hexdigest() != data['runtimeEvidenceSha256']:
         raise ValueError('Runtime evidence bytes differ from the bundle manifest')
     return data
 
 
-def resolve_launch(root: Path, executable: Path) -> tuple[Path, Path]:
+def resolve_launch(root: Path, executable: Path, qualified_journal: dict | None = None) -> tuple[Path, Path]:
     root = root.resolve(strict=True)
     data = _manifest(root)
     publication_matcher(root, data)
     retained_copy(root, data)
+    journal = native_journal(root, data)
     python = _member(root, data['python'])
     entry = _member(root, data['entry'])
     if not os.path.samefile(python, executable):
         raise ValueError('Launch with this bundle\'s Python; no system fallback')
+    if qualified_journal is not None and journal is not None:
+        qualified_journal.update(journal)
     return python, entry
 
 
@@ -235,6 +292,11 @@ def _assemble_retained_bundle(root, destination, data, builder=None):
         helper_options.update(retained_copy=adapter, retained_copy_sha256=record['sha256'],
                               retained_copy_notices=root / RETAINED_COPY_NOTICES,
                               retained_copy_notices_sha256=record['noticesSha256'])
+    journal = native_journal(root, data)
+    if journal is not None:
+        helper_options.update(journal_assets=root / 'native',
+                              journal_build_sha256=data['nativeJournal']['buildRecordSha256'],
+                              _retaining=True)
     if builder is None:
         builder = _distribution_module(root, 'app/scripts/distribution/build.py', 'orche_bundle_build')
     return builder.build(root / 'app', root / 'python', destination,
@@ -261,10 +323,11 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
            for field in ('publicationMatcher', 'publicationMatcherNoticesSha256')):
         raise ValueError('Retained publication matcher or notices differ from the original')
     publication_matcher(destination, retained)
-    if data['schemaVersion'] == 6:
+    if data['schemaVersion'] in (6, 7):
         if retained != data:
             raise ValueError('Retained bundle manifest differs from the original')
         retained_copy(destination, retained)
+        native_journal(destination, retained)
     return _member(destination, data['python']), _member(destination, 'launch.py')
 
 
@@ -447,13 +510,29 @@ def _installer_intent(root: Path, args: list[str]):
     classify = getattr(installer, 'bundle_intent', None)
     if not callable(classify):
         raise ImportError('Missing argument classifier', name='install.bundle_intent')
-    return classify(args)
+    return installer, classify(args)
+
+
+def _selected_commit_journal_factory(root: Path, digest: str):
+    # Resolve the qualified owner only after the selected writer has proved an effect is pending.
+    def create(transaction, binding_record):
+        try:
+            module = _distribution_module(root, 'app/scripts/installation/selected_commit_journal.py',
+                                          'orche_bundle_selected_commit_journal')
+            make = getattr(module, 'make_factory', None)
+            if not callable(make):
+                raise ValueError('E_SELECTED_COMMIT_JOURNAL_UNAVAILABLE')
+            return make(_member(root, 'native/' + JOURNAL_DLL), digest)(transaction, binding_record)
+        except ImportError as error:
+            raise ValueError('E_SELECTED_COMMIT_JOURNAL_UNAVAILABLE') from error
+    return create
 
 
 def main(argv: list[str] | None = None) -> int:
     try:
         root = Path(__file__).resolve().parent
-        python, entry = resolve_launch(root, Path(sys.executable))
+        qualified_journal: dict = {}
+        python, entry = resolve_launch(root, Path(sys.executable), qualified_journal)
         args = list(sys.argv[1:] if argv is None else argv)
         lifetime = args[0] if args else None
         if lifetime == '--retain-private-slot':
@@ -495,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
         help_requested = '--help' in args or '-h' in args
         dry_run = '--dry-run' in args or '-DryRun' in args
         try:
-            intent, status, diagnostic, output = _installer_intent(root, args)
+            installer, (intent, status, diagnostic, output) = _installer_intent(root, args)
         except (ImportError, OSError, ValueError) as exc:
             detail = type(exc).__name__
             if isinstance(exc, ImportError) and exc.name and re.fullmatch(r'[\w.]+', exc.name):
@@ -533,6 +612,19 @@ def main(argv: list[str] | None = None) -> int:
             python, entry = retain_bundle(root, destination)
             # Explicit retention is the lifetime decision for the retained launch.
             args = ['--permanent-runtime', *args]
+        elif qualified_journal and not read_only:
+            bind = getattr(installer, 'bundle_selected_operation', None)
+            if not callable(bind):
+                raise ValueError('Missing bundled selected-operation owner')
+            operation = bind(args)
+            if operation is not None:
+                # Preserve the stock install child's isolated interpreter and sanitized Python environment.
+                source_env = dict(os.environ)
+                clean_env = child_environment(source_env)
+                if not sys.flags.isolated or not sys.dont_write_bytecode or source_env != clean_env:
+                    return _exec_child(str(python), [str(python), '-I', '-B', str(root / 'launch.py'),
+                                           '--permanent-runtime', *args], clean_env)
+                return operation(_selected_commit_journal_factory(root, qualified_journal['librarySha256']))
         return _exec_child(str(python), [str(python), '-I', '-B', str(entry), *args],
                            child_environment(dict(os.environ)))
     except (OSError, ValueError, UnicodeError):

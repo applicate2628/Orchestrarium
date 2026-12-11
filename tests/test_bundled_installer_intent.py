@@ -169,3 +169,59 @@ class BundleIntentTests(unittest.TestCase):
                     code, retained, dispatched, err = self.launch(["--clients", "codex", "claude", *tail], lifetime)
                     self.assertEqual((code, retained, dispatched), (expected, 0, 0))
                     self.assertIn(reason, err)
+
+    def test_qualified_selected_argument_uses_same_backend_and_only_passes_factory(self):
+        from production_installer import _repo_root
+        import production_installer as backend
+        factory = object()  # Not callable: the selector must pass this to the pending-effect owner, not open it.
+        for args in (["--global", "--update-owned-skill", "example"],
+                     ["--clients", "codex", "-Global", "--update-owned-skill=example"]):
+            with (self.subTest(args=args), patch.object(backend, "_update_owned_skill", return_value=0) as sink,
+                  patch.object(self.installer, "_run_production") as external):
+                operation = self.installer.bundle_selected_operation(args)
+                self.assertEqual(operation(factory), 0)
+                sink.assert_called_once_with(_repo_root(Path(backend.__file__)), "example",
+                                             dry_run=False, selected_commit_journal_factory=factory)
+                external.assert_not_called()
+
+    def test_no_selected_capability_for_other_valid_operations(self):
+        for argv in (["--global", "--update-owned-skill=x", "--dry-run"],
+                     ["--global", "--update-owned-skill", "x", "-DryRun"],
+                     ["--clients", "codex", "--global"], ["--list-clients"],
+                     ["--sdk-setup", "codex", "--sdk-venv", "sdk", "--apply"]):
+            with self.subTest(argv=argv):
+                self.assertIsNone(self.installer.bundle_selected_operation(argv))
+
+    def test_selected_qualified_launch_never_inherits_ambient_python_path(self):
+        import os
+        from types import SimpleNamespace
+        launcher, installer = self.launcher, self.installer
+        args = ["--permanent-runtime", "--global", "--update-owned-skill", "example"]
+        exe, entry = Path(sys.executable), ROOT / "install.py"
+
+        def resolved(root, executable, journal):
+            journal.update(librarySha256="a" * 64)
+            return exe, entry
+
+        local_sys = SimpleNamespace(executable=str(exe), flags=SimpleNamespace(isolated=True),
+                                    dont_write_bytecode=True, stderr=sys.stderr)
+        env = launcher.child_environment(dict(os.environ))
+        with (patch.object(launcher, "resolve_launch", resolved),
+              patch.object(launcher, "_distribution_module", return_value=installer),
+              patch.object(launcher, "sys", local_sys),
+              patch.object(launcher, "_exec_child", return_value=11) as dispatch,
+              patch.object(launcher, "_selected_commit_journal_factory") as create):
+            with patch.dict(os.environ, {**env, "PYTHONPATH": "not-an-approved-module"}, clear=True):
+                self.assertEqual(launcher.main(args), 11)
+                child_exe, child_args, child_env = dispatch.call_args.args
+                self.assertEqual(child_exe, str(exe))
+                self.assertEqual(child_args, [str(exe), "-I", "-B", str(Path(launcher.__file__)), *args])
+                self.assertNotIn("PYTHONPATH", child_env)
+                create.assert_not_called()
+            import production_installer as backend
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(backend, "_update_owned_skill", return_value=0) as sink):
+                self.assertEqual(launcher.main(args), 0)
+                self.assertEqual(dispatch.call_count, 1)
+                self.assertEqual(create.call_args.args[1], "a" * 64)
+                self.assertIs(sink.call_args.kwargs["selected_commit_journal_factory"], create.return_value)

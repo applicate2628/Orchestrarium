@@ -11,9 +11,62 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-10
 
+- Verify wide Git tree objects in bounded working memory, including trees shared with the receiver. The publication check still requires the full declared bytes, Git object identity, and path coverage. An incomplete tree remains a refusal.
+
 - Keep Windows publication verification stable when a pathname and an open directory handle report different directory sizes for the same directory. Object identity, modification evidence, link checks and file contents are still verified.
 
+- Surface the existing remote-execution rule before the role index: connect to the target, verify the session and working directory, and prepare and run task commands there. This avoids preparing work against the initiating host; transport, permission and publication checks are unchanged.
+
+- Preserve a previously edited Codex or Claude managed instruction document during an ordinary install, without claiming it or silently replacing it. Report held documents separately while unrelated admitted work proceeds; keep companion Claude instructions together and leave explicitly reviewed replacements unchanged. When an ordinary client install holds instruction documents but otherwise completes, it exits with status 10; a successful preview still exits with zero, and a later client failure retains its own exit code.
+
+- A Codex install no longer claims a user's existing role registration simply
+  because it matches the package. Uninstall preserves those unclaimed
+  registrations. Existing ownership receipts are not repaired; verify the
+  ownership recorded by an older installer before uninstalling that profile.
+
+- Updating a selected skill now reports when its installed managed files do not
+  match the existing receipt; the installer refuses the update without changing
+  the profile or exposing local paths.
+
+- On Windows, an installer refusal now names the client whose ownership-receipt
+  lookup returned 'file not found', without exposing local paths.
+
+- Keep ordinary publication checks running while Git is still checking objects already
+  reachable on the receiving repository. That work now counts as progress rather
+  than looking idle. A stalled or incomplete check still does not authorize a push,
+  and the objects selected for publication do not change.
+
+- Keep the compatibility scanner active between references when verified Git history
+  records are still arriving. This does not change the selected commits and objects
+  or turn an incomplete check into permission to publish.
+
+- Optional worker-skill search and assignment treat a repeated exact skill
+  ID as ambiguous even if one entry is disabled or incomplete. Leads still
+  receive unrelated matches; the resolver reports an unavailable selection
+  rather than attaching a skill from an ambiguous source.
+
+- When choosing an eligible alternate model or effort, Lead can use an explicit
+  reason offered by the resolver instead of guessing how to fill the separate
+  explanation. The choices are also returned when that explanation is missing;
+  they do not replace launch approval or change the selected profile's limits.
+
+- If the host closes its output pipe, the startup or per-turn reminder exits
+  without a Python shutdown error. Normal output bytes are unchanged.
+
+- Apply the same shutdown handling to the optional delegation-mode reminder.
+  Force and auto keep their existing startup guidance; manual stays silent.
+
 ## 2026-12-09
+
+- On Windows, keep the target-local Git process tree owned during cancellation,
+  so interrupting publication does not leave its scanner or Git helpers running.
+  The command still uses native streams and the same mandatory pre-push checks.
+  Cancelling cannot undo a remote update that already completed.
+
+- Reuse the validated run ledger during ordinary and review settlement. A valid
+  record containing Unicode separator characters inside a JSON string no longer
+  interrupts settlement or exact replay. Existing history, byte-based digests,
+  and refusal of malformed entries are unchanged.
 
 - Stream large publication blobs through independently verified private storage instead of refusing at the in-memory threshold. Path-specific findings, Git object identity, and both ordinary publication receipts are still required. If staging or verification fails, the check remains incomplete.
 

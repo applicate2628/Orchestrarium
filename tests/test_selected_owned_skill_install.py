@@ -221,6 +221,22 @@ def test_public_selected_refusal_does_not_change_profile(_profile, fault):
     assert _inventory(home) == before
 
 
+@pytest.mark.parametrize("preview", [False, True], ids=["apply", "preview"])
+def test_selected_receiving_names_local_member_drift_without_details(_profile, preview):
+    home, scratch = _profile
+    target = home / LEAF
+    local_note = b"\nPrivate fixture note; neither receipted nor source bytes.\n"
+    target.write_bytes(target.read_bytes() + local_note)
+    before = _inventory(home)
+    args = (*ARGS, "--dry-run") if preview else ARGS
+    result = _run(ROOT / "scripts/install-codex.py", home, scratch, *args)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert any(line.startswith("FAIL: E_CANONICAL_SKILLS_RECEIPT_DRIFT | context=verify |")
+               for line in result.stderr.splitlines())
+    assert str(home) not in result.stderr and local_note.strip().decode() not in result.stderr
+    assert _inventory(home) == before
+
+
 def test_recover_after_both_receipt_effects(_profile, monkeypatch):
     home, scratch = _profile
     old = _inventory(home)

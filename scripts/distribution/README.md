@@ -254,3 +254,26 @@ to cover the risk; it is not a dependency of this installer.
 - CPython: the reference implementation of the Python interpreter.
 - NTFS: New Technology File System, a native Windows filesystem.
 - SHA-256: the 256-bit Secure Hash Algorithm used for content digests.
+
+### Optional Windows x64 hotfix journal asset
+
+The stock release builder accepts an independently qualified release
+asset directory and its pinned build record using
+`--journal-assets` and `--journal-build-sha256`. Bundle schema 7 protects
+the capability's fixed names, exact DLL and notices digests, ABI
+version, and the build record for the exact admitted Cargo sources
+and lock file. Existing bundles and other targets do not need these
+arguments. The ordinary retained assembler copies and revalidates
+the same files. This checks local consistency; it is not publisher
+authentication.
+
+With that optional asset, the retained Windows launcher uses the Rust
+journal for a mutating selected Codex skill update
+(`--global --update-owned-skill NAME`). The selected installer alone
+publishes the file and its two receipts and confirms their readback
+before requesting Commit. Preview and an already-current selection do
+not start a journal. Older bundles and other installer operations use
+the existing transaction without this optional native capability.
+If acknowledgment is uncertain, confirmed originals and the journal
+remain available for diagnosis; do not retry blindly. A later preview
+reports current bytes, not settlement of an earlier operation.

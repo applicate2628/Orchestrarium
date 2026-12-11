@@ -207,13 +207,31 @@ def _launcher_module():
     return launcher
 
 
+def native_journal_inputs(operations: Path) -> tuple[str, str]:
+    """Identify the Cargo inputs consumed by the qualified journal build."""
+    _ordinary_directory_path(operations)
+    def wanted(directory, names):
+        return set(names) - {'Cargo.toml', 'Cargo.lock', 'src'} if Path(directory) == operations else set()
+    _validate_tree(operations, operations, ignore=wanted)
+    rows = _payload_inventory(operations, ignore=wanted)
+    if (rows.get('Cargo.lock', [None])[0] != 'file'
+            or rows.get('Cargo.toml', [None])[0] != 'file'
+            or rows.get('src', [None])[0] != 'directory'
+            or not any(name.startswith('src/') and value[0] == 'file' for name, value in rows.items())):
+        raise ValueError('Native journal source has incomplete Cargo inputs')
+    raw = json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(raw).hexdigest(), hashlib.sha256((operations / 'Cargo.lock').read_bytes()).hexdigest()
+
+
 def build(source: Path, runtime: Path, output: Path, *, target: str, release: str,
           runtime_evidence: Path | None = None, publication_matcher: Path | None = None,
           publication_matcher_sha256: str | None = None,
           publication_matcher_notices: Path | None = None,
           publication_matcher_notices_sha256: str | None = None,
           retained_copy: Path | None = None, retained_copy_sha256: str | None = None,
-          retained_copy_notices: Path | None = None, retained_copy_notices_sha256: str | None = None) -> Path:
+          retained_copy_notices: Path | None = None, retained_copy_notices_sha256: str | None = None,
+          journal_assets: Path | None = None, journal_build_sha256: str | None = None,
+          _retaining: bool = False) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
     matcher_record = None
@@ -240,6 +258,14 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         retained_copy = launcher.verify_retained_copy(retained_copy.absolute(), retained_copy_sha256)
         retained_copy_notices = launcher.verify_retained_copy_notices(
             retained_copy_notices.absolute(), retained_copy_notices_sha256)
+    journal_record = journal = None
+    if journal_assets is not None or journal_build_sha256 is not None:
+        if journal_assets is None or journal_build_sha256 is None:
+            raise ValueError('Native journal requires both an asset directory and qualified build record SHA-256')
+        launcher = _launcher_module()
+        journal_record = launcher._native_journal_record(target, journal_build_sha256)
+        journal_assets = journal_assets.absolute()
+        journal = launcher.verify_native_journal(journal_assets, target, journal_build_sha256)
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -250,12 +276,17 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     source, runtime = source.resolve(strict=True), runtime.resolve(strict=True)
     if output.resolve(strict=False).is_relative_to(runtime) or output.resolve(strict=False).is_relative_to(source):
         raise ValueError('Output must be outside the input payloads')
+    if journal is not None and not _retaining:
+        inputs = native_journal_inputs(source / 'native/operations')
+        if inputs != (journal['nativeSourceSha256'], journal['cargoLockSha256']):
+            raise ValueError('Qualified native journal does not match the admitted Cargo inputs')
+    owner_required = retention_record is not None or journal_record is not None
     owner_paths = ('scripts/distribution/launch.py', 'scripts/distribution/build.py')
     selected_launcher = source / owner_paths[0]
     if retention_record is not None:
         owner_paths += ('scripts/distribution/native_retained_output.py',
                         'scripts/private_object_namespace.py')
-    if retention_record is not None:
+    if owner_required:
         _ordinary_directory_path(selected_launcher.parent)
         current_paths = [Path(launcher.__file__), Path(__file__)]
         if retention_record is not None:
@@ -301,7 +332,7 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         else:
             _copy_leaf(item, app / name)
     _copy_leaf(selected_launcher, output / 'launch.py')
-    if retention_record is not None:
+    if owner_required:
         for relative, expected in (
             ('launch.py', owner_bytes[0]),
             *((f'app/{path}', data) for path, data in zip(owner_paths, owner_bytes)),
@@ -324,6 +355,12 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         _copy_leaf(retained_copy_notices, notices_output)
         launcher.verify_retained_copy(module_output, retention_record['sha256'])
         launcher.verify_retained_copy_notices(notices_output, retention_record['noticesSha256'])
+    if journal_record is not None:
+        native = output / 'native'
+        native.mkdir(exist_ok=True)
+        for name in (launcher.JOURNAL_DLL, launcher.JOURNAL_NOTICES, launcher.JOURNAL_BUILD_RECORD):
+            _copy_leaf(journal_assets / name, native / name)
+        launcher.verify_native_journal(native, target, journal_build_sha256)
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -344,6 +381,9 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     if retention_record is not None:
         manifest['schemaVersion'] = 6
         manifest['retainedCopy'] = retention_record
+    if journal_record is not None:
+        manifest['schemaVersion'] = 7
+        manifest['nativeJournal'] = journal_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output
@@ -590,6 +630,8 @@ def main() -> None:
     parser.add_argument('--retained-copy-sha256')
     parser.add_argument('--retained-copy-notices', type=Path)
     parser.add_argument('--retained-copy-notices-sha256')
+    parser.add_argument('--journal-assets', type=Path)
+    parser.add_argument('--journal-build-sha256')
     args = parser.parse_args()
     options = dict(target=args.target, release=args.release,
                    runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
@@ -598,7 +640,8 @@ def main() -> None:
                    publication_matcher_notices_sha256=args.publication_matcher_notices_sha256,
                    retained_copy=args.retained_copy, retained_copy_sha256=args.retained_copy_sha256,
                    retained_copy_notices=args.retained_copy_notices,
-                   retained_copy_notices_sha256=args.retained_copy_notices_sha256)
+                   retained_copy_notices_sha256=args.retained_copy_notices_sha256,
+                   journal_assets=args.journal_assets, journal_build_sha256=args.journal_build_sha256)
     if args.source_commit is None:
         build(args.source, args.runtime, args.output, **options)
         return

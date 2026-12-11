@@ -66,7 +66,7 @@ def _payload_location(anchor, bindings, relative):
     return logical, None
 
 
-def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
+def _run_owned_copies(backend, root: Path, provider: str, args, writer_check) -> int:
     mode, target, project = backend._target(provider, args)
     backend._require_provider_copy_isolation(root, provider, mode, target, project, removing=True)
     scope = "global" if mode == "global" else "project"
@@ -175,6 +175,7 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
         if not apply:
             print("RESULT: uninstall preview only; pass --apply to remove owned content")
             return 0
+        writer_check()
         def assert_config_state():
             for relative, expected in current_configs.items():
                 path = owner.destination(Path(relative))
@@ -242,6 +243,7 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
         if current_receipt is None or current_receipt.encode("utf-8") != payload:
             raise ValueError("Uninstall record readback failed")
         assert_config_state()
+        writer_check()
         transaction.commit()
     if preserve or residual_configs:
         print("RESULT: partial uninstall; modified content preserved")
@@ -250,7 +252,7 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
     return 0
 
 
-def _run_selected_current(backend, root: Path, provider: str, args) -> int:
+def _run_selected_current(backend, root: Path, provider: str, args, writer_check) -> int:
     mode, target, project = backend._target(provider, args)
     scope = "global" if mode == "global" else "project"
     anchor = backend._resolve_global_home() if project is None else project
@@ -382,6 +384,7 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
             transaction.commit()  # Settled no-op; all content is preserved.
             print("RESULT: preserved installation; control ownership is incomplete")
             return 2 if record["files"] or configs else 0
+        writer_check()
         current_documents = {key: value[0] for key, value in documents.items()}
         def assert_control_state():
             for key, expected in current_documents.items():
@@ -434,6 +437,7 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
         for _, authority in bindings.values():
             backend._assert_global_claude_linked_subroot_authority(root, authority)
         assert_control_state()
+        writer_check()
         transaction.commit()
     print("RESULT: selected current content removed; unrecorded data retained")
     return 2 if preserve else 0
@@ -459,7 +463,31 @@ def run(backend, root: Path, provider: str, args) -> int:
     if record.get("layout") == codec.LAYOUT:
         if getattr(args, "uninstall_selection", None) is not None:
             raise ValueError("Current-selection token does not authorize copy-layout uninstall")
-        return _run_owned_copies(backend, root, provider, args)
-    if provider != "claude":
+        backend._require_provider_copy_isolation(root, provider, mode, target, project, removing=True)
+        remove = _run_owned_copies
+    elif provider == "claude":
+        remove = _run_selected_current
+    else:
         raise ValueError("Selected-current uninstall is qualified only for Claude")
-    return _run_selected_current(backend, root, provider, args)
+    if not args.apply or args.dry_run:
+        return remove(backend, root, provider, args, lambda: None)
+
+    # Same physical receipt slots as ordinary installation and selected updates.
+    # The first decode only chooses a receiver; bind and reread before acting.
+    if provider == "codex":
+        logical = (anchor / ".agents")
+        agents, authority = backend._canonical_agents_binding(root, logical, mode)
+        skills = agents / "skills"
+    else:
+        skills, authority = backend._resolve_global_claude_linked_subroot(root, target, mode, "skills")
+    canonical = skills / backend._NONLEAD_RECEIPT_NAME
+    with backend._install_receipt_writers(root, (canonical, receipt), dry_run=False,
+                                         fresh_allowed=True) as check:
+        def writer_check():
+            check()
+            if authority is not None:
+                authority.assert_current()
+        writer_check()
+        if backend._read_owned_text(receipt, reader, preserve_newlines=True) != raw:
+            raise ValueError("E_UNINSTALL_RECEIPT_DRIFT")
+        return remove(backend, root, provider, args, writer_check)

@@ -25,3 +25,7 @@ pub use mapped_stage_windows::{MappedStageDirectory, MappedStagedText};
 mod transfer_copy;
 #[cfg(windows)]
 pub use transfer_copy::{copy_private_tree, CopyMode, PublishedStep, Receipt as CopyReceipt, Stop as CopyError};
+
+// Pure observation only; this does not grant authority to install or recover.
+#[path = "hotship/journal.rs"]
+pub mod hotship;

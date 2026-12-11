@@ -1372,3 +1372,28 @@ def test_target_local_hook_inventory_refusal_is_actionable_without_external_text
         )
     finally:
         shutil.rmtree(receiver)
+
+def test_receiver_inventory_progress_is_separate_from_blob_acquisition():
+    gate = module()
+    token = "a" * 32
+    advances = []
+    frames = gate._ScanProgressFrames(token, on_advance=lambda: advances.append(1))
+
+    def frame(phase, count, attempt=token):
+        return b"\x1eORCHE-SCAN-PROGRESS-V1 " + attempt.encode() + b" " + phase + b" " + count + b"\n"
+
+    assert frames.feed(frame(b"objects", b"3")) == b""
+    assert frames.feed(frame(b"range-selection", b"16")) == b""
+    part = frame(b"receiver-objects", b"1")
+    assert frames.feed(part[:-3]) == b""
+    assert frames.feed(part[-3:]) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67")) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67") + frame(b"objects", b"4")) == b""
+    foreign = frame(b"receiver-objects", b"78", "b" * 32)
+    assert frames.feed(foreign) == foreign
+    assert frames.completed == 0
+    assert frames.feed(frame(b"acquired", b"2") + frame(b"receiver-objects", b"99")) == b""
+    assert frames.feed(frame(b"range-selection", b"30")) == b""
+    assert frames.phase_counts == (("objects", 3), ("range-selection", 16), ("receiver-objects", 67), ("acquired", 2))
+    assert frames.completed == 2
+    assert len(advances) == 5

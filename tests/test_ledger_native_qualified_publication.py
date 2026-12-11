@@ -154,6 +154,15 @@ def test_settle_requires_current_first_settlement_and_exact_request_identity(led
     assert invoke(writer, item, changed) == 1
     assert 'WI-LEDGER-SETTLE-CONFLICT' in capsys.readouterr().err
     assert path.read_bytes() == committed
+    for selected, diagnostic in (
+        (committed + b'{"example":{"key":1,"key":2}}\n', 'duplicate JSON key: key'),
+        (committed[:-1] + '\u2028'.encode('utf-8') + committed.splitlines(keepends=True)[0],
+         'invalid JSON: Extra data'),
+    ):
+        path.write_bytes(selected)
+        assert invoke(writer, item, settle_args()) == 1
+        assert diagnostic in capsys.readouterr().err
+        assert path.read_bytes() == selected
     repeated = committed + committed.splitlines(keepends=True)[-1]
     path.write_bytes(repeated)
     assert invoke(writer, item, settle_args()) == 1
@@ -218,9 +227,10 @@ def test_settle_exact_replay_requalifies_nonempty_request_after_proof_loss(ledge
 
 
 @pytest.mark.parametrize(('blank', 'ending'), [
-    (' \t\u00a0\u2003\u2028\u2029\n', b'\n'),
-    ('\t\r\n', b'\r'),
-], ids=['decoded-unicode-blank', 'lone-cr-body-digest'])
+    (' \t\u00a0\u2003\u2028\u2029', b'\n'),
+    ('\t', b'\r\n'),
+    ('\t', b'\r'),
+], ids=['lf-unicode-blank', 'crlf', 'lone-cr-body-digest'])
 def test_public_exact_replay_preserves_canonical_raw_line_identity(ledger_item, monkeypatch, blank, ending):
     import hashlib
     writer, item = ledger_item
@@ -228,8 +238,13 @@ def test_public_exact_replay_preserves_canonical_raw_line_identity(ledger_item, 
     assert invoke(writer, item, launch_args()) == 0
     assert invoke(writer, item, settle_args()) == 0
     path = item / 'agent-runs.jsonl'
-    bodies = path.read_bytes().splitlines()
-    committed = blank.encode('utf-8') + b'\n'.join(bodies) + ending
+    scope = 'provider\u0085evidence\u2028line\u2029paragraph'
+    bodies = [
+        writer.serialize_event(dict(json.loads(row), scope=[scope])).encode('utf-8')
+        for row in path.read_bytes().splitlines()
+    ]
+    assert all(scope.encode('utf-8') in body for body in bodies)
+    committed = blank.encode('utf-8') + ending + ending.join(bodies) + ending
     path.write_bytes(committed)
     errors, metadata, acquired = [], [], []
     events = validator.load_jsonl(path, errors, raw_metadata=metadata,
@@ -237,8 +252,11 @@ def test_public_exact_replay_preserves_canonical_raw_line_identity(ledger_item, 
     assert errors == [] and acquired == [True]
     assert [event['runId'] for event in events] == ['late-observed-launch', 'late-observed-terminal']
     assert [record['line'] for record in metadata] == [2, 3]
-    digest_body = bodies[-1] + (b'\r' if ending == b'\r' else b'')
-    assert metadata[-1]['sha256'] == hashlib.sha256(digest_body).hexdigest()
+    assert [event['scope'] for event in events] == [[scope], [scope]]
+    suffix = b'\r' if ending == b'\r' else b''
+    assert [record['sha256'] for record in metadata] == [
+        hashlib.sha256(body + suffix).hexdigest() for body in bodies
+    ]
     def forbidden(self):
         raise AssertionError('native publication query during exact replay')
     monkeypatch.setattr(owner.LifecycleWriteTarget, '_select_qualified_backend', forbidden)
@@ -252,9 +270,8 @@ def test_public_exact_replay_preserves_canonical_raw_line_identity(ledger_item, 
 
     monkeypatch.setattr(writer, "json", SimpleNamespace(**{**vars(json), "loads": count_writer_loads}))
     assert invoke(writer, item, settle_args()) == 0
-    # The settlement factory reads each source row once; receiving must reuse
-    # the validator-owned parsed rows rather than parse the same text again.
-    assert decoded_rows == [body.decode("utf-8") for body in bodies]
+    # The writer must not reparse the strict reader's accepted rows.
+    assert decoded_rows == []
     assert path.read_bytes() == committed
     assert not (item / 'agent-runs.jsonl.tmp').exists()
     assert not (item / 'agent-runs.jsonl.lock').exists()

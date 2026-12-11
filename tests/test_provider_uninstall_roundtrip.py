@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,6 +80,58 @@ def test_codex_uninstall_leaves_claude_byte_identical(tmp_path):
     assert not config.get("agents")
     assert "multi_agent_v2" not in config.get("features", {})
     run("codex", "--uninstall", "--apply")
+
+def test_codex_uninstall_preserves_borrowed_native_role_registrations(tmp_path):
+    project = tmp_path / "project"
+    target = project / ".codex"
+    agents = target / "agents"
+    agents.mkdir(parents=True)
+    claims = {}
+    witnesses = {}
+    for name in ("default", "analyst"):
+        path = agents / f"{name}.toml"
+        payload = (ROOT / "src.codex/agents" / path.name).read_bytes()
+        description = tomllib.loads(payload.decode("utf-8"))["description"]
+        if name == "analyst":
+            description = "Operator description, using the same native role file."
+        claims[name] = (f"[agents.{name}]\n"
+                        f"description = {json.dumps(description, ensure_ascii=False)}\n"
+                        f'config_file = "agents/{path.name}"\n')
+        path.write_bytes(payload + b"\n# Operator role setting\n")
+        witnesses[path] = (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+    config = target / "config.toml"
+    prior = ("# Operator preferences\n[features]\nmulti_agent_v2 = true\n"
+             "[agents]\nmax_concurrent_threads_per_session = 37\n" + "".join(claims.values())
+             + '[unrelated]\nmessage = "Preserve this layout."\n\n').replace("\n", "\r\n").encode()
+    config.write_bytes(prior)
+
+    def run(*args):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "install.py"), "--clients", "codex",
+             "--target", str(project), "--allow-unsafe-target", "--no-hypothesis-hook", *args],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=300)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def ownership():
+        receipt = json.loads((target / ".orche-install.v1.json").read_bytes())
+        return receipt["configs"][".codex/config.toml"]
+
+    run()
+    installed = config.read_bytes()
+    assert installed.startswith(prior)
+    owned = ownership()
+    assert not set(claims) & set(owned["roles"])
+    assert "architect" in owned["roles"]
+    assert owned["features"] == {}
+    run()
+    assert config.read_bytes() == installed and ownership() == owned
+    run("--uninstall")
+    assert config.read_bytes() == installed and ownership() == owned
+    run("--uninstall", "--apply")
+    assert config.read_bytes() == prior
+    assert all((path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == witness
+               for path, witness in witnesses.items())
+
 
 def test_unreceipted_runtime_collision_has_no_install_effect(tmp_path):
     project = tmp_path / "project"

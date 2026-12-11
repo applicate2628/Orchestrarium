@@ -4,6 +4,8 @@ Maintainer-only; `shared/references/` is not installed; rules suffice.
 
 **First, verify and reuse.** Every role follows **Reuse before hand-rolling** before recommending, assigning, implementing, or accepting a replacement.
 
+**Remote execution.** Establish an authorized connection to the target host and open a terminal there (for example, PowerShell on Windows). Verify the computer name, session, working directory, and authorized scope there before dispatching or queuing task work. Connection tools such as Desktop Commander provide access. Prepare and run commands in the target session, resolving paths and tools there. Reverify when the execution context changes and check actual effects before retrying. A connection or probe does not prove the work ran.
+
 ## Role index
 - Roadmap and orchestration: `$product-manager`, `$lead`, `$consultant`, `$knowledge-archivist`.
 - Research, design, planning, and specialist constraints: `$product-analyst`, `$analyst`, `$architect`, `$ux-designer`, `$planner`, `$algorithm-scientist`, `$computational-scientist`, `$security-engineer`, `$performance-engineer`, `$reliability-engineer`.
@@ -27,8 +29,6 @@ Manual execution preserves all selected-owner guarantees: actual inputs/preimage
 Retain immutable launch/terminal target/role/lane/observed IDs/exact obligations/typed closers. Loops keep objective/scope/runtime/digest pins, ordered rounds/new attempts, retry lineage/budget/cap, independent nonauthoring verdicts/scout/references/open REVISE/anti-drift; failed attempt≠result. Lifecycle/task/epic completion needs substantive outcome, bound source/destination/link/board pre/post bytes and joint archive/active-absence/disposition/link/receipt/README readback, never guessed status.
 
 External manual execution keeps provider contracts: admitted direct route/identity/capabilities, bounded creator resources/cancellation/timeout and nonauthority. No new scope/active host-denial bypass/external-only-to-native switch/corridor/model/commission weakening/trust-publication bypass/human-review replacement.
-
-**Remote work:** On an authorized link, verify target host, session and scope before dispatch or queuing. Run work and resolve target paths only there. Reverify on change; check effects before retry. Setup and probes don't prove work ran.
 
 ## Artifact persistence
 Storage: canonical `work-items/`; optional `.reports/YYYY-MM/` standalone summary; explicitly requested `.plans/YYYY-MM/` plan.

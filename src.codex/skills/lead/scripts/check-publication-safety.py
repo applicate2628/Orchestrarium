@@ -4551,14 +4551,16 @@ async def _subtract_receiver_object_intersection(index, prior_roots, object_form
     if not prior_roots or not index.has_object_candidates():
         return None
     tick = _loop_scan_deadline(deadline)
+    progress = _VerifiedWorkPhase("receiver-objects", budget=deadline)
     result = await _read_git_oid_lines_bounded(
         _range_git_argv("rev-list", "--objects", "--no-object-names", "--use-bitmap-index", "--stdin"),
         count_cap=None, byte_cap=None, deadline=tick, object_format=object_format,
-        input_bytes=_revision_stdin(prior_roots, ()), store_row=index.mark_receiver_object,
+        input_bytes=_revision_stdin(prior_roots, ()), store_row=progress.observed(index.mark_receiver_object),
     )
     if isinstance(result, Refusal):
         return result
     index.subtract_marked_receiver_objects()
+    progress.finish()
     return None
 
 
@@ -4655,6 +4657,7 @@ async def _native_commit_range_selection(
     prior_roots = await _native_prior_receiver_roots(request, deadline)
     if isinstance(prior_roots, Refusal):
         return prior_roots
+    progress = _VerifiedWorkPhase("range-selection", budget=deadline)
     for stream, row in enumerate(request.updates, start=1):
         if row.local_oid == zero:
             continue
@@ -4665,12 +4668,14 @@ async def _native_commit_range_selection(
             continue
         if selected_primary is None:
             selected_primary = (os.fsdecode(row.remote_ref), tip)
-        loop_deadline = asyncio.get_running_loop().time() + _remaining_seconds(deadline)
+        # Tip resolution must not spend the quiet window and still start Git.
+        _remaining_seconds(deadline)
+        loop_deadline = _loop_scan_deadline(deadline)
         revisions = _revision_stdin((tip,), prior_roots)
         graph = await _read_parent_graph_bounded(
             _range_git_argv("rev-list", "--parents", "--topo-order", "--stdin"),
             deadline=loop_deadline, object_format=object_format, input_bytes=revisions,
-            store_row=lambda oid, parents: index.add_selected_commit(oid, parents, stream=stream),
+            store_row=progress.observed(lambda oid, parents: index.add_selected_commit(oid, parents, stream=stream)),
             indexed_only=compact_graph,
         )
         if isinstance(graph, Refusal):
@@ -4680,10 +4685,11 @@ async def _native_commit_range_selection(
             count_cap=None if compact_graph or prior_roots else _MAX_OBJECTS,
             byte_cap=None if compact_graph or prior_roots else object_format.list_byte_cap(_MAX_OBJECTS),
             deadline=loop_deadline, object_format=object_format, input_bytes=revisions,
-            store_row=lambda oid: index.add_selected_object(oid, stream=stream),
+            store_row=progress.observed(lambda oid: index.add_selected_object(oid, stream=stream)),
         )
         if isinstance(selected_objects, Refusal):
             return selected_objects
+    progress.finish()
     if selected_primary != (primary.destination, primary.source):
         return _refusal("PS-MSG-RANGE", "native-primary")
     receiver = await _subtract_receiver_object_intersection(index, prior_roots, object_format, deadline)
@@ -4793,6 +4799,29 @@ class _VerifiedBlobInventory:
     content_sha256: bytes
     binary: bool
     object_type = "blob"
+
+@dataclass(frozen=True)
+class _VerifiedTreeInventory:
+    """One complete frame, admitted to the scan-owned index after its digest."""
+    returned_oid: str
+    size: int
+    count: int
+    db: sqlite3.Connection
+    object_type = "tree"
+
+    def __reversed__(self) -> Iterator[TreeEntry]:
+        remaining = self.count
+        for ordinal, kind, name, oid, mode in self.db.execute(
+            "SELECT ordinal, kind, name, object, mode FROM verified_tree_entry "
+            "WHERE tree=? ORDER BY ordinal DESC", (self.returned_oid,),
+        ):
+            remaining -= 1
+            if remaining != ordinal:
+                raise sqlite3.DatabaseError("streamed tree order")
+            yield TreeEntry(kind, name, oid, mode)
+        if remaining:
+            raise sqlite3.DatabaseError("streamed tree cardinality")
+
 
 class _BlobStageStorageError(OSError):
     """An owned stage failed; do not misreport it as an interrupted Git child."""
@@ -4977,7 +5006,7 @@ class _AsyncGitObjectReader:
         self._reap_certificate: ReaderReapCertificate | None = None
         self._attempts_used = 0
         self._session_id = f"reader-session:{id(self)}"
-        self._verified_inventory: _VerifiedBlobInventory | None = None
+        self._verified_inventory: _VerifiedBlobInventory | _VerifiedTreeInventory | None = None
 
     @property
     def process(self) -> asyncio.subprocess.Process | None:
@@ -5082,6 +5111,25 @@ class _AsyncGitObjectReader:
             await self._within(process.stdin.drain(), deadline)
         return self._pending_contents.popleft() == (oid, expected_type)
 
+    async def _wide_tree(self, reader, oid, length, object_format, tree_index, deadline):
+        digest = _git_object_digest(object_format, "tree", length)
+        with tree_index.stream_tree(oid, object_format) as stage:
+            remaining = length
+            while remaining:
+                chunk = await self._within(reader.readexactly(min(remaining, _READ_CHUNK_BYTES)), deadline)
+                remaining -= len(chunk)
+                digest.update(chunk)
+                failure = stage.feed(chunk)
+                if failure is not None:
+                    return failure
+            if await self._within(reader.readexactly(1), deadline) != b"\n":
+                return _refusal("PS-MSG-FRAME", "record-delimiter")
+            if stage.pending:
+                return _refusal("PS-MSG-FRAME", "tree")
+            if digest.hexdigest() != oid:
+                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
+            return stage.seal(length)
+
     async def read(
         self,
         oid: str,
@@ -5090,7 +5138,8 @@ class _AsyncGitObjectReader:
         scan_deadline: float | _ScanInactivity | None = None,
         blob_index_format: GitObjectFormat | None = None,
         raw_stage: BinaryIO | None = None,
-    ) -> ObjectReadSuccess | _VerifiedBlobInventory | Refusal:
+        tree_index: "_HistoryIndex | None" = None,
+    ) -> ObjectReadSuccess | _VerifiedBlobInventory | _VerifiedTreeInventory | Refusal:
         process = self._process
         if (
             self._poisoned
@@ -5116,6 +5165,16 @@ class _AsyncGitObjectReader:
                 self._poisoned = True
                 return parsed
             object_type, length = parsed
+            if (object_type == "tree" and length > _MAX_COMMIT_TREE_BYTES
+                    and tree_index is not None and blob_index_format is not None):
+                admitted = await self._wide_tree(
+                    process.stdout, oid, length, blob_index_format, tree_index, deadline,
+                )
+                if isinstance(admitted, Refusal):
+                    self._poisoned = True
+                else:
+                    self._verified_inventory = admitted
+                return admitted
             inventory = object_type == "blob" and blob_index_format is not None
             if inventory:
                 git_digest = _git_object_digest(blob_index_format, object_type, length)
@@ -5156,6 +5215,11 @@ class _AsyncGitObjectReader:
                 self._verified_inventory = _VerifiedBlobInventory(oid, length, raw_digest.digest(), binary)
                 return self._verified_inventory
             return ObjectReadSuccess(oid, oid, object_type, body.getvalue())
+        except sqlite3.Error:
+            self._poisoned = True
+            if scan_deadline is not None and _time_left(scan_deadline) <= 0:
+                return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
+            return _refusal("PS-MSG-READ", "coverage-storage")
         except _BlobStageStorageError:
             self._poisoned = True
             return _refusal("PS-MSG-READ", "blob-stage-storage")
@@ -5455,6 +5519,20 @@ def _decode_tag_target(raw: bytes, object_format: GitObjectFormat) -> tuple[str,
     return oid, kind
 
 
+def _decode_tree_entry(mode: bytes, name: bytes, raw_oid: bytes) -> TreeEntry | Refusal:
+    if b"/" in name or not name:
+        return _refusal("PS-MSG-FRAME", "tree-path")
+    if mode in {b"100644", b"100755", b"120000"}:
+        kind = "blob"
+    elif mode in {b"40000", b"040000"}:
+        kind = "tree"
+    elif mode == b"160000":
+        kind = "gitlink"
+    else:
+        return _refusal("PS-MSG-FRAME", "tree-mode")
+    return TreeEntry(kind, name, raw_oid.hex(), mode.decode("ascii"))
+
+
 def _parse_tree(
     raw: bytes,
     object_format: GitObjectFormat = _SHA1_OBJECT_FORMAT,
@@ -5469,18 +5547,10 @@ def _parse_tree(
             return _refusal("PS-MSG-FRAME", "tree")
         mode = raw[offset:space]
         name = raw[space + 1:nul]
-        raw_oid = raw[nul + 1:oid_end]
-        if b"/" in name or not name:
-            return _refusal("PS-MSG-FRAME", "tree-path")
-        if mode in {b"100644", b"100755", b"120000"}:
-            kind = "blob"
-        elif mode in {b"40000", b"040000"}:
-            kind = "tree"
-        elif mode == b"160000":
-            kind = "gitlink"
-        else:
-            return _refusal("PS-MSG-FRAME", "tree-mode")
-        entries.append(TreeEntry(kind, name, raw_oid.hex(), mode.decode("ascii")))
+        row = _decode_tree_entry(mode, name, raw[nul + 1:oid_end])
+        if isinstance(row, Refusal):
+            return row
+        entries.append(row)
         offset = oid_end
     return tuple(entries)
 
@@ -5776,6 +5846,47 @@ class _IndexedExcludedTagTargets:
             raise sqlite3.DatabaseError("excluded tag target coverage")
 
 
+class _TreeFrameStage:
+    """At most one transport chunk and one partial entry in memory."""
+    def __init__(self, db, oid, object_format):
+        self.db, self.oid, self.object_format = db, oid, object_format
+        self.pending = b""
+        self.count = 0
+        self.sealed = False
+
+    def feed(self, incoming: bytes) -> Refusal | None:
+        raw = self.pending + incoming
+        offset = 0
+        while offset < len(raw):
+            space = raw.find(b" ", offset, offset + 7)
+            if space < 0:
+                if len(raw) - offset > 6:
+                    return _refusal("PS-MSG-FRAME", "tree-mode")
+                break
+            nul = raw.find(b"\0", space + 1)
+            if (len(raw) if nul < 0 else nul) - space - 1 > _MAX_PATH_BYTES:
+                return _refusal("PS-MSG-LIMIT", "path-bytes")
+            if nul < 0:
+                break
+            stop = nul + 1 + self.object_format.raw_length
+            if stop > len(raw):
+                break
+            row = _decode_tree_entry(raw[offset:space], raw[space + 1:nul], raw[nul + 1:stop])
+            if isinstance(row, Refusal):
+                return row
+            self.db.execute("INSERT INTO verified_tree_entry VALUES (?, ?, ?, ?, ?, ?)",
+                            (self.oid, self.count, row.kind, row.name, row.oid, row.mode))
+            self.count += 1
+            offset = stop
+        self.pending = raw[offset:]
+        return None
+
+    def seal(self, size: int) -> _VerifiedTreeInventory:
+        self.db.execute("INSERT INTO verified_tree VALUES (?, ?, ?)", (self.oid, size, self.count))
+        self.sealed = True
+        return _VerifiedTreeInventory(self.oid, size, self.count, self.db)
+
+
 class _HistoryIndex:
     """Scan-owned temporary state; exact path bytes, never blob bodies."""
 
@@ -5785,6 +5896,7 @@ class _HistoryIndex:
         self.blob_count = 0
         self.binary_blob_count = 0
         self.unexpected_parent_key = False
+        self.wide_trees = False
         db.executescript("""
             PRAGMA temp_store=FILE;
             CREATE TABLE selected_commit (sequence INTEGER PRIMARY KEY, oid TEXT UNIQUE,
@@ -5804,6 +5916,30 @@ class _HistoryIndex:
             CREATE TABLE metadata_path (tree TEXT, path BLOB,
                 PRIMARY KEY(tree, path)) WITHOUT ROWID;
         """)
+
+    @contextmanager
+    def stream_tree(self, oid, object_format):
+        if not self.wide_trees:
+            self.db.execute("CREATE TEMP TABLE verified_tree (oid TEXT PRIMARY KEY, size INTEGER, entries INTEGER)")
+            self.db.execute(
+                "CREATE TEMP TABLE verified_tree_entry (tree TEXT, ordinal INTEGER, "
+                "kind TEXT, name BLOB, object TEXT, mode TEXT, PRIMARY KEY(tree, ordinal)) WITHOUT ROWID",
+            )
+            self.wide_trees = True
+        stage = _TreeFrameStage(self.db, oid, object_format)
+        self.db.execute("SAVEPOINT scan_tree_frame")
+        try:
+            yield stage
+        finally:
+            if not stage.sealed:
+                self.db.execute("ROLLBACK TO scan_tree_frame")
+            self.db.execute("RELEASE scan_tree_frame")
+
+    def streamed_tree(self, oid: str) -> _VerifiedTreeInventory | None:
+        if not self.wide_trees:
+            return None
+        row = self.db.execute("SELECT size, entries FROM verified_tree WHERE oid=?", (oid,)).fetchone()
+        return None if row is None else _VerifiedTreeInventory(oid, *row, self.db)
 
     def add(self, key, mode):
         inserted = self.db.execute(
@@ -6251,7 +6387,8 @@ class _HistoryProcesses:
                 raise _HistoryProcessRefusal(_refusal("PS-MSG-READ", "blob-stage-close")) from exc
 
 
-    async def read(self, oid, expected_type, *, scan_deadline=None, blob_index_format=None, raw_stage=None):
+    async def read(self, oid, expected_type, *, scan_deadline=None, blob_index_format=None,
+                   raw_stage=None, tree_index=None):
         if self._serial:
             await self._close_matcher()
         if self._reader_closed:
@@ -6270,6 +6407,8 @@ class _HistoryProcesses:
         if blob_index_format is not None and owned_reader:
             self._reader._verified_inventory = None
             stage_option = {} if raw_stage is None else {"raw_stage": raw_stage}
+            if tree_index is not None:
+                stage_option["tree_index"] = tree_index
             result = await self._reader.read(
                 oid, expected_type, scan_deadline=scan_deadline, blob_index_format=blob_index_format,
                 **stage_option,
@@ -6279,7 +6418,7 @@ class _HistoryProcesses:
         else:
             result = await self._reader.read(oid, expected_type, scan_deadline=scan_deadline)
         # Trust only the evidence minted by this read of the supervised pipe.
-        if isinstance(result, _VerifiedBlobInventory) and result is not bound:
+        if isinstance(result, (_VerifiedBlobInventory, _VerifiedTreeInventory)) and result is not bound:
             return _refusal("PS-MSG-COVERAGE", "object-content-identity")
         return result
 
@@ -6808,7 +6947,7 @@ async def _acquire_indexed_history(
         commit_chars = 0
 
     # Only the owned pipe reader can bind consumed contents without returning raw bytes.
-    inventory_options = ({"blob_index_format": selection.object_format}
+    inventory_options = ({"blob_index_format": selection.object_format, "tree_index": index}
                          if isinstance(reader, _HistoryProcesses) else {})
     for ordinal, (oid, target) in enumerate(ordered_targets):
         if _time_left(scan_deadline, asyncio.get_running_loop().time) <= 0:
@@ -6825,7 +6964,10 @@ async def _acquire_indexed_history(
             return result
         if result.returned_oid != oid:
             return _refusal("PS-MSG-COVERAGE", "object-identity")
-        if isinstance(result, _VerifiedBlobInventory):
+        if isinstance(result, _VerifiedTreeInventory):
+            if result != index.streamed_tree(oid):
+                return _refusal("PS-MSG-COVERAGE", "object-content-identity")
+        elif isinstance(result, _VerifiedBlobInventory):
             if not inventory_options:
                 return _refusal("PS-MSG-COVERAGE", "object-content-identity")
         elif _git_object_content_oid(result, selection.object_format) != oid:
@@ -6895,7 +7037,8 @@ async def _acquire_indexed_history(
                         == [tag_row.remote_ref.removeprefix(b"refs/tags/")]):
                     direct_tag_commit = target[0]
         elif result.object_type == "tree":
-            retain_tree(oid, result.raw)
+            if not isinstance(result, _VerifiedTreeInventory):
+                retain_tree(oid, result.raw)
         elif result.object_type == "blob":
             # Only the raw receipt path retains the full list of blob IDs.
             # Compact receipts seal the exact SQLite-backed set instead.
@@ -6940,7 +7083,10 @@ async def _acquire_indexed_history(
         if actual_type != declared_type:
             return _refusal("PS-MSG-FRAME", "tag-target")
 
-    async def load_tree(oid: str) -> tuple[TreeEntry, ...] | Refusal:
+    async def load_tree(oid: str) -> tuple[TreeEntry, ...] | _VerifiedTreeInventory | Refusal:
+        streamed = index.streamed_tree(oid)
+        if streamed is not None:
+            return streamed
         cached = tree_cache.get(oid)
         if cached is not None:
             tree_cache.move_to_end(oid)
@@ -6948,8 +7094,14 @@ async def _acquire_indexed_history(
             if isinstance(raw, tuple):
                 return raw
         else:
-            result = await reader.read(oid, "tree", scan_deadline=scan_deadline)
+            result = await reader.read(
+                oid, "tree", scan_deadline=scan_deadline, **inventory_options,
+            )
             if isinstance(result, Refusal):
+                return result
+            if isinstance(result, _VerifiedTreeInventory):
+                if result.returned_oid != oid or result != index.streamed_tree(oid):
+                    return _refusal("PS-MSG-COVERAGE", "object-content-identity")
                 return result
             if (result.returned_oid != oid or result.object_type != "tree"
                     or _git_object_content_oid(result, selection.object_format) != oid):

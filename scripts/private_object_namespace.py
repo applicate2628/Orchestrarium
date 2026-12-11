@@ -7,6 +7,16 @@ import stat
 from pathlib import Path
 
 
+def _close_windows_handle(handle: int, label: str) -> None:
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    if not kernel32.CloseHandle(wintypes.HANDLE(handle)):
+        raise OSError(0, label, None, ctypes.get_last_error())
+
+
 def _windows_file_information(handle: int):
     import ctypes
     from ctypes import wintypes
@@ -62,6 +72,36 @@ def validate_no_reparse_components(path: Path) -> None:
         current /= part
         if os.path.lexists(current):
             reject_link(current)
+
+
+class _NativeMetadataNameAbsent(FileNotFoundError):
+    """Only the status of the requested immediate native name."""
+
+
+def _record_metadata_cleanup(primary: BaseException | None, release: BaseException, resource: str) -> bool:
+    """Keep primary exception identity; a provisional absence cannot hide failed cleanup."""
+    prefer_release = primary is None or isinstance(primary, _NativeMetadataNameAbsent)
+    selected = release if prefer_release else primary
+    storage = BaseException.__dict__["__dict__"].__get__(selected, BaseException)
+    evidence = dict.get(storage, "_orche_peer_metadata_cleanup", ())
+    if type(evidence) is not tuple:
+        evidence = ()
+    descriptor = OSError.__dict__.get("winerror")
+    number = descriptor.__get__(release, OSError) if descriptor and isinstance(release, OSError) else None
+    code = number if type(number) is int and 1 <= number <= 0xFFFFFFFF else None
+    storage["_orche_peer_metadata_cleanup"] = evidence + ((resource, code),)
+    # Notes from another owner are optional display only. Do not touch an
+    # existing non-list notes slot or let it replace an original failure.
+    if "__notes__" not in storage or type(dict.get(storage, "__notes__")) is list:
+        BaseException.add_note(selected, "native metadata cleanup incomplete: " + resource)
+    return prefer_release
+
+
+def _metadata_status_error(operation: str, status: int) -> OSError:
+    number = status & 0xFFFFFFFF
+    error = OSError(f"{operation} status=0x{number:08x}")
+    error._orche_peer_metadata_ntstatus = number
+    return error
 
 
 class WindowsPrivateObjectOwnerV1:
@@ -451,6 +491,65 @@ class WindowsPrivateObjectOwnerV1:
         finally:
             kernel32.FindClose(handle)
 
+    @classmethod
+    def open_metadata_relative(cls, parent: int, name: str) -> int:
+        """Open one existing child entry for attributes, without traversing or recalling it.
+
+        The caller supplies an already held and admitted directory handle and
+        owns the returned handle. Only native NAME_NOT_FOUND is translated to
+        the missing-name result; other observation failures remain errors.
+        """
+        return cls.open_relative(
+            parent, name, directory=False, create=False,
+            missing_is_absent=True, _metadata_only=True,
+        )
+
+    @classmethod
+    def hold_metadata_relative(cls, parent: int, name: str):
+        """Hold the immediate metadata entry; yield None only for a missing name."""
+        if not isinstance(parent, int) or parent <= 0:
+            raise ValueError("metadata observation requires a held directory")
+        return cls._hold_metadata(parent, name)
+
+    @classmethod
+    def hold_metadata_absolute(cls, path: Path):
+        """Hold an already admitted absolute anchor without following its final entry."""
+        return cls._hold_metadata(None, str(path))
+
+    @classmethod
+    @contextmanager
+    def _hold_metadata(cls, parent: int | None, name: str):
+        from ctypes import wintypes
+
+        # Establish ownership of the native output slot before the call. Do
+        # not wait for the returned Python integer to register cleanup.
+        slot = wintypes.HANDLE()
+        primary = None
+        try:
+            try:
+                child = cls.open_relative(
+                    parent, name, directory=False, create=False,
+                    missing_is_absent=True, _metadata_only=True, _metadata_slot=slot,
+                    _metadata_absolute=parent is None,
+                )
+            except _NativeMetadataNameAbsent:
+                if slot.value is not None:
+                    raise
+                child = None
+            yield child
+        except BaseException as failure:
+            primary = failure
+            raise
+        finally:
+            handle = slot.value
+            if handle is not None:
+                slot.value = None
+                try:
+                    _close_windows_handle(handle, "metadata observation close failed")
+                except BaseException as release:
+                    if _record_metadata_cleanup(primary, release, "file-handle"):
+                        raise
+
     @staticmethod
     def open_relative(
         parent: int, name: str, *, directory: bool, create: bool,
@@ -458,10 +557,35 @@ class WindowsPrivateObjectOwnerV1:
         read_control: bool = False, collision_path: Path | None = None,
         missing_is_absent: bool = False,
         read_only: bool = False,
+        _metadata_only: bool = False,
+        _metadata_slot=None,
+        _metadata_absolute: bool = False,
     ) -> int:
         """Root-relative native operation; read-only is for existing objects only."""
+        if _metadata_slot is not None and (not _metadata_only or _metadata_slot.value is not None):
+            raise ValueError("native output slot requires an unowned metadata-only observation")
+        if _metadata_absolute and (
+            not _metadata_only or _metadata_slot is None or parent is not None
+            or not isinstance(name, str) or "\0" in name or not Path(name).is_absolute()
+        ):
+            raise ValueError("absolute metadata observation requires an admitted absolute path and owned slot")
+        if _metadata_only:
+            if not _metadata_absolute and (not isinstance(parent, int) or parent <= 0):
+                raise ValueError("metadata observation requires a held directory")
+            if not _metadata_absolute and (
+                not isinstance(name, str)
+                or name in {"", ".", ".."}
+                or any(char in name for char in ("/", "\\", ":", "\0"))
+            ):
+                raise ValueError("metadata observation requires one immediate child name")
+            if create or read_control or security_descriptor is not None or collision_path is not None:
+                raise ValueError("metadata-only observation cannot request creation or security access")
         if read_only and create:
             raise ValueError("read-only relative open cannot create objects")
+        name_bytes = 0 if _metadata_absolute else len(name.encode('utf-16-le'))
+        # UNICODE_STRING carries lengths in 16-bit fields, including buffer space for NUL.
+        if name_bytes + 2 > 0xFFFF:
+            raise ValueError('name does not fit the native Unicode representation')
         import ctypes
         from ctypes import wintypes
         GENERIC_READ = 0x80000000
@@ -480,6 +604,7 @@ class WindowsPrivateObjectOwnerV1:
         FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
         FILE_NON_DIRECTORY_FILE = 0x00000040
         FILE_OPEN_REPARSE_POINT = 0x00200000
+        FILE_OPEN_NO_RECALL = 0x00400000
         STATUS_OBJECT_NAME_COLLISION = ctypes.c_long(0xC0000035).value
 
         class UNICODE_STRING(ctypes.Structure):
@@ -519,52 +644,92 @@ class WindowsPrivateObjectOwnerV1:
         ]
         ntdll.NtCreateFile.restype = ctypes.c_long
 
-        buffer = ctypes.create_unicode_buffer(name)
-        object_name = UNICODE_STRING(
-            len(name.encode("utf-16-le")),
-            len(name.encode("utf-16-le")) + 2,
-            ctypes.cast(buffer, wintypes.LPWSTR),
-        )
-        attributes = OBJECT_ATTRIBUTES(
-            ctypes.sizeof(OBJECT_ATTRIBUTES),
-            wintypes.HANDLE(parent),
-            ctypes.pointer(object_name),
-            OBJ_CASE_INSENSITIVE,
-            security_descriptor,
-            None,
-        )
-        io_status = IO_STATUS_BLOCK()
-        opened = wintypes.HANDLE()
-        options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | (
-            FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE | (0 if read_only else FILE_WRITE_THROUGH)
-        )
-        desired = (
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE | (FILE_LIST_DIRECTORY if read_only else 0)
-            if directory
-            else GENERIC_READ | SYNCHRONIZE | (0 if read_only else GENERIC_WRITE)
-        )
-        if read_control:
-            desired |= 0x00020000
-        status = ntdll.NtCreateFile(
-            ctypes.byref(opened),
-            desired,
-            ctypes.byref(attributes),
-            ctypes.byref(io_status),
-            None,
-            FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE if directory else 0,
-            FILE_CREATE if create else FILE_OPEN,
-            options,
-            None,
-            0,
-        )
-        if status < 0:
-            if status == STATUS_OBJECT_NAME_COLLISION:
-                raise FileExistsError(183, "NtCreateFile(receipt)", str(collision_path) if collision_path is not None else None)
-            if missing_is_absent and status == ctypes.c_long(0xC0000034).value:
-                raise FileNotFoundError(2, "NtCreateFile status=0xc0000034")
-            raise OSError(f"NtCreateFile status=0x{status & 0xFFFFFFFF:08x}")
-        return int(opened.value)
+        converted_name = UNICODE_STRING()
+        free_name = None
+        primary = None
+        try:
+            if _metadata_absolute:
+                convert = ntdll.RtlDosPathNameToNtPathName_U_WithStatus
+                convert.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(UNICODE_STRING),
+                                    ctypes.c_void_p, ctypes.c_void_p)
+                convert.restype = ctypes.c_long
+                free_name = ntdll.RtlFreeUnicodeString
+                free_name.argtypes = (ctypes.POINTER(UNICODE_STRING),)
+                free_name.restype = None
+                mapped = convert(name, ctypes.byref(converted_name), None, None)
+                if mapped < 0:
+                    raise _metadata_status_error("DOS path conversion", mapped)
+                object_name = converted_name
+            else:
+                buffer = ctypes.create_unicode_buffer(name, name_bytes // 2 + 1)
+                object_name = UNICODE_STRING(
+                    name_bytes, name_bytes + 2, ctypes.cast(buffer, wintypes.LPWSTR),
+                )
+            attributes = OBJECT_ATTRIBUTES(
+                ctypes.sizeof(OBJECT_ATTRIBUTES),
+                wintypes.HANDLE(parent),
+                ctypes.pointer(object_name),
+                OBJ_CASE_INSENSITIVE,
+                security_descriptor,
+                None,
+            )
+            io_status = IO_STATUS_BLOCK()
+            opened = wintypes.HANDLE() if _metadata_slot is None else _metadata_slot
+            options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | (
+                FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE | (0 if read_only else FILE_WRITE_THROUGH)
+            )
+            desired = (
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE | (FILE_LIST_DIRECTORY if read_only else 0)
+                if directory
+                else GENERIC_READ | SYNCHRONIZE | (0 if read_only else GENERIC_WRITE)
+            )
+            if read_control:
+                desired |= 0x00020000
+            share = FILE_SHARE_READ | FILE_SHARE_WRITE if directory else 0
+            if _metadata_only:
+                # Synchronize is required for the synchronous open; no data,
+                # enumeration, security descriptor or write access is requested.
+                options = FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT
+                desired = FILE_READ_ATTRIBUTES | SYNCHRONIZE
+                share = FILE_SHARE_READ | FILE_SHARE_WRITE
+            status = ntdll.NtCreateFile(
+                ctypes.byref(opened),
+                desired,
+                ctypes.byref(attributes),
+                ctypes.byref(io_status),
+                None,
+                FILE_ATTRIBUTE_NORMAL,
+                share,
+                FILE_CREATE if create else FILE_OPEN,
+                options,
+                None,
+                0,
+            )
+            if status < 0:
+                if status == STATUS_OBJECT_NAME_COLLISION:
+                    raise FileExistsError(183, "NtCreateFile(receipt)", str(collision_path) if collision_path is not None else None)
+                code = status & 0xFFFFFFFF
+                if missing_is_absent and (code == 0xC0000034 or (_metadata_absolute and code == 0xC000003A)):
+                    error_type = _NativeMetadataNameAbsent if _metadata_only else FileNotFoundError
+                    raise error_type(2, f"NtCreateFile status=0x{code:08x}")
+                if _metadata_only:
+                    raise _metadata_status_error("NtCreateFile", status)
+                raise OSError(f"NtCreateFile status=0x{code:08x}")
+            return int(opened.value)
+        except BaseException as failure:
+            primary = failure
+            raise
+        finally:
+            # The converter owns this buffer, not the file slot. A failure
+            # before it is released must not replace a classified open failure.
+            if free_name is not None and ctypes.c_void_p.from_buffer(
+                converted_name, UNICODE_STRING.Buffer.offset
+            ).value:
+                try:
+                    free_name(ctypes.byref(converted_name))
+                except BaseException as release:
+                    if _record_metadata_cleanup(primary, release, "name-buffer"):
+                        raise
 
 
 class _CaptureNamespaceBinding:
@@ -616,13 +781,7 @@ class _CaptureNamespaceBinding:
 
     @staticmethod
     def _close_windows(handle: int) -> None:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        if not kernel32.CloseHandle(wintypes.HANDLE(handle)):
-            raise OSError(ctypes.get_last_error(), "capture binding close failed")
+        _close_windows_handle(handle, "capture binding close failed")
 
     def _close_resource(self, resource: int, *, native: bool) -> None:
         key = (native, resource)

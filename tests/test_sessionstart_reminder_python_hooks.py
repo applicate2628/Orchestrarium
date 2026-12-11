@@ -262,6 +262,33 @@ class AgentsModeReminderPythonHookTest(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
                     self.assertEqual(result.stderr, "")
 
+    def test_disconnected_receiver_preserves_passive_exit_in_each_mode(self) -> None:
+        for script, sub, _pack in AGENTS_MODE_PY:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                cfg_dir = root / sub
+                cfg_dir.mkdir()
+                home = root / "home"
+                home.mkdir()
+                env = os.environ.copy()
+                env.pop("PYTHONUNBUFFERED", None)
+                env.update(HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
+
+                for mode in ("force", "auto", "manual"):
+                    with self.subTest(pack=sub, mode=mode):
+                        (cfg_dir / ".agents-mode.yaml").write_text(
+                            f"delegationMode: {mode}\n", encoding="utf-8",
+                        )
+                        reader, writer = os.pipe()
+                        os.close(reader)
+                        with os.fdopen(writer, "wb") as stream:
+                            result = subprocess.run(
+                                [sys.executable, "-B", str(script)], cwd=td, env=env,
+                                stdin=subprocess.DEVNULL, stdout=stream,
+                                stderr=subprocess.PIPE, timeout=10, check=False,
+                            )
+                        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
     def test_no_file_anywhere_is_silent(self) -> None:
         import os
         for script, _sub, _pack_key in AGENTS_MODE_PY:

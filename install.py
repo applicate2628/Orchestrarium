@@ -17,7 +17,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from python_installer_bootstrap import ensure_supported_python
-from installation.clients import CLIENTS as CLIENT_CATALOG
+from installation.clients import CLIENTS as CLIENT_CATALOG, INSTALL_PARTIAL_EXIT
 from installation.sdk_setup import SDK_PROVIDERS, setup_guidance, setup_environment
 
 ensure_supported_python(str(Path(__file__).resolve()))
@@ -44,11 +44,17 @@ def _show_clients() -> None:
 
 
 def _run_selected(selected: tuple[str, ...], forwarded: list[str], *,
-                  owned_skill_update: bool = False) -> int:
+                  owned_skill_update: bool = False, run=None) -> int:
+    run = _run_production if run is None else run
     dry_run = any(flag in forwarded for flag in ("--dry-run", "-DryRun"))
     first_failure = 0
+    partial = False
     for index, name in enumerate(selected):
-        status = _run_production(name, forwarded)
+        status = run(name, forwarded)
+        if status == INSTALL_PARTIAL_EXIT:
+            print(f"{name}: PARTIAL ({status})")
+            partial = True
+            continue  # The completed independent effects are not a provider failure.
         preview = dry_run
         if status == 0 and not dry_run:
             from production_installer import classify_client_arguments
@@ -68,7 +74,7 @@ def _run_selected(selected: tuple[str, ...], forwarded: list[str], *,
             for pending in selected[index + 1:]:
                 print(f"{pending}: NOT ATTEMPTED")
             return status  # Preserve the existing fail-fast operation order.
-    return first_failure
+    return first_failure or (INSTALL_PARTIAL_EXIT if partial else 0)
 
 
 def _argument_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
@@ -168,6 +174,23 @@ def bundle_intent(argv: list[str]) -> BundleIntent:
         if intent[0] == "invalid":
             return BundleIntent(*intent)
     return BundleIntent("may-apply")
+
+
+def bundle_selected_operation(argv: list[str]):
+    """Bind only a valid mutating owned-skill request; all other entry paths stay ordinary."""
+    _, _, forwarded, mode, selected = _selection(argv, prog="install.py")
+    if mode != "owned":
+        return None
+    from production_installer import classify_client_arguments, install, parse_client_arguments
+    if classify_client_arguments("codex", forwarded)[0] != "may-apply":
+        return None
+
+    def apply(qualified_factory):
+        def run(name, flags):
+            provider, options = parse_client_arguments(["--client", name, *flags], prog="install-client.py")
+            return install(provider, options, selected_commit_journal_factory=qualified_factory)
+        return _run_selected(selected, forwarded, owned_skill_update=True, run=run)
+    return apply
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -106,11 +106,11 @@ except ModuleNotFoundError:
 
 
 try:
-    from installation.clients import get_client, CLIENTS as INSTALL_CLIENTS
+    from installation.clients import get_client, CLIENTS as INSTALL_CLIENTS, INSTALL_PARTIAL_EXIT
 except ModuleNotFoundError as error:
     if error.name not in {"installation", "installation.clients"}:
         raise
-    from scripts.installation.clients import get_client, CLIENTS as INSTALL_CLIENTS
+    from scripts.installation.clients import get_client, CLIENTS as INSTALL_CLIENTS, INSTALL_PARTIAL_EXIT
 
 _POSIX_PROCESS_GROUP_CONTRACT_V1 = "orchestrarium.posix-process-group.module.v1"
 
@@ -1574,19 +1574,27 @@ class _WindowsBoundNode:
             raise ValueError("E_HOOK_SNAPSHOT_INVALID: cloud size changed")
 
     def attribute_tag(self) -> tuple[int, int]:
+        return self.attribute_tag_from_handle(self.live_handle)
+
+    @classmethod
+    def attribute_tag_from_handle(cls, handle) -> tuple[int, int]:
         """Read documented FileAttributeTagInfo; never interpret cloud vendor data."""
-        ctypes, wintypes, kernel, *_rest = self._api()
+        ctypes, wintypes, kernel, *_rest = cls._api()
         class AttributeTag(ctypes.Structure):
             _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
         information = AttributeTag()
-        if not kernel.GetFileInformationByHandleEx(self.live_handle, 9, ctypes.byref(information), ctypes.sizeof(information)):
+        if not kernel.GetFileInformationByHandleEx(handle, 9, ctypes.byref(information), ctypes.sizeof(information)):
             raise ctypes.WinError(ctypes.get_last_error())
         return int(information.attributes), int(information.tag)
 
     def reparse_data(self) -> bytes:
-        ctypes, wintypes, kernel, *_rest = self._api()
+        return self.reparse_data_from_handle(self.live_handle)
+
+    @classmethod
+    def reparse_data_from_handle(cls, handle) -> bytes:
+        ctypes, wintypes, kernel, *_rest = cls._api()
         buffer, returned = ctypes.create_string_buffer(16384), wintypes.DWORD()
-        if not kernel.DeviceIoControl(self.live_handle, 0x900A8, None, 0, buffer,
+        if not kernel.DeviceIoControl(handle, 0x900A8, None, 0, buffer,
                                       len(buffer), ctypes.byref(returned), None):
             raise ctypes.WinError(ctypes.get_last_error())
         return bytes(buffer.raw[:returned.value])
@@ -1600,9 +1608,12 @@ class _WindowsBoundNode:
             raise _InstallFailure("E_NATIVE_PROJECTION_SET_FAILED", "projection-set", error) from error
 
     def logical_target(self, raw: bytes | None = None) -> str:
+        return self._decode_logical_target(self.reparse_data() if raw is None else raw)
+
+    @staticmethod
+    def _decode_logical_target(raw: bytes) -> str:
         """Project the documented CPython SubstituteName view, retaining raw bytes."""
         import struct
-        raw = self.reparse_data() if raw is None else raw
         if len(raw) < 8:
             raise ValueError("E_MUTABLE_PATH_POSTCONDITION: truncated reparse header")
         tag, length, _reserved = struct.unpack_from("<IHH", raw)
@@ -2195,6 +2206,30 @@ def _installer_failure_text(error: BaseException) -> str:
         primary_source = error if not typed or attributes is None else dict.get(attributes, "cause")
         kind, cause_id, cause_context, cause_errno, cause_winerror = safe_cause_projection(primary_source)
         additions.append(f"primary-cause=kind:{kind};id:{cause_id};context:{cause_context};errno:{cause_errno};winerror:{cause_winerror}")
+        if (typed and attributes is not None and identity == "E_SHARED_LAYOUT_MIGRATION_REQUIRED"
+                and safe_context(dict.get(attributes, "context")) == "migration"):
+            primary_attributes = _passive_owner_storage(BaseException, primary_source)
+            native_status = (dict.get(primary_attributes, "_orche_peer_metadata_ntstatus")
+                             if type(primary_attributes) is dict else None)
+            if type(native_status) is int and 0x80000000 <= native_status <= 0xFFFFFFFF:
+                additions.append(f"peer-native-status=0x{native_status:08x}")
+            for evidence in (attributes, primary_attributes):
+                if type(evidence) is not dict:
+                    continue
+                rows = dict.get(evidence, "_orche_peer_metadata_cleanup")
+                if type(rows) is not tuple:
+                    continue
+                for row in rows:
+                    if type(row) is not tuple or len(row) != 2:
+                        continue
+                    resource, winerror = row
+                    if type(resource) is not str or resource not in {"name-buffer", "file-handle"}:
+                        continue
+                    rendered = str(winerror) if type(winerror) is int and 1 <= winerror <= 0xFFFFFFFF else "unavailable"
+                    additions.append(f"peer-native-cleanup=resource:{resource};winerror:{rendered}")
+            peer = dict.get(attributes, "_installer_peer_receipt_lookup_not_found")
+            if type(peer) is str and peer in INSTALL_CLIENTS:
+                additions.extend(("peer=" + peer, "peer-receipt=lookup-file-not-found"))
         if typed:
             members = None if attributes is None else dict.get(attributes, "members")
             if type(members) not in (tuple, list):
@@ -2309,6 +2344,7 @@ class _InstallFailure(RuntimeError):
         retained_errors: tuple[BaseException, ...] = (),
         association_source: BaseException | None = None,
         adoption: tuple[str, str] | None = None,
+        peer_receipt_lookup_not_found: str | None = None,
     ) -> None:
         self.stable_id = stable_id
         self.context = context
@@ -2317,6 +2353,7 @@ class _InstallFailure(RuntimeError):
         self.recovery_path = recovery_path
         self.unresolved_paths = unresolved_paths
         self._installer_adoption = adoption
+        self._installer_peer_receipt_lookup_not_found = peer_receipt_lookup_not_found
         diagnostic = _copy_setter_detail(cause)
         if diagnostic is not None:
             _store_copy_setter_detail(self, diagnostic)
@@ -2362,7 +2399,8 @@ class _InstallFailure(RuntimeError):
             dict.__getitem__(source, "cause"), members=dict.__getitem__(source, "members"),
             recovery_path=recovery_path, unresolved_paths=dict.__getitem__(source, "unresolved_paths"),
             retained_errors=(self,) if _copy_setter_operation_errors(self) else (), association_source=self,
-            adoption=dict.get(source, "_installer_adoption"))
+            adoption=dict.get(source, "_installer_adoption"),
+            peer_receipt_lookup_not_found=dict.get(source, "_installer_peer_receipt_lookup_not_found"))
         return result
 
 
@@ -2408,6 +2446,11 @@ SLICE_A_FAILURE_IDS = frozenset(
         "E_INSTALL_VERIFY_HOOK_RUNTIME_MISSING",
         "E_INSTALL_VERIFY_CONTROL_FILES_MISSING",
         "E_INSTALL_TRANSACTION_UNCOMMITTED",
+        "E_INSTALL_DURABLE_BEGIN_UNRESOLVED",
+        "E_INSTALL_DURABLE_COMMIT_UNRESOLVED",
+        "E_INSTALL_RECEIPT_WRITER_HELD",
+        "E_INSTALL_RECEIPT_WRITER_IDENTITY",
+        "E_INSTALL_RECEIPT_WRITER_UNAVAILABLE",
         "E_ROLLBACK_CREATED_IDENTITY_CHANGED",
         "E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY",
         "E_ROLLBACK_RESTORE_FAILED",
@@ -2541,6 +2584,9 @@ class _InstallTransaction:
                for path in self._readonly_paths):
             raise ValueError("E_MUTABLE_PATH_ESCAPE: read-only snapshot selection")
         self.committed = False
+        self._selected_journal_begin_uncertain = False
+        self._selected_journal_cleanup_uncertain = False
+        self._durable_commit_pending = False
         self._temporary: Path | None = None
         self._entries: list[dict[str, object]] = []
         self._slice_a_created: list[_SliceACreatedRecord] = []
@@ -5739,7 +5785,25 @@ class _InstallTransaction:
         self._restore_copy_metadata(path)
 
     def commit(self) -> None:
+        if self._durable_commit_pending:
+            raise RuntimeError("durable commit record outcome is unresolved")
         self.committed = True
+
+    def commit_durable(self, record_commit) -> None:
+        """Record a verified outcome before allowing retirement of the old files.
+
+        The caller still owns the operation binding and the recorder. A failed
+        write or sync can leave a complete visible record and cannot be retried
+        as a legacy commit or settled by automatic rollback.
+        """
+        if not self.enabled or self._temporary is None or self.committed or self._durable_commit_pending:
+            raise RuntimeError("transaction is not ready for a durable commit")
+        if not callable(record_commit):
+            raise TypeError("durable recorder must be callable")
+        self._durable_commit_pending = True
+        record_commit()
+        self.committed = True
+        self._durable_commit_pending = False
 
     def register_slice_a_created(
         self, record: _SliceACreatedRecord, owner: "_CreateOnlyMutablePath",
@@ -6174,6 +6238,10 @@ class _InstallTransaction:
             return None
         backup = self._temporary
         try:
+            if self._selected_journal_cleanup_uncertain:
+                # Managed rollback has already run. Private journal custody
+                # is not safe to discard after a failed close or readback.
+                raise OSError("selected journal cleanup was not confirmed")
             self._dispose_image(backup, self._backup_root_state)
             if backup.exists() or backup.is_symlink():
                 raise OSError("backup path still exists")
@@ -6256,6 +6324,27 @@ class _InstallTransaction:
         if not self.enabled:
             return False
         assert self._temporary is not None
+        if not self.committed and (self._selected_journal_begin_uncertain or self._durable_commit_pending):
+            code = ("E_INSTALL_DURABLE_COMMIT_UNRESOLVED" if self._durable_commit_pending
+                    else "E_INSTALL_DURABLE_BEGIN_UNRESOLVED")
+            primary = exc if exc is not None else RuntimeError("durable journal acknowledgment is unresolved")
+            self._associate_custody(primary, self.paths)
+            # A missing Begin acknowledgment creates no managed afterimage.
+            # Missing Commit acknowledgment can preserve both physical images.
+            # Neither state permits inference from visible journal bytes.
+            if exc is not None and not isinstance(exc, Exception):
+                storage = _passive_owner_storage(BaseException, exc)
+                if storage is not None:
+                    dict.__setitem__(storage, "_installer_durable_journal_uncertainty",
+                                     (code, self._temporary))
+                try:
+                    print(f"FAIL: {code}: journal acknowledgment not confirmed. "
+                          "Do not retry blindly.", file=sys.stderr)
+                except Exception:
+                    pass  # Preserve the original interruption and cause.
+                return False
+            raise _InstallFailure(code, "transaction", primary,
+                recovery_path=self._temporary, unresolved_paths=self.paths) from primary
         if self.committed:
             migration_unresolved, migration_failures, migration_errors = self._commit_migrated()
             _effect_unresolved, effect_failures, effect_errors = self._settle_effects(commit=True, blocked=migration_unresolved)
@@ -10472,6 +10561,8 @@ def _plan_canonical_skill_members(
     before = dict(_validate_nonlead_members(dict(managed_before)))
     observed = dict(_stage_tree_manifest(installed, ignore_runtime_cache=True))
     if any(observed.get(relative) != value for relative, value in before.items()):
+        if require_source_binding:
+            raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
         raise ValueError(f"E_CANONICAL_SKILLS_RECEIPT_DRIFT: {skill.name}")
     try:
         source_manifest = _stage_tree_manifest(skill.source, ignore_runtime_cache=True)
@@ -12341,12 +12432,14 @@ def _codex_instruction_pack(root: Path, target: Path, shared_text: str, codex_te
 
 def _prepare_codex_agents(root: Path, source: Path, target: Path, *,
                          mutable_owner: _CreateOnlyMutablePath | None = None,
-                         project_scope: bool = False, prefer_global: bool = False) -> _DocumentResult:
+                         project_scope: bool = False, prefer_global: bool = False,
+                         preimages: dict[Path, str | None] | None = None) -> _DocumentResult:
     """Read exact inputs and propose Codex text without writing or claiming ownership."""
     pack, _global_source = _codex_instruction_pack(
         root, target, (root / "shared" / "AGENTS.shared.md").read_text(encoding="utf-8"),
         (source / "AGENTS.codex.md").read_text(encoding="utf-8"), prefer_global=prefer_global)
-    existing = _read_owned_text(target, mutable_owner, preserve_newlines=True)
+    existing = (_read_owned_text(target, mutable_owner, preserve_newlines=True)
+                if preimages is None else preimages[target])
     scope = "project" if project_scope else "global"
     logical_path = "AGENTS.md" if project_scope else ".codex/AGENTS.md"
     before = None if existing is None else existing.encode("utf-8")
@@ -12363,19 +12456,28 @@ def _warn_codex_project_budget(content: str) -> None:
           "some rules may not be loaded.")
 
 
+def _write_document_outcomes(documents, dry_run, owner) -> None:
+    changes = tuple((path, proposed.after.decode("utf-8")) for path, proposed in documents
+                    if proposed.before != proposed.after)
+    if dry_run:
+        if changes:
+            print("    [dry-run] would merge " + " and ".join(str(path) for path, _ in changes))
+        return
+    for path, text in changes:
+        _write_owned_text(path, text, owner)
+
+
 def _merge_codex_agents(root: Path, source: Path, target: Path, dry_run: bool, *,
                        mutable_owner: _CreateOnlyMutablePath | None = None,
-                       project_scope: bool = False, prefer_global: bool = False) -> None:
-    proposed = _prepare_codex_agents(
-        root, source, target, mutable_owner=mutable_owner, project_scope=project_scope,
-        prefer_global=prefer_global)
-    content = proposed.after.decode("utf-8")
+                       project_scope: bool = False, prefer_global: bool = False,
+                       proposed: _DocumentResult | None = None) -> None:
+    if proposed is None:
+        proposed = _prepare_codex_agents(
+            root, source, target, mutable_owner=mutable_owner, project_scope=project_scope,
+            prefer_global=prefer_global)
     if project_scope:
-        _warn_codex_project_budget(content)
-    if dry_run:
-        print(f"    [dry-run] would merge {target}")
-    else:
-        _write_owned_text(target, content, mutable_owner)
+        _warn_codex_project_budget(proposed.after.decode("utf-8"))
+    _write_document_outcomes(((target, proposed),), dry_run, mutable_owner)
 
 
 _CLAUDE_DOC_MARKER_PREFIXES = tuple(
@@ -12464,7 +12566,8 @@ def _render_claude_document(existing: str | None, payload: str, *, claude: bool)
 
 def _prepare_claude_docs(root: Path, source: Path, target: Path, *,
                          mutable_owner: _CreateOnlyMutablePath | None = None,
-                         project_scope: bool = False) -> tuple[_DocumentResult, _DocumentResult]:
+                         project_scope: bool = False,
+                         preimages: dict[Path, str | None] | None = None) -> tuple[_DocumentResult, _DocumentResult]:
     claude_source = (source / "CLAUDE.md").read_text(encoding="utf-8")
     anchor = "@AGENTS.md\n"
     if not claude_source.startswith(anchor):
@@ -12473,13 +12576,15 @@ def _prepare_claude_docs(root: Path, source: Path, target: Path, *,
     agents_target = target.parent / "AGENTS.md"
     scope = "project" if project_scope else "global"
     # Keep the first render before the second read, and both before any write.
-    existing = _read_owned_text(target, mutable_owner, preserve_newlines=True)
+    existing = (_read_owned_text(target, mutable_owner, preserve_newlines=True)
+                if preimages is None else preimages[target])
     claude_result = _render_document_outcome(
         "claude", scope, ".claude/CLAUDE.md",
         None if existing is None else existing.encode("utf-8"),
         lambda _kind, text: _render_claude_document(
             text, claude_source[len(anchor):], claude=True))
-    existing = _read_owned_text(agents_target, mutable_owner, preserve_newlines=True)
+    existing = (_read_owned_text(agents_target, mutable_owner, preserve_newlines=True)
+                if preimages is None else preimages[agents_target])
     shared_result = _render_document_outcome(
         "claude", scope, ".claude/AGENTS.md",
         None if existing is None else existing.encode("utf-8"),
@@ -12489,17 +12594,62 @@ def _prepare_claude_docs(root: Path, source: Path, target: Path, *,
 
 def _merge_claude_docs(root: Path, source: Path, target: Path, dry_run: bool, *,
                        mutable_owner: _CreateOnlyMutablePath | None = None,
-                       project_scope: bool = False) -> None:
-    proposed, shared_proposed = _prepare_claude_docs(
-        root, source, target, mutable_owner=mutable_owner, project_scope=project_scope)
-    agents_target = target.parent / "AGENTS.md"
-    content = proposed.after.decode("utf-8")
-    shared_content = shared_proposed.after.decode("utf-8")
-    if dry_run:
-        print(f"    [dry-run] would merge {target} and {agents_target}")
+                       project_scope: bool = False,
+                       proposals: tuple[_DocumentResult, _DocumentResult] | None = None) -> None:
+    if proposals is None:
+        proposals = _prepare_claude_docs(
+            root, source, target, mutable_owner=mutable_owner, project_scope=project_scope)
+    proposed, shared_proposed = proposals
+    _write_document_outcomes(((target, proposed), (target.parent / "AGENTS.md", shared_proposed)),
+                             dry_run, mutable_owner)
+
+
+@dataclass(frozen=True)
+class _OrdinaryDocument:
+    proposed: _DocumentResult
+    receipt_sha256: str | None
+    held: bool
+
+
+def _prepare_ordinary_documents(root, provider, mode, source, target, owner, preimages, prior, *, prefer_global=False):
+    """Bind one ordinary render and ownership disposition before effects."""
+    project_scope = mode != "global"
+    paths = (target,) if provider == "codex" else (target, target.parent / "AGENTS.md")
+    for path in paths:
+        if preimages[path] is None:
+            destination = owner.destination(path.relative_to(owner.anchor))
+            if _admitted_mutation_image(owner.transaction, destination).get(destination) is not None:
+                raise ValueError("E_PROVIDER_CONFIG_MODIFIED: document absence was not verified")
+            try:
+                destination.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError("E_PROVIDER_CONFIG_MODIFIED: document appeared after observation")
+    if provider == "codex":
+        proposals = (_prepare_codex_agents(root, source, target, project_scope=project_scope,
+                                           preimages=preimages, prefer_global=prefer_global),)
     else:
-        _write_owned_text(target, content, mutable_owner)
-        _write_owned_text(agents_target, shared_content, mutable_owner)
+        proposals = _prepare_claude_docs(root, source, target, project_scope=project_scope,
+                                         preimages=preimages)
+    configuration = _provider_configuration_module(root)
+    old_claims = {doc.path: prior.get(doc.path, {}).get("sha256") for doc in proposals}
+    results = {}
+    for doc in proposals:
+        output, claim, held = configuration.reconcile_managed_document(
+            doc.renderer_input, doc.after.decode("utf-8"), doc.kind, old_claims[doc.path],
+            _claude_document_context)
+        results[doc.path] = _OrdinaryDocument(replace(doc, after=output.encode("utf-8")), claim, held)
+    if provider == "claude" and any(plan.held for plan in results.values()):
+        # Claude's provider instructions import this same shared document. A
+        # held input cannot authorize changing its companion projection.
+        for key, plan in results.items():
+            doc = plan.proposed
+            if doc.before is None:
+                raise ValueError("E_PROVIDER_CONFIG_MODIFIED: required companion instruction document is missing")
+            if doc.after != doc.before:
+                results[key] = _OrdinaryDocument(replace(doc, after=doc.before), old_claims[key], True)
+    return results
 
 
 def _load_claude_settings(settings_path: Path, *,
@@ -14522,6 +14672,122 @@ def _assert_independent_claude_transport_layout(root: Path, target: Path, mode: 
             raise ValueError("incomplete independent Claude transport location")
 
 
+def _enter_windows_peer_observation(stack, owner):
+    """Register disposal before entering a cold metadata owner."""
+    stack.push(owner)
+    return owner.__enter__()
+
+
+def _hold_windows_peer_base(stack, namespace, base, *, may_be_missing):
+    """Hold the admitted install base; qualify missing custom roots by parent name."""
+    native = namespace.WindowsPrivateObjectOwnerV1
+    handle = _enter_windows_peer_observation(stack, native.hold_metadata_absolute(base))
+    if handle is None:
+        if not may_be_missing or base.parent == base:
+            raise FileNotFoundError(2, "peer manifest observation base is absent")
+        parent = _hold_windows_peer_base(stack, namespace, base.parent, may_be_missing=True)
+        if parent is None:
+            return None
+        handle = _enter_windows_peer_observation(stack, native.hold_metadata_relative(parent, base.name))
+        if handle is None:
+            return None
+    attributes = namespace._windows_file_information(handle).dwFileAttributes
+    if (not attributes & stat.FILE_ATTRIBUTE_DIRECTORY
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("invalid peer manifest observation base")
+    return handle
+
+
+def _windows_peer_observed_identity(handle):
+    proof = _WindowsBoundNode.proof_from_handle(handle)
+    # Windows CPython represents the full FILE_ID_INFO identity as an integer.
+    # Never fall back to the truncating legacy file-index projection.
+    return proof.volume, int.from_bytes(proof.file_id, "little")
+
+
+def _require_held_windows_peer_link(linked, logical, handle, authority):
+    """Match the existing declared witness to the same held link, never its target."""
+    match = tuple(witness for witness in authority.link_chain
+                  if linked._same_path(Path(witness[0]), logical))
+    if (not linked._same_path(authority.logical_root, logical) or len(match) != 1
+            or match[0][1] != authority.logical_identity):
+        raise ValueError("declared peer logical witness unavailable")
+    _, expected, target, kind = match[0]
+    identity = _windows_peer_observed_identity(handle)
+    if not all(identity) or identity != expected[:2]:
+        raise ValueError("declared peer logical identity changed or unavailable")
+    attributes, tag = _WindowsBoundNode.attribute_tag_from_handle(handle)
+    expected_tag = {"junction": stat.IO_REPARSE_TAG_MOUNT_POINT,
+                    "symlink": stat.IO_REPARSE_TAG_SYMLINK}.get(kind)
+    if (expected_tag is None or tag != expected_tag
+            or not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or _WindowsBoundNode._decode_logical_target(
+                _WindowsBoundNode.reparse_data_from_handle(handle)) != target):
+        raise ValueError("declared peer logical link kind or target changed")
+
+
+@contextmanager
+def _hold_windows_peer_manifest(root, base, mode, client, manifest):
+    """Observe the ordinary name or the already-declared linked transport only."""
+    namespace = _load_module_from_path(
+        "orche_install_private_namespace", root / "scripts/private_object_namespace.py")
+    native = namespace.WindowsPrivateObjectOwnerV1
+    authority = None
+    try:
+        with ExitStack() as held:
+            parent = _hold_windows_peer_base(held, namespace, base, may_be_missing=mode != "global")
+            current = base
+            parts = manifest.relative_to(base).parts
+            for index, name in enumerate(parts):
+                if parent is None:
+                    break
+                current /= name
+                child = _enter_windows_peer_observation(held, native.hold_metadata_relative(parent, name))
+                if child is None:
+                    parent = None
+                    break
+                attributes = namespace._windows_file_information(child).dwFileAttributes
+                directory = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+                reparse = bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                leaf = index == len(parts) - 1
+                if leaf:
+                    if directory or reparse:
+                        raise ValueError("peer manifest entry is not an ordinary file")
+                    parent = child
+                elif reparse:
+                    target = base / client["provider_root"]
+                    if (mode != "global" or client["id"] != "claude"
+                            or current != target / "agents"):
+                        raise ValueError("undeclared peer transport reparse point")
+                    physical, authority = _resolve_global_claude_linked_subroot(root, target, mode, "agents")
+                    if authority is None:
+                        raise ValueError("declared peer link could not be observed")
+                    linked = _linked_runtime_subroots_module(root)
+                    _require_held_windows_peer_link(linked, current, child, authority)
+                    terminal = _enter_windows_peer_observation(held, native.hold_metadata_absolute(physical))
+                    if terminal is None:
+                        raise ValueError("declared peer terminal is unavailable")
+                    physical_attributes = namespace._windows_file_information(terminal).dwFileAttributes
+                    observed = _windows_peer_observed_identity(terminal)
+                    if (not physical_attributes & stat.FILE_ATTRIBUTE_DIRECTORY
+                            or physical_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                            or not all(observed) or observed != authority.resolved_identity[:2]):
+                        raise ValueError("declared peer terminal identity changed")
+                    _assert_global_claude_linked_subroot_authority(root, authority)
+                    parent = terminal
+                elif not directory:
+                    raise ValueError("peer transport component is not a directory")
+                else:
+                    parent = child
+            yield parent is not None
+            if authority is not None:
+                _assert_global_claude_linked_subroot_authority(root, authority)
+    except _InstallFailure:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration", exc) from exc
+
+
 def _require_provider_copy_isolation(root, provider, mode, target, project, *, removing=False):
     """Preserve declared legacy consumers of the selected client's storage."""
     base = target.parent if mode == "global" else project
@@ -14538,33 +14804,52 @@ def _require_provider_copy_isolation(root, provider, mode, target, project, *, r
             # may still select shared ledger helpers until its own update finishes.
             transport = base / client["transport_runtime"]
             manifest = transport / "shared" / TRANSPORT_PROJECTION_MANIFEST
-            if manifest.exists() or manifest.is_symlink():
-                codec = _provider_ownership_module(root)
-                receipt = base / client["provider_root"] / codec.RECEIPT_NAME
-                try:
-                    if _contains_reparse(receipt) or receipt.stat().st_size > codec.MAX_BYTES:
-                        raise ValueError("unqualified peer receipt")
-                    record = codec.decode_record(receipt.read_bytes(), client["id"],
-                                                 "global" if mode == "global" else "project")
-                    if record.get("layout") != codec.LAYOUT:
-                        raise ValueError("legacy peer layout")
-                    members = (manifest, transport / "scripts/provider_prompt.py",
-                               base / client["canonical_runtime"] / "scripts/provider_prompt.py")
-                    # This is layout admission, not an integrity audit of an
-                    # unselected application. Its later code customization must
-                    # not make another independent client's updates dependent on it.
-                    has_legacy_evidence = all(
-                        member.relative_to(base).as_posix() in record["files"] for member in members)
-                    if not has_legacy_evidence:
-                        marker = receipt.parent / _CLAUDE_TRANSPORT_LAYOUT_NAME
-                        if (client["id"] != "claude"
-                                or record["files"].get(marker.relative_to(base).as_posix()) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST
-                                or not _claude_transport_layout_slot(marker)
-                                or _file_sha256(marker) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST):
-                            raise ValueError("incomplete peer layout record")
-                        _assert_independent_claude_transport_layout(root, receipt.parent, mode)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration", exc) from exc
+            observation = (
+                _hold_windows_peer_manifest(root, base, mode, client, manifest)
+                if os.name == "nt" else nullcontext(manifest.exists() or manifest.is_symlink())
+            )
+            with observation as present:
+                if present:
+                    codec = _provider_ownership_module(root)
+                    receipt = base / client["provider_root"] / codec.RECEIPT_NAME
+                    peer_receipt_lookup_not_found = None
+                    try:
+                        if _contains_reparse(receipt):
+                            raise ValueError("unqualified peer receipt")
+                        try:
+                            receipt_size = receipt.stat().st_size
+                        except FileNotFoundError as missing:
+                            # Win32 file-not-found is the lookup result, not
+                            # proof of physical absence (a link may be dangling).
+                            # Bare ENOENT and path-not-found stay generic.
+                            if (missing.errno == errno.ENOENT and getattr(missing, "winerror", None) == 2
+                                    and manifest.is_relative_to(receipt.parent)):
+                                peer_receipt_lookup_not_found = client["id"]
+                            raise
+                        if receipt_size > codec.MAX_BYTES:
+                            raise ValueError("unqualified peer receipt")
+                        record = codec.decode_record(receipt.read_bytes(), client["id"],
+                                                     "global" if mode == "global" else "project")
+                        if record.get("layout") != codec.LAYOUT:
+                            raise ValueError("legacy peer layout")
+                        members = (manifest, transport / "scripts/provider_prompt.py",
+                                   base / client["canonical_runtime"] / "scripts/provider_prompt.py")
+                        # This is layout admission, not an integrity audit of an
+                        # unselected application. Its later code customization must
+                        # not make another independent client's updates dependent on it.
+                        has_legacy_evidence = all(
+                            member.relative_to(base).as_posix() in record["files"] for member in members)
+                        if not has_legacy_evidence:
+                            marker = receipt.parent / _CLAUDE_TRANSPORT_LAYOUT_NAME
+                            if (client["id"] != "claude"
+                                    or record["files"].get(marker.relative_to(base).as_posix()) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST
+                                    or not _claude_transport_layout_slot(marker)
+                                    or _file_sha256(marker) != _CLAUDE_TRANSPORT_LAYOUT_DIGEST):
+                                raise ValueError("incomplete peer layout record")
+                            _assert_independent_claude_transport_layout(root, receipt.parent, mode)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise _InstallFailure("E_SHARED_LAYOUT_MIGRATION_REQUIRED", "migration", exc,
+                                              peer_receipt_lookup_not_found=peer_receipt_lookup_not_found) from exc
         for logical, dependency in dependencies:
             if not any(dependency == path or dependency.startswith(path + "/") or path.startswith(dependency + "/") for path in selected):
                 continue
@@ -14587,17 +14872,24 @@ def _provider_configuration_module(root: Path):
 
 def _capture_provider_configs(root, provider, scope, target, anchor, owner, before,
                               prior, docs_target, mode_target, registration,
-                              installed_hook_root, hooks_enabled):
+                               installed_hook_root, hooks_enabled, *, ordinary_documents=None):
     configuration = _provider_configuration_module(root)
     configs = {}
     client = get_client(provider)
-    documents = tuple((anchor / relative, kind) for relative, kind in client["documents"][scope].items())
-    for path, kind in documents:
-        current = _read_owned_text(path, owner)
-        if current is not None:
-            digest = configuration.block_digest(current, kind, _claude_document_context)
-            if digest is not None:
-                configs[path.relative_to(anchor).as_posix()] = dict(kind="block", blockKind=kind, sha256=digest)
+    for key, kind in client["documents"][scope].items():
+        path = anchor / key
+        plan = ordinary_documents.get(key) if ordinary_documents is not None else None
+        if plan is not None:
+            current = _read_owned_text(path, owner, preserve_newlines=True)
+            if current is None or current.encode("utf-8") != plan.proposed.after:
+                raise ValueError("E_PROVIDER_CONFIG_MODIFIED: " + key)
+            digest = plan.receipt_sha256
+        else:
+            # Explicit selections retain their own receipt and final readback.
+            current = _read_owned_text(path, owner)
+            digest = None if current is None else configuration.block_digest(current, kind, _claude_document_context)
+        if digest is not None:
+            configs[key] = dict(kind="block", blockKind=kind, sha256=digest)
     if mode_target is not None:
         mode_key = mode_target.relative_to(anchor).as_posix()
         current_mode = _read_owned_text(mode_target, owner, preserve_newlines=True)
@@ -14613,15 +14905,31 @@ def _capture_provider_configs(root, provider, scope, target, anchor, owner, befo
         native_path = target / "config.toml"
         native_key = native_path.relative_to(anchor).as_posix()
         _selection, native_current = _read_native_config_selection(native_path, owner.transaction)
-        old_features = tomllib.loads(before[native_path] or "").get("features", {})
-        current_features = tomllib.loads(native_current.decode("utf-8")).get("features", {})
-        prior_features = prior.get(native_key, {}).get("features", {})
+        previous_native = tomllib.loads(before[native_path] or "")
+        current_native = tomllib.loads(native_current.decode("utf-8"))
+        native_prior = prior.get(native_key, {})
+        old_features = previous_native.get("features", {})
+        current_features = current_native.get("features", {})
+        prior_features = native_prior.get("features", {})
         owned_features = {key: value for key, value in client["feature_defaults"].items()
                           if current_features.get(key) is value and
                           (key not in old_features or prior_features.get(key) is value and old_features.get(key) is value)}
+        old_agents = previous_native.get("agents", {})
+        current_agents = current_native.get("agents", {})
+        prior_roles = native_prior.get("roles", {})
+        owned_roles = {}
+        for item in registrations:
+            expected = dict(description=item.description, config_file=item.config_file)
+            previous_claim = prior_roles.get(item.name)
+            if (current_agents.get(item.name) == expected
+                    and (item.name not in old_agents or old_agents[item.name] == previous_claim)):
+                owned_roles[item.name] = expected
+            elif previous_claim is not None:
+                # Keep the prior exact claim so later removal still refuses a
+                # customized recorded table rather than forgetting its conflict.
+                owned_roles[item.name] = previous_claim
         configs[native_key] = {
-            "kind": "native-roles", "roles": {item.name: dict(description=item.description, config_file=item.config_file)
-                                               for item in registrations}, "features": owned_features}
+            "kind": "native-roles", "roles": owned_roles, "features": owned_features}
     registration_key = registration.relative_to(anchor).as_posix()
     prior_registration = prior.get(registration_key, {})
     if not hooks_enabled:
@@ -14749,7 +15057,7 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
                              config_before, docs_target, mode_target, registration,
                              installed_hook_root, hooks_enabled, *,
                              canonical_plan=None, canonical_target=None, selected_updates=None, reclaimed=(),
-                             payload_owners=(), hook_control=None):
+                             payload_owners=(), hook_control=None, ordinary_documents=None):
     """Record actual owned payload outcomes; configuration has separate semantics."""
     if owner.dry_run:
         return
@@ -14941,7 +15249,7 @@ def _record_provider_install(root, provider, mode, target, anchor, transaction, 
     prior_configs = prior_record.get("configs", {})
     configs = _capture_provider_configs(root, provider, scope, target, anchor, owner,
         config_before, prior_configs, docs_target, mode_target, registration,
-        installed_hook_root, hooks_enabled)
+        installed_hook_root, hooks_enabled, ordinary_documents=ordinary_documents)
     created_roots = [record.leaf_path for record in transaction._slice_a_created
                      if record.current_node.kind == "directory"]
     directories = set(prior_record.get("directories", [])) | managed_directories
@@ -15387,8 +15695,32 @@ def _record_selected_provider_receipt(batch: _SelectedProviderUpdates) -> None:
         raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")
 
 
-def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
-    """Update one existing, jointly receipted Codex skill without a pack install."""
+@contextmanager
+def _install_receipt_writers(root: Path, paths, *, dry_run: bool, fresh_allowed: bool = False):
+    """Coordinate admitted receipt slots; a preview never creates lease markers."""
+    if dry_run:
+        yield lambda: None
+        return
+    module = _load_module_from_path("orche_receipt_writer_lease", root / "scripts/installation/receipt_writer_lease.py")
+    try:
+        try:
+            domains = tuple(module.bind_receipt(path, fresh_allowed=fresh_allowed) for path in paths)
+        except FileNotFoundError as error:
+            raise module.LeaseError("E_INSTALL_RECEIPT_WRITER_IDENTITY") from error
+        with module.receipt_writers(domains) as check:
+            yield check
+    except module.LeaseError as error:
+        raise _InstallFailure(str(error), "transaction", error) from error
+
+
+def _update_owned_skill(root: Path, name: str, *, dry_run: bool,
+                        selected_commit_journal=None, selected_commit_journal_factory=None) -> int:
+    """Update one existing, jointly receipted Codex skill without a pack install.
+
+    The optional internal journal scope is held by the admitted selected writer.
+    It shares neither the physical retire/publish recovery grammar nor launcher
+    access; this call only records acknowledgment of selected transaction commit.
+    """
     if not _safe_nonlead_name(name) or len(name) > 128:
         raise ValueError("E_CANONICAL_SKILLS_RECEIPT_INVALID: selected skill name")
     home = _resolve_global_home()
@@ -15404,6 +15736,17 @@ def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
     _require_provider_copy_isolation(root, "codex", "global", target, None)
     codec = _provider_ownership_module(root)
     map_path, receipt = skills / _NONLEAD_RECEIPT_NAME, target / codec.RECEIPT_NAME
+    with _install_receipt_writers(root, (map_path, receipt), dry_run=dry_run) as writer_check:
+        return _update_owned_skill_bound(root, name, home, target, authority, skills, source,
+            installed, factory, codec, map_path, receipt, dry_run=dry_run,
+            selected_commit_journal=selected_commit_journal,
+            selected_commit_journal_factory=selected_commit_journal_factory, writer_check=writer_check)
+
+
+def _update_owned_skill_bound(root, name, home, target, authority, skills, source, installed,
+                              factory, codec, map_path, receipt, *, dry_run,
+                              selected_commit_journal, selected_commit_journal_factory,
+                              writer_check) -> int:
     read_transaction = _InstallTransaction([], enabled=False)
     read_owner = _CreateOnlyMutablePath(home, read_transaction, dry_run=True)
     skills_reader = _canonical_agents_writer(authority, read_owner)
@@ -15447,6 +15790,19 @@ def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
         raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected member receipt mismatch")
     installed_nodes, source_nodes = dict(member.installed_witnesses), dict(member.source_witnesses)
     outcomes = []
+    journal_members = {}
+
+    def bind_journal_member(relative, node, planned_digest):
+        if (node.kind != "file" or not node.python_identity[1]
+                or type(node.data) is not str or type(planned_digest) is not str):
+            raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected journal file identity")
+        if relative in journal_members:
+            raise ValueError("E_PROVIDER_RECEIPT_DRIFT: duplicate selected journal member")
+        journal_members[relative] = {
+            "path": relative, "beforeObject": list(node.python_identity[:2]),
+            "beforeSha256": node.data, "afterSha256": planned_digest,
+        }
+
     for member_path, digest in before_members:
         path = installed / member_path
         relative = _provider_payload_path(path, bindings, logical=True).relative_to(home).as_posix()
@@ -15462,6 +15818,8 @@ def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
                 _InstallTransaction._image_file_bytes(path, installed_nodes[path]),
                 _InstallTransaction._image_file_bytes(staged, source_nodes.get(staged),
                     bytes_changed_message="E_CANONICAL_SKILLS_RECEIPT_DRIFT: source bytes")))
+            if selected_commit_journal_factory is not None and not dry_run:
+                bind_journal_member(relative, installed_nodes[path], after[member_path])
     pending = len(outcomes)
     if pending:
         outcomes.append(_ReceiptOutcome(map_key, "file", prior.payload, map_after))
@@ -15487,29 +15845,67 @@ def _update_owned_skill(root: Path, name: str, *, dry_run: bool) -> int:
             print("RESULT: OK - selected skill and receipts already current.")
         return 0
 
+    if selected_commit_journal_factory is not None and selected_commit_journal is not None:
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: duplicate selected journal owner")
+    journal_binding = None
+    if selected_commit_journal_factory is not None:
+        bind_journal_member(map_key, prior.native_node, hashlib.sha256(map_after).hexdigest())
+        bind_journal_member(receipt.relative_to(home).as_posix(), receipt_node,
+                            hashlib.sha256(receipt_after).hexdigest())
+        journal_binding = {
+            "schema": "orche.selected-commit-gate.v1",
+            "skill": name,
+            "receiptParents": {
+                "provider": list(receipt_parents[0][1][:2]),
+                "canonical": list(map_parents[0][1][:2]),
+            },
+            "members": [journal_members[key] for key in sorted(journal_members)],
+        }
     paths = (*_canonical_skill_snapshot_paths(skills, plan), receipt)
     if authority is not None:
         authority.assert_current()
     transaction = _InstallTransaction(paths, enabled=True)
     try:
-        with transaction:
+        with ExitStack() as scopes:
+            recorder = (None if selected_commit_journal is None
+                        else scopes.enter_context(selected_commit_journal))
+            scopes.enter_context(transaction)
             owner = _CreateOnlyMutablePath(home, transaction, dry_run=False)
             skills_owner = _canonical_agents_writer(authority, owner)
             assert_receipts(owner, skills_owner, receipt_node, prior.native_node, receipt_before, prior.payload)
+            writer_check()
+            if selected_commit_journal_factory is not None:
+                recorder = scopes.enter_context(selected_commit_journal_factory(transaction, journal_binding))
+            if recorder is not None:
+                recorder.begin()
             _apply_canonical_skills_plan(plan, skills, skills_owner, root=root)
             final_node = _publish_bound_provider_receipt(
                 owner, receipt, receipt_node, receipt_parents, receipt_before, receipt_after)
             _assert_canonical_member_state(member, installed, after=True, transaction=transaction)
             assert_receipts(owner, skills_owner, final_node, _admitted_mutation_image(transaction, map_path).get(map_path),
                             receipt_after, map_after)
-            transaction.commit()
+            writer_check()
+            if recorder is None:
+                transaction.commit()
+            else:
+                transaction.commit_durable(recorder.commit)
     except BaseException as exc:
         applied = "commit-requested" if transaction.committed else False
         return _finish_install_result("codex", target, dry_run, applied, exc, None)
+    if journal_binding is not None:
+        operation = getattr(recorder, "operation_id", None)
+        binding_digest = getattr(recorder, "binding_sha256", None)
+        events_digest = getattr(recorder, "commit_sha256", None)
+        if (type(operation) is str and re.fullmatch(r"[0-9a-f]{32}", operation)
+                and all(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest)
+                        for digest in (binding_digest, events_digest))):
+            print(f"JOURNAL: selected commit confirmed operation={operation} "
+                  f"binding-sha256={binding_digest} events-sha256={events_digest}")
     print(f"RESULT: OK - updated {pending} selected skill files and their receipts.")
     return 0
 
-def _finish_install_result(provider, target, dry_run, applied, primary, cleanup_error) -> int:
+def _finish_install_result(provider, target, dry_run, applied, primary, cleanup_error, *,
+                           held_documents=()) -> int:
     """Receive terminal status after cleanup; no storage or rollback operation."""
     # Unhandled/interrupt outcomes retain their type, original explicit cause,
     # and private secondary references. Never chain a handled sensitive error.
@@ -15550,7 +15946,14 @@ def _finish_install_result(provider, target, dry_run, applied, primary, cleanup_
         if cleanup_error is not None:
             print(f"FAIL: staging cleanup: {_installer_failure_text(cleanup_error)}", file=sys.stderr)
         return 1
-    if dry_run:
+    if held_documents:
+        paths = ", ".join(held_documents)
+        if dry_run:
+            print(f"RESULT: DRY-RUN complete (no files modified); instruction documents held: {paths}")
+        else:
+            print(f"RESULT: PARTIAL - independent installation completed; instruction documents held: {paths}")
+            return INSTALL_PARTIAL_EXIT
+    elif dry_run:
         print("RESULT: DRY-RUN complete (no files modified).")
     else:
         print(f"RESULT: OK - {provider.capitalize()} pack installed to {target}")
@@ -15832,7 +16235,7 @@ def _install_usage_error(provider: str, args: argparse.Namespace, register_hooks
     return None
 
 
-def install(provider: str, argv: list[str] | None = None) -> int:
+def install(provider: str, argv: list[str] | None = None, *, selected_commit_journal_factory=None) -> int:
     get_client(provider)  # Never route an unknown client through another adapter.
     args = _parser(provider).parse_args(argv)
     register_hooks = _hooks_enabled(args)
@@ -15843,8 +16246,10 @@ def install(provider: str, argv: list[str] | None = None) -> int:
         return code
     if args.update_owned_skill:
         try:
+            journal = ({"selected_commit_journal_factory": selected_commit_journal_factory}
+                       if selected_commit_journal_factory is not None and not args.dry_run else {})
             return _update_owned_skill(_repo_root(Path(__file__)), args.update_owned_skill[0],
-                                       dry_run=args.dry_run)
+                                       dry_run=args.dry_run, **journal)
         except (OSError, RuntimeError, ValueError) as exc:
             return _finish_install_result(provider, None, args.dry_run, False, exc, None)
     if args.reviewed_hook_snapshot is not None or args.reviewed_hook_snapshot_sha256 is not None:
@@ -15896,9 +16301,11 @@ def install(provider: str, argv: list[str] | None = None) -> int:
     canonical_plan: _CanonicalSkillsPlan | None = None
     primary = cleanup_error = None
     applied = False
+    held_documents = ()
     transaction = None
     target = None
     source = root / get_client(provider)["source_root"]
+    receipt_writer_scope = ExitStack()
     try:
         mode, target, project = _target(provider, args)
         _require_provider_copy_isolation(root, provider, mode, target, project)
@@ -16075,6 +16482,9 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             canonical_lead, post_materialization_writers
         )
 
+        writer_check = receipt_writer_scope.enter_context(_install_receipt_writers(root, (
+            canonical_skills_target / _NONLEAD_RECEIPT_NAME, target / _PROVIDER_RECEIPT_NAME),
+            dry_run=args.dry_run, fresh_allowed=True))
         claude_skill_projection_plan: tuple[_ClaudeSkillProjectionPlan, ...] = ()
         legacy_codex_skill_migrations: frozenset[str] = frozenset()
         owned_peer_transport_root: Path | None = None
@@ -16291,6 +16701,7 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             codex_agents_authority.assert_current()
         if canonical_agents_authority is not None:
             canonical_agents_authority.assert_current()
+        writer_check()
         with transaction:
             mutable_anchor = project if project is not None else _resolve_global_home()
             if mutable_anchor.is_dir():
@@ -16421,6 +16832,16 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                     "global" if mode == "global" else "project", create_only,
                     prefer_global=mode != "global" and not args.standalone_instructions)
                 if document_grant is not None else instruction_updates)
+            ordinary_documents = ({} if document_grant is not None else
+                _prepare_ordinary_documents(
+                    root, provider, mode, source, docs_target, create_only, config_before,
+                    previous_record.get("configs", {}),
+                    prefer_global=mode != "global" and not args.standalone_instructions))
+            ordinary_proposals = tuple(plan.proposed for plan in ordinary_documents.values())
+            held_documents = tuple(key for key, plan in ordinary_documents.items() if plan.held)
+            if held_documents:
+                print("  WARNING: leaving managed instruction documents unverified and unchanged: "
+                      + ", ".join(held_documents))
             if ownership_before is not None:
                 observed = {path: node for image in transaction._expected.values() for path, node in image.items()}
                 selected_lead_files = _selected_lead_prior_files(canonical_plan, canonical_skills_target, transaction)
@@ -16455,6 +16876,10 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                     if selected_updates is not None and relative in selected_updates.items:
                         # The bound document selection owns only this logical key.
                         continue
+                    ordinary = ordinary_documents.get(relative)
+                    if (ordinary is not None and spec["kind"] == "block"
+                            and spec["blockKind"] == ordinary.proposed.kind):
+                        continue  # This exact document has its bound ordinary disposition.
                     text = config_before.get(mutable_anchor / relative)
                     if spec["kind"] == "block" and text is not None:
                         current = configuration.block_digest(text, spec["blockKind"], _claude_document_context)
@@ -16608,12 +17033,13 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                         (root / "shared" / "AGENTS.shared.md", source / "AGENTS.codex.md"),
                         docs_target, create_only, args.dry_run)
                 else:
+                    proposed, = ordinary_proposals
                     _merge_codex_agents(root, source, docs_target, args.dry_run, mutable_owner=create_only,
-                                        project_scope=mode != "global",
-                                        prefer_global=mode != "global" and not args.standalone_instructions)
+                                        project_scope=mode != "global", proposed=proposed)
             else:
                 _merge_claude_docs(root, source, docs_target, args.dry_run,
-                                   mutable_owner=create_only, project_scope=mode != "global")
+                                   mutable_owner=create_only, project_scope=mode != "global",
+                                   proposals=ordinary_proposals)
             if provider != "codex":
                 migrate_global_preferences()
 
@@ -16736,9 +17162,11 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                                      canonical_plan=canonical_plan,
                                      canonical_target=canonical_skills_target,
                                      selected_updates=selected_updates, reclaimed=reclaimed,
-                                     payload_owners=payload_owners, hook_control=hook_control)
+                                     payload_owners=payload_owners, hook_control=hook_control,
+                                     ordinary_documents=ordinary_documents)
             if retained_runtime:
                 _verify_retained_runtime_files(retained_runtime, claude_agents_owner)
+            writer_check()
             transaction.commit()
         applied = not args.dry_run
     except BaseException as exc:
@@ -16750,6 +17178,11 @@ def install(provider: str, argv: list[str] | None = None) -> int:
             try:
                 _discard_canonical_skills_plan(canonical_plan, strict=True)
             except BaseException as exc:
+                cleanup_error = exc
+        try:
+            receipt_writer_scope.close()
+        except BaseException as exc:
+            if cleanup_error is None:
                 cleanup_error = exc
     if args.dry_run and primary is None and cleanup_error is None and canonical_plan is not None:
         selected = canonical_plan.transport_stage.current_selection if canonical_plan.transport_stage else None
@@ -16763,4 +17196,5 @@ def install(provider: str, argv: list[str] | None = None) -> int:
                 print(f"  [dry-run] transport change: {action} {relative}")
             print("  Other planned installer changes still apply.")
             print("  Reviewed candidate only, not approval: --replace-current-claude-transport " + selected.token)
-    return _finish_install_result(provider, target, args.dry_run, applied, primary, cleanup_error)
+    return _finish_install_result(provider, target, args.dry_run, applied, primary, cleanup_error,
+                                  held_documents=held_documents)

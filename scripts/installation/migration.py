@@ -4,6 +4,7 @@ Conversion is an explicit transaction before normal installation. It preserves
 all copied user data and never grants uninstall ownership over unreceipted files.
 """
 
+from contextlib import ExitStack
 import hashlib
 import stat
 from pathlib import Path
@@ -82,15 +83,20 @@ def plan(backend, anchor, provider, *, linked=None):
 
 
 
-def receipt_plan(backend, anchor, provider, entries, *, linked=None):
-    """Carry only the old receipts whose same-named skill links were converted."""
-    skills = (anchor / backend.get_client(provider)["canonical_runtime"]).parent
-    sources = {anchor / source for _target, source in backend.get_client(provider)["legacy_shared_roots"]}
+def _receipt_roots(backend, anchor, provider, linked):
+    client = backend.get_client(provider)
+    skills = (anchor / client["canonical_runtime"]).parent
+    sources = {anchor / source for _target, source in client["legacy_shared_roots"]}
+    if skills in sources:
+        return None, sources  # Retiring a source owner's alias does not write its map.
     if linked is not None:
         target_owner, _source_owner, source_root = linked
-        if skills in sources:
-            return []  # A retained alias does not own receipts in the consumer.
-        skills, sources = target_owner.resolved_root, {source_root}
+        return target_owner.resolved_root, {source_root}
+    return skills, sources
+
+
+def receipt_plan(backend, skills, sources, entries):
+    """Carry only the old receipts whose same-named skill links were converted."""
     converted = {target.name: source for target, source, _digest in entries
                  if target.parent == skills and source.parent in sources
                  and target.name == source.name and source.parent != skills}
@@ -139,7 +145,6 @@ def run(backend, root, provider, args):
     linked = _bound_synced_layout(backend, root, anchor, provider, mode)
     selected = {} if linked is None else {"linked": linked}
     entries = plan(backend, anchor, provider, **selected)
-    receipts = receipt_plan(backend, anchor, provider, entries, **selected)
     effect_anchor, logical_anchor = anchor, anchor
     if linked is not None:
         target_owner, source_owner, source_root = linked
@@ -150,13 +155,30 @@ def run(backend, root, provider, args):
     if not entries:
         print("RESULT: no selected legacy skill links; nothing changed")
         return 0
-    links = tuple(target for target, source, digest in entries)
-    sources = tuple(dict.fromkeys([*(source for target, source, digest in entries),
-                                   *(source for source, _target, _before, _payload in receipts)]))
-    with backend._InstallTransaction(
-        [*sources, *links, *(target for _source, target, _before, _payload in receipts)], enabled=apply, link_object_paths=links,
-        readonly_paths=sources,
-    ) as transaction:
+    skills, source_roots = _receipt_roots(backend, anchor, provider, linked)
+    # Always serialize a change to this provider's namespace. A materialized
+    # inner leaf also changes the physical consumer shared by other profiles,
+    # even without a transferable receipt entry. A whole-root alias still
+    # resolves to the source: never use it as the consumer's canonical slot.
+    slots = [target / backend._PROVIDER_RECEIPT_NAME]
+    if skills is not None and any(dest.parent == skills for dest, _source, _digest in entries):
+        slots.append(skills / backend._NONLEAD_RECEIPT_NAME)
+    if any(backend._contains_reparse(slot.parent) for slot in slots):
+        raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_DRIFT: receipt writer owner")
+    with ExitStack() as held:
+        writer_check = held.enter_context(backend._install_receipt_writers(root, slots, dry_run=not apply))
+        writer_check()
+        if linked is not None:
+            source_owner.assert_current()
+            target_owner.assert_current()
+        receipts = receipt_plan(backend, skills, source_roots, entries)
+        links = tuple(dest for dest, _src, _digest in entries)
+        sources = tuple(dict.fromkeys([*(src for _dest, src, _digest in entries),
+                                       *(src for src, _dest, _before, _payload in receipts)]))
+        transaction = held.enter_context(backend._InstallTransaction(
+            [*sources, *links, *(dest for _src, dest, _before, _payload in receipts)],
+            enabled=apply, link_object_paths=links, readonly_paths=sources,
+        ))
         binding = {} if linked is None else {"linked_authority": target_owner}
         owner = backend._CreateOnlyMutablePath(
             effect_anchor, transaction, dry_run=not apply, **binding)
@@ -203,6 +225,7 @@ def run(backend, root, provider, args):
             source_owner.assert_current()
             target_owner.assert_current()
         if apply:
+            writer_check()
             transaction.commit()
     print("RESULT: selected copies settled; source data and other clients preserved"
           if apply else "RESULT: preview only; use --apply to convert these links")

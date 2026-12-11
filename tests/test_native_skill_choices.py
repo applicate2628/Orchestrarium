@@ -2,7 +2,10 @@ import json
 import subprocess
 import sys
 import unittest
+from itertools import permutations
 from pathlib import Path
+
+from _module_loading_support import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = [sys.executable, "-B", str(ROOT / "scripts/resolve-agents-mode.py"), "--provider", "codex", "--json"]
@@ -55,6 +58,73 @@ class SkillChoicesTests(unittest.TestCase):
         decision = run(*RESOLVE, "--worker-skill-id", "plugin:review", catalog=entries)
         self.assertEqual(decision["taskSkillStatus"], "unavailable")
         self.assertNotIn("taskSkill", decision["invocation"])
+
+    def test_incomplete_duplicate_never_selects_ambiguous_id(self):
+        incomplete = {"id": "plugin:review", "source": "other", "group": "qt", "available": False}
+        catalog = [*ENTRIES, incomplete]
+        with self.subTest(surface="search"):
+            result = run("--skill-query", "review", "--skill-group", "architecture", catalog=catalog)
+            self.assertEqual([row["id"] for row in result["skills"]], ["pack:review"])
+        with self.subTest(surface="assignment"):
+            decision = run(*RESOLVE, "--worker-skill-id", "plugin:review", catalog=catalog)
+            self.assertEqual(decision.pop("taskSkillStatus", None), "unavailable")
+            self.assertNotIn("taskSkill", decision["invocation"])
+            self.assertEqual(decision, run(*RESOLVE))
+        unaffected = run(*RESOLVE, "--worker-skill-id", "pack:review", catalog=catalog)
+        self.assertEqual(unaffected["invocation"]["taskSkill"]["source"], "pack")
+
+    def test_duplicate_identity_does_not_depend_on_row_order_or_category(self):
+        resolver = load_module(ROOT / "scripts/resolve-agents-mode.py", "skill_catalog_permutation")
+        unique, chosen, _ = ENTRIES
+        wanted = chosen["id"]
+        collisions = (
+            {"id": wanted},
+            {"id": wanted, "source": "other", "name": None, "group": "qt", "available": True},
+            {**chosen, "group": "qt", "description": ""},
+            {**chosen, "group": "rust", "description": "   "},
+            {**chosen, "group": "rust", "available": False, "description": False},
+        )
+        for form, collision in enumerate(collisions):
+            for order, catalog in enumerate(permutations([unique, chosen, collision])):
+                with self.subTest(form=form, order=order):
+                    snapshot = list(catalog)
+                    for group, expected in ((None, ["pack:review"]), ("ARCHITECTURE", ["pack:review"]),
+                                            ("qt", []), ("rust", [])):
+                        found = resolver._search_skill_catalog(snapshot, "review", group)
+                        self.assertEqual(found["status"], "available")
+                        self.assertEqual([row["id"] for row in found["skills"]], expected)
+                    decision = {"status": "resolved", "invocation": {}}
+                    resolver._apply_worker_skill(decision, wanted, snapshot)
+                    self.assertEqual(decision, {"status": "resolved", "invocation": {},
+                                                "taskSkillStatus": "unavailable"})
+
+    def test_uncorrelatable_rows_and_missing_catalog_do_not_poison_other_work(self):
+        resolver = load_module(ROOT / "scripts/resolve-agents-mode.py", "skill_catalog_sparse")
+        for omitted in (None, {}, "no-catalog", []):
+            with self.subTest(omitted=omitted):
+                expected = "available" if isinstance(omitted, list) else "unavailable"
+                self.assertEqual(resolver._search_skill_catalog(omitted, "review", None),
+                                 {"status": expected, "skills": []})
+                pending = {"status": "resolved", "invocation": {}}
+                resolver._apply_worker_skill(pending, "pack:review", omitted)
+                self.assertEqual(pending, {"status": "resolved", "invocation": {},
+                                           "taskSkillStatus": "unavailable"})
+        unrelated_inputs = (
+            None, {}, {"id": None}, {"id": False}, {"id": []}, {"id": "  "},
+            {"id": "PLUGIN:review"}, {"id": "plugin:review "},
+            {"id": "elsewhere:review", "name": "review"},
+        )
+        source_skill = ENTRIES[1]
+        selector = source_skill["id"]
+        for rows in permutations((source_skill, *unrelated_inputs[:2])):
+            catalog = [*rows, *unrelated_inputs[2:]]
+            with self.subTest(catalog=catalog):
+                found = resolver._search_skill_catalog(catalog, "review", "architecture")
+                self.assertEqual([row["id"] for row in found["skills"]], [selector])
+                decision = {"status": "resolved", "invocation": {}}
+                resolver._apply_worker_skill(decision, selector, catalog)
+                self.assertEqual(decision["invocation"]["taskSkill"],
+                                 {"id": selector, "source": "plugin", "name": "review"})
 
     def test_group_only_search_does_not_expand_worker_prompt(self):
         rows = run("--skill-group", "ARCHITECTURE")["skills"]

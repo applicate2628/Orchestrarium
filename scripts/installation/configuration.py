@@ -39,6 +39,23 @@ def block_digest(text: str, kind: str, document_context) -> str | None:
     return text_receipt_digest(text[bounds[0]:bounds[1]])
 
 
+def reconcile_managed_document(before: str | None, after: str, kind: str,
+                               recorded_digest: str | None, document_context
+                               ) -> tuple[str, str | None, bool]:
+    """Choose ordinary output and claim from one already validated render.
+
+    Existing edited or unclaimed blocks do not acquire authority from matching
+    incoming bytes. An absent file may still be created by the normal owner.
+    """
+    if before is not None:
+        current_digest = block_digest(before, kind, document_context)
+        if recorded_digest is not None and current_digest is None:
+            raise ValueError("Missing recorded managed document block")
+        if current_digest is not None and current_digest != recorded_digest:
+            return before, recorded_digest, True
+    return after, block_digest(after, kind, document_context), False
+
+
 def remove_owned_block(text: str, kind: str, expected: str, document_context) -> str:
     bounds = owned_block(text, kind, document_context)
     if bounds is None:

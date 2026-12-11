@@ -2583,20 +2583,24 @@ def _skill_catalog(raw: Any) -> dict[str, dict[str, str]] | None:
         return None
     entries: dict[str, dict[str, str]] = {}
     seen: set[str] = set()
+    required = ("name", "source", "description")
     for row in raw:
         if not isinstance(row, dict):
             continue
-        keys = ("id", "name", "source", "description")
-        if not all(isinstance(row.get(key), str) and row[key].strip() for key in keys):
+        identity = row.get("id")
+        if not isinstance(identity, str) or not identity.strip():
             continue
-        identity = row["id"]
+        # Every claim of the exact ID makes a duplicate ambiguous, even if
+        # that row is disabled, in another topic, or incomplete.
         if identity in seen:
             entries.pop(identity, None)
             continue
         seen.add(identity)
-        if row.get("available") is not True:
+        if row.get("available") is not True or not all(
+            isinstance(row.get(key), str) and row[key].strip() for key in required
+        ):
             continue
-        entries[identity] = {key: row[key] for key in keys}
+        entries[identity] = {"id": identity, **{key: row[key] for key in required}}
         if isinstance(row.get("group"), str):
             entries[identity]["group"] = row["group"]
     return entries

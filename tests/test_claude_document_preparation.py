@@ -41,7 +41,7 @@ class ClaudeDocumentPreparationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tree = ast.parse(SOURCE.read_bytes())
         names = {"_prepare_claude_docs", "_merge_claude_docs",
-                 "_render_claude_document", "_claude_document_context"}
+                 "_render_claude_document", "_claude_document_context", "_write_document_outcomes"}
         nodes = [n for n in cls.tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in names]
         if {n.name for n in nodes} != names:
@@ -257,10 +257,24 @@ class ClaudeDocumentPreparationTests(unittest.TestCase):
         self.assertEqual(output, f"    [dry-run] would merge {self.target} and {self.shared_target}\n")
         self.assertEqual(self.writes, [])
 
+    def test_prepared_hold_never_rewrites_the_independent_equal_document(self):
+        from dataclasses import replace
+
+        self.existing[self.target] = self.actual_renderer(None, self.payloads["claude"], claude=True)
+        self.existing[self.shared_target] = self.actual_renderer(None, self.payloads["shared"], claude=False)
+        provider, shared = self.prepare_result()
+        held_provider = replace(provider, after=provider.before)
+        self.writes.clear()
+        self.merge(self.root, self.source, self.target, True, mutable_owner=self.owner,
+                   proposals=(held_provider, shared))
+        self.merge(self.root, self.source, self.target, False, mutable_owner=self.owner,
+                   proposals=(held_provider, shared))
+        self.assertEqual(self.writes, [])
+
     def test_both_outputs_are_decoded_before_first_write(self):
         from types import SimpleNamespace
-        proposals = (SimpleNamespace(after=b"valid"),
-                     SimpleNamespace(after=b"\xff"))
+        proposals = (SimpleNamespace(before=None, after=b"valid"),
+                     SimpleNamespace(before=None, after=b"\xff"))
         self.scope["_prepare_claude_docs"] = Mock(return_value=proposals)
         with self.assertRaises(UnicodeDecodeError):
             self.merge_result()
