@@ -5,6 +5,10 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-11
+
+- When the bugfix-discipline guard blocks an edit, its message now says it did not see a supported diagnostic report or diagnostic skill invocation in the current turn. The conditions for allowing edits are unchanged.
+
 ## 2026-12-10
 
 - Keep Windows publication verification stable when a pathname and an open directory handle report different directory sizes for the same directory. Object identity, modification evidence, link checks and file contents are still verified.
