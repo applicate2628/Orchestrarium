@@ -18,6 +18,7 @@ name = "line_index_bench"
 path = "tests/line_index_bench.rs"
 
 [dependencies]
+orche-publication-match = { path = "../publication-match", optional = true }
 gix-hash = { version = "=0.28.1", default-features = false, features = ["sha1", "sha256"] }
 gix-object = { version = "=0.66.1", default-features = false, features = ["sha1", "sha256"] }
 
@@ -29,6 +30,7 @@ path = "tests/publication_line_index.rs"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Memory"] }
 
 [features]
+publication-match = ["dep:orche-publication-match"]
 retained-copy-module = []
 hotship-journal-module = []
 

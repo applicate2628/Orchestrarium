@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-12
 
+- Native developers can opt into the existing matcher protocol with the `publication-match` feature of `native/operations`. Keep both crates side by side for Cargo resolution even when the feature is off. The default compiled dependency graph and standalone interface stay unchanged. Qualify the Windows journal again before packaging: its source and lockfile identities have changed.
+
 - Maintainers can use `--policy-preflight` with `--policy-root` to check historical policy inputs without calling a model or writing a file. Check `ready` and each case’s `state`: exit code 0 alone does not mean every input is ready.
 
 - Check interface transitions offscreen by default. A property that needs a native display stays unverified if it cannot be checked in isolation without disturbing the user's desktop or settings.
