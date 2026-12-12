@@ -874,8 +874,15 @@ def load_role_policy(repo_root: Path, *, source_bytes: bytes | None = None) -> t
     path = repo_root / "shared" / "role-routing-policy.v1.json"
     if not _ordinary_file(path):
         raise ValueError(f"E_ROLE_POLICY_INVALID: policy input is not ordinary: {path}")
+    def unique_properties(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("E_ROLE_POLICY_INVALID: duplicate property")
+        return result
+
     try:
-        policy = json.loads((path.read_bytes() if source_bytes is None else source_bytes).decode("utf-8"))
+        policy = json.loads((path.read_bytes() if source_bytes is None else source_bytes).decode("utf-8"),
+                            object_pairs_hook=unique_properties)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"E_ROLE_POLICY_INVALID: cannot load {path}: {exc}") from exc
     if not isinstance(policy, dict) or policy.get("schemaVersion") != 1:
@@ -1208,10 +1215,14 @@ class _SelectedCodePackage:
 class _NativeRoleSelection(dict):
     """One transient selection owns its last-check binding, never a global store."""
 
-    def __init__(self, values, snapshots=(), authority=None, carrier=None, launch_package=None):
+    def __init__(self, values, snapshots=(), authority=None, carrier=None, launch_package=None, *,
+                 launch_snapshot=None, eligible_pairs=(), unobserved_preference=None):
         super().__init__(values)
         self.snapshots, self.authority, self.carrier = tuple(snapshots), authority, carrier
         self.launch_package = launch_package
+        self.launch_snapshot = launch_snapshot
+        self.eligible_pairs = frozenset(eligible_pairs)
+        self.unobserved_preference = unobserved_preference
 
     def assert_current(self):
         try:
@@ -1573,6 +1584,7 @@ def _describe_ordinary_native_role_options_in_layout(
     role_root: Path | None = None,
     linked_authority: Any | None = None,
     launch_package: _SelectedCodePackage | None = None,
+    checkpoint_profile: str | None = None,
 ) -> dict[str, Any]:
     if not _valid_role_dispatch_request(task_class, role):
         return _ordinary_native_denied(
@@ -1669,7 +1681,7 @@ def _describe_ordinary_native_role_options_in_layout(
         return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
             diagnostic={"stage": "model-launch-policy", "reason": "selected-companion-unavailable"})
     snapshots = list(contract["snapshots"])
-    snapshots.append(launch_package.snapshot)
+    snapshots.extend((launch_package.snapshot, launch_policy._selected_file_snapshot))
     carrier = None
     carrier_error = None
     try:
@@ -1702,42 +1714,59 @@ def _describe_ordinary_native_role_options_in_layout(
     if carrier is not None and (carrier[0] is None) != (carrier[1] is None):
         carrier_error = {"stage": "configured-carrier-conflict", "reason": "incomplete-configured-tuple"}
     options = []
+    eligible_pairs = []
     explicit_controls = (
         host_observation["explicitModelControl"]
         and host_observation["explicitReasoningEffortControl"]
     )
-    upgrades = policy.get("codexModelUpgrades", {})
+    try:
+        lineages = launch_policy.native_codex_model_lineages(policy.get("codexModelUpgrades", {}))
+    except ValueError:
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "model-launch-policy", "reason": "invalid-native-version-lineage"})
+    native_models = frozenset(lineages)
+    preferences = policy.get("codexUnobservedPreferences", {})
+    try:
+        if not isinstance(preferences, dict):
+            raise ValueError("unobserved preferences must map a known profile to a literal successor")
+        for name, preferred in preferences.items():
+            profile = policy["profiles"].get(name)
+            if profile is None or not isinstance(preferred, str):
+                raise ValueError("unobserved preferences must map a known profile to a literal successor")
+            anchor, effort = profile["codexModel"], profile["effort"]
+            lineage = lineages.get(anchor, ())
+            if (preferred not in lineage or lineage.index(preferred) <= lineage.index(anchor)
+                    or launch_policy.launch_requirements("codex", preferred, effort, native_models=native_models)[0] is not None):
+                raise ValueError("unobserved preference must advance along the admitted lineage at its profile effort")
+    except ValueError:
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "model-launch-policy", "reason": "invalid-unobserved-model-preference"})
     configured = contract.get("configurationProvenance", {}).get("classification") == "configured"
     role_pin = (contract.get("configuredModel"), contract.get("configuredEffort")) if configured else None
     for name in option_names:
         profile = policy["profiles"][name]
         model, effort = profile["codexModel"], profile["effort"]
-        candidates = (model,)
-        successor = upgrades.get(model)
-        predecessors = [prior for prior, current in upgrades.items() if current == model]
-        if reported_pairs is not None and successor is not None:
-            candidates = (successor, model)
-        elif len(predecessors) == 1:
-            # Old stock is a fallback only with an exact observed pair. A
-            # literal configured pin remains discoverable without that proof.
-            predecessor = predecessors[0]
-            if reported_pairs is not None or (predecessor, effort) in (role_pin, carrier):
-                candidates = (model, predecessor)
+        lineage = lineages.get(model)
+        if lineage is None:
+            continue
+        # Missing/flat observations do not move a stock profile off its anchor.
+        # A genuine pin remains literal, even when an observed newer pair exists.
+        candidates = tuple(reversed(lineage)) if reported_pairs is not None else (model,)
         for pin in (role_pin, carrier):
-            if pin is not None and pin[1] == effort and pin[0] in candidates:
+            if pin is not None and pin[1] == effort and pin[0] in lineage:
                 candidates = (pin[0],)
                 break
         allowed = [
             candidate for candidate in candidates
-            if launch_policy.launch_requirements("codex", candidate, effort)[0] is None
+            if launch_policy.launch_requirements("codex", candidate, effort, native_models=native_models)[0] is None
             and (reported_pairs is None or effort in reported_pairs.get(candidate, ()))
             and (reported_models is None or candidate in reported_models)
             and (reported_efforts is None or effort in reported_efforts)
         ]
         if not allowed:
             continue
-        model = allowed[0]
-        compatible = allowed[1] if len(allowed) == 2 else None
+        model, *compatible = allowed
+        eligible_pairs.extend((name, candidate, effort) for candidate in allowed)
         capability = (
             "controls-unavailable"
             if not explicit_controls
@@ -1753,12 +1782,15 @@ def _describe_ordinary_native_role_options_in_layout(
                 "effort": effort,
                 "useCriteria": profile["useCriteria"],
                 "hostCapability": capability,
-                **({"explicitCompatibilityModel": compatible} if compatible else {}),
+                **({"explicitCompatibilityModel": compatible[0]} if compatible else {}),
+                **({"explicitCompatibilityModels": compatible} if len(compatible) > 1 else {}),
             }
         )
     if not options:
         return _ordinary_native_denied(
-            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID"
+            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "host-profile-discovery", "reason": "required-profile-unavailable"}
+            if explicit_controls and reported_pairs is not None else None,
         )
     factory_profile = contract["profile"]
     factory_option = next((option for option in options if option["profile"] == factory_profile), None)
@@ -1770,7 +1802,7 @@ def _describe_ordinary_native_role_options_in_layout(
         model, effort = contract["configuredModel"], contract["configuredEffort"]
         factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
         user_control = (model, effort) != (factory["codexModel"], factory["effort"]) or (
-            configured and (model in upgrades or model in upgrades.values())
+            configured and len(lineages.get(model, ())) > 1
         )
         if model is not None and effort is not None and user_control:
             effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
@@ -1781,6 +1813,19 @@ def _describe_ordinary_native_role_options_in_layout(
                 control_source = "role-configuration"
         elif (model is None) != (effort is None):
             default_error = {"stage": "inherited-control-unresolved", "reason": "effective-tuple-unacquired"}
+    advisory_profile = checkpoint_profile if checkpoint_profile is not None else factory_profile
+    advisory_option = (factory_option if advisory_profile == factory_profile
+                       else next((option for option in options if option["profile"] == advisory_profile), None))
+    advisory = preferences.get(advisory_profile)
+    advisory_effort = advisory_option["effort"] if advisory_option is not None else None
+    advisory_pair = (advisory, advisory_effort)
+    advisory_only = (
+        advisory is not None and explicit_controls and advisory_option is not None
+        and reported_pairs is None and reported_models is None and reported_efforts is None
+        and control_source == "policy-explicit-default" and default_error is None
+        and carrier == (None, None) and carrier_error is None
+        and all((model, effort) != advisory_pair for _, model, effort in eligible_pairs)
+    )
     profession = _profession_skill_metadata(
         repo_root, contract["role"], contract["developerInstructions"]
     )
@@ -1848,6 +1893,12 @@ def _describe_ordinary_native_role_options_in_layout(
     }
     if default_error is not None:
         values.update(defaultProfile=None, defaultModel=None, defaultEffort=None, defaultInvocation=None)
+    elif advisory_only:
+        # This metadata is not a selectable option and does not replace the
+        # configured factory tuple. In particular an omitted pair cannot fall back.
+        values["unobservedPreference"] = {"profile": advisory_profile, "model": advisory,
+                                          "effort": advisory_effort, "hostCapability": "capability-unknown"}
+        values["defaultInvocation"] = None
     elif reported_pairs is not None and factory_option is None and control_source == "policy-explicit-default":
         # Keep the policy preference for deviation accounting, not as an executable choice.
         values["defaultInvocation"] = None
@@ -1863,7 +1914,17 @@ def _describe_ordinary_native_role_options_in_layout(
         "use a matching preferenceDeviationChoices value or give your own reason. "
         "A reason records the choice; it does not authorize a launch."
     )
-    return _NativeRoleSelection(values, snapshots, linked_authority, carrier, launch_package)
+    if advisory_only:
+        values["decisionGuidance"] = (
+            "The unobserved preference is guidance only, not a fallback or a claim of host availability. "
+            "Obtain the current exact host pairs before selecting it. The listed options remain explicit "
+            "choices under their existing route and launch approval requirements."
+        )
+    return _NativeRoleSelection(
+        values, snapshots, linked_authority, carrier, launch_package,
+        launch_snapshot=launch_policy._selected_file_snapshot, eligible_pairs=eligible_pairs,
+        unobserved_preference=advisory_pair if advisory_only else None,
+    )
 
 
 def describe_ordinary_native_role_options(
@@ -1879,7 +1940,7 @@ def describe_ordinary_native_role_options(
     )
 
 
-def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
+def _load_model_launch_policy(package: _SelectedCodePackage | None = None, *, expected_snapshot=None):
     """Load captured policy bytes beside the selected logical module namespace."""
     try:
         package = package or _SelectedCodePackage(Path(os.path.abspath(__file__)))
@@ -1889,6 +1950,9 @@ def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
         witnessed = tuple((path, _package_association(path)) for path in paths)
         resolved = selected.resolve(strict=True)
         payload, snapshot = _native_snapshot(resolved)
+        if expected_snapshot is not None and snapshot != expected_snapshot:
+            raise ValueError("selected companion differs from the discovery snapshot")
+
         def assert_current():
             package.assert_current()
             if any(_package_association(path) != identity for path, identity in witnessed):
@@ -1905,6 +1969,9 @@ def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
         module = importlib.util.module_from_spec(spec)
         exec(compile(payload, str(selected), "exec"), module.__dict__)
         assert_current()
+        if not callable(getattr(module, "native_codex_model_lineages", None)):
+            raise ValueError("selected launch policy lacks native lineage admission")
+        module._selected_file_snapshot = snapshot
         return module
     except (OSError, ValueError, ImportError, SyntaxError) as exc:
         raise ValueError("E_MODEL_LAUNCH_POLICY_UNAVAILABLE: complete the selected logical runtime package") from exc
@@ -1931,7 +1998,9 @@ def resolve_ordinary_native_dispatch(
         or not approved_execution_scope
     ):
         return _ordinary_native_denied("", "", "E_ORDINARY_NATIVE_SELECTION_INVALID")
-    if (requested_model is None) != (requested_effort is None):
+    if (requested_model is None) != (requested_effort is None) or (
+        requested_model is not None and not all(type(value) is str and value for value in (requested_model, requested_effort))
+    ):
         return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
             "E_ORDINARY_NATIVE_SELECTION_INVALID")
     if isinstance(description, _NativeRoleSelection):
@@ -1952,17 +2021,22 @@ def resolve_ordinary_native_dispatch(
             description.get("role"),
             "E_ORDINARY_NATIVE_CONTROLS_UNAVAILABLE",
         )
-    selected = next(
-        (
-            option
-            for option in description.get("options", ())
-            if (option.get("profile") == description.get("defaultProfile")
-                if requested_model is None else
-                requested_model in (option.get("model"), option.get("explicitCompatibilityModel"))
+    if isinstance(description, _NativeRoleSelection) and description.unobserved_preference is not None:
+        if requested_model is None or (requested_model, requested_effort) == description.unobserved_preference:
+            return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
+                "E_ORDINARY_NATIVE_SELECTION_INVALID",
+                diagnostic={"stage": "host-profile-discovery", "reason": "unobserved-preference-only"})
+    bound_pairs = description.eligible_pairs if isinstance(description, _NativeRoleSelection) else None
+
+    def matches(option):
+        if requested_model is None:
+            return option.get("profile") == description.get("defaultProfile")
+        if bound_pairs is not None:
+            return (option.get("profile"), requested_model, requested_effort) in bound_pairs
+        return (requested_model in (option.get("model"), option.get("explicitCompatibilityModel"))
                 and option.get("effort") == requested_effort)
-        ),
-        None,
-    )
+
+    selected = next((option for option in description.get("options", ()) if matches(option)), None)
     if selected is None:
         return _ordinary_native_denied(
             description.get("taskClass"),
@@ -1974,6 +2048,12 @@ def resolve_ordinary_native_dispatch(
     resolved_model = selected["model"] if requested_model is None else requested_model
     resolved_effort = selected["effort"]
     host_capability = selected["hostCapability"]
+    native_models = None
+    if bound_pairs is not None:
+        if (resolved_profile, resolved_model, resolved_effort) not in bound_pairs:
+            return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
+                "E_ORDINARY_NATIVE_SELECTION_INVALID")
+        native_models = frozenset({resolved_model})
     if (
         description.get("configurationProvenance", {}).get("selectedControlSource") == "role-configuration"
         and (resolved_model, resolved_effort) != (description["defaultModel"], description["defaultEffort"])
@@ -2001,10 +2081,15 @@ def resolve_ordinary_native_dispatch(
         return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
             "E_ORDINARY_NATIVE_SELECTION_INVALID", diagnostic=conflict)
     try:
-        reason = _load_model_launch_policy(getattr(description, "launch_package", None)).qualify_launch(
+        launch_policy = _load_model_launch_policy(
+            getattr(description, "launch_package", None),
+            expected_snapshot=getattr(description, "launch_snapshot", None),
+        )
+        reason = launch_policy.qualify_launch(
             "codex", resolved_model, resolved_effort,
             user_approved_launch=user_approved_launch, user_approved_max=user_approved_max,
-            task_class=description.get("taskClass"), astra_task_authorization=astra_task_authorization)
+            task_class=description.get("taskClass"), astra_task_authorization=astra_task_authorization,
+            native_models=native_models)
     except ValueError:
         reason = "selected-companion-unavailable"
     if reason is not None:
@@ -2925,13 +3010,15 @@ def main() -> int:
         if args.reported_agent_type is not None:
             host_observation["reportedAgentTypes"] = args.reported_agent_type
         skills_root: Path | None = None
+        checkpoint_profile = critical_checkpoint["requestedProfile"] if critical_checkpoint else None
         if source_root is not None:
             skills_root = source_root / "src.codex" / "skills"
-            description = describe_ordinary_native_role_options(
+            description = _describe_ordinary_native_role_options_in_layout(
                 args.role,
                 args.task_class,
                 host_observation,
                 repo_root=source_root,
+                checkpoint_profile=checkpoint_profile,
             )
         else:
             try:
@@ -2953,6 +3040,7 @@ def main() -> int:
                     role_root=role_root,
                     linked_authority=authority,
                     launch_package=package,
+                    checkpoint_profile=checkpoint_profile,
                 )
         decision = description
         if critical_checkpoint and description.get("status") == "available":
@@ -2963,7 +3051,9 @@ def main() -> int:
                     args.task_class, args.role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
                     diagnostic={"stage": "critical-checkpoint", "reason": "required-profile-unavailable"},
                 )
-            else:
+            elif profile["profile"] != description.get("unobservedPreference", {}).get("profile"):
+                # An automatic profile is not an explicit caller choice when
+                # the selected default has only an unobserved preference.
                 args.requested_model, args.requested_effort = profile["model"], profile["effort"]
                 args.preference_deviation_reason = "Critical checkpoint policy."
         if args.ordinary_native_action == "resolve" and (not critical_checkpoint or description.get("status") == "available"):

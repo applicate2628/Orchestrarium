@@ -107,6 +107,10 @@ def _selection(argv: list[str], *, prog: str | None = None):
         return parser, options, forwarded, "sdk", ()
     if options.sdk_python is not None or options.sdk_venv is not None:
         parser.error("--sdk-python and --sdk-venv require --sdk-setup.")
+    if "--update-owned-lead" in forwarded:
+        if options.list_clients or (options.clients is not None and set(options.clients) != {"codex"}):
+            parser.error("An owned Lead update is a separate Codex-only installation.")
+        return parser, options, forwarded, "clients", ("codex",)
     if any(arg.partition("=")[0] == "--update-owned-skill" for arg in forwarded):
         if options.list_clients or (options.clients is not None and set(options.clients) != {"codex"}):
             parser.error("An owned skill update is a separate Codex-only installation.")

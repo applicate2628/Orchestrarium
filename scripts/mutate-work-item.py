@@ -10729,9 +10729,15 @@ def _default_static_guide() -> str:
     )
 
 
-def _static_guide(readme: Path, *, allow_marker_bootstrap: bool = False) -> str:
+@dataclass(frozen=True)
+class _ReadmeStaticParts:
+    guide: str
+    trailer: str = "\n"
+
+
+def _static_guide(readme: Path, *, allow_marker_bootstrap: bool = False) -> _ReadmeStaticParts:
     if not readme.exists():
-        return _default_static_guide()
+        return _ReadmeStaticParts(_default_static_guide())
     snapshot = _capture_file_snapshot(
         readme,
         failure_id="WI-README-STALE",
@@ -10747,20 +10753,26 @@ def _static_guide(readme: Path, *, allow_marker_bootstrap: bool = False) -> str:
     begin_count = text.count(README_BEGIN)
     end_count = text.count(README_END)
     if allow_marker_bootstrap and begin_count == 0 and end_count == 0:
-        return _default_static_guide()
+        return _ReadmeStaticParts(_default_static_guide())
     if begin_count != 1 or end_count != 1 or text.index(README_BEGIN) > text.index(README_END):
         raise LifecycleError(
             "WI-README-MARKERS",
             "existing README must contain exactly one ordered generated marker pair",
         )
-    return text[: text.index(README_BEGIN)].rstrip() + "\n\n"
+    # Only the marker-bounded region is generated. Retain admitted operator
+    # text after its end; a separator-only tail keeps the legacy newline.
+    trailer = text[text.index(README_END) + len(README_END):]
+    return _ReadmeStaticParts(
+        text[: text.index(README_BEGIN)].rstrip() + "\n\n",
+        trailer if trailer.strip() else "\n",
+    )
 
 
 def render_readme_bytes(
     root: Path,
     *,
     allow_marker_bootstrap: bool = False,
-    static_guide_override: str | None = None, ledger_resource_budget=None,
+    static_guide_override: str | _ReadmeStaticParts | None = None, ledger_resource_budget=None,
 ) -> bytes:
     return _render_readme_bytes(root, allow_marker_bootstrap=allow_marker_bootstrap,
                                 static_guide_override=static_guide_override, ledger_resource_budget=ledger_resource_budget)
@@ -10768,7 +10780,7 @@ def render_readme_bytes(
 
 def _render_readme_bytes(
     root: Path, *, allow_marker_bootstrap: bool = False,
-    static_guide_override: str | None = None, input_digest_out: list[str] | None = None,
+    static_guide_override: str | _ReadmeStaticParts | None = None, input_digest_out: list[str] | None = None,
     archive_inventory_out: list[dict] | None = None,
     archive_inventory_witness_out: list[ArchiveEntityInventory] | None = None,
     observations_out: list[str] | None = None,
@@ -10818,19 +10830,16 @@ transition_resource_budget=None) -> bytes:
                 lines.append(f"- [{marker}] [{label}]({link}){detail}")
         lines.append("")
     lines.append(README_END)
-    static_guide = (
-        static_guide_override
-        if static_guide_override is not None
-        else _static_guide(
-            work_items / "README.md",
-            allow_marker_bootstrap=allow_marker_bootstrap,
+    static = static_guide_override
+    if static is None:
+        static = _static_guide(
+            work_items / "README.md", allow_marker_bootstrap=allow_marker_bootstrap,
         )
-    )
-    rendered = (
-        static_guide
-        + "\n".join(lines)
-        + "\n"
-    ).encode("utf-8")
+    elif isinstance(static, str):
+        static = _ReadmeStaticParts(static)
+    rendered = (static.guide + "\n".join(lines) + static.trailer).encode("utf-8")
+    if len(rendered) > LEDGER_LOCATION_PROOF_BYTE_CAP:
+        raise LifecycleError("WI-README-STALE", "composed README exceeds the existing byte allowance")
     inventory.verify()
     if archive_inventory_out is not None:
         archive_inventory_out.append(inventory.observation(work_items))
@@ -10937,13 +10946,13 @@ def reset_readme_static_guide(root: Path, expected_readme_sha256: str, *,
             "WI-README-MARKERS",
             "static-guide repair requires an existing marker-owned README",
         )
-    _static_guide(readme, allow_marker_bootstrap=True)
+    static = _static_guide(readme, allow_marker_bootstrap=True)
     current = readme.read_bytes()
     inventories: list[dict] = []
     observations: list[str] = []
     desired = _render_readme_bytes(
         root,
-        static_guide_override=_default_static_guide(),
+        static_guide_override=replace(static, guide=_default_static_guide()),
         archive_inventory_out=inventories, observations_out=observations, ledger_resource_budget=ledger_resource_budget
     )
     current_hash = hashlib.sha256(current).hexdigest()
@@ -31059,7 +31068,7 @@ def _successor_import_links(
 
 def _successor_import_shadow_readme(
     root: Path, work_items: Path, source: Path, new: str, status_data: bytes,
-    static_guide: str, links: list[dict], index_after: bytes, ledger_resource_budget=None,
+    static_guide: _ReadmeStaticParts, links: list[dict], index_after: bytes, ledger_resource_budget=None,
 ) -> tuple[bytes, list[dict]]:
     planned_inputs: dict[str, bytes] = {}
     with tempfile.TemporaryDirectory(prefix="work-items-successor-readme-") as directory:
@@ -31236,8 +31245,11 @@ def preflight_import_active_successor(
         root, work_items, active, successor_slug, status_data, static_guide,
         links, index_after, ledger_resource_budget=ledger_resource_budget
     )
-    if (readme_after.count(f"active/{successor_slug}/status.md".encode()) < 1
-            or readme_after.count(f"archive/{archive.parent.name}/{predecessor_slug}/closure.md".encode()) != 1):
+    # The successor proof historically counted only the guide and generated
+    # rows. Links in the newly retained operator trailer are not board rows.
+    counted_board = readme_after.removesuffix(static_guide.trailer.encode("utf-8"))
+    if (counted_board.count(f"active/{successor_slug}/status.md".encode()) < 1
+            or counted_board.count(f"archive/{archive.parent.name}/{predecessor_slug}/closure.md".encode()) != 1):
         raise LifecycleError("WI-SUCCESSOR-READMODEL-INVALID", "shadow does not contain one successor and predecessor archive")
     readme = {
         "path": "work-items/README.md",

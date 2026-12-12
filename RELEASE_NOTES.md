@@ -5,7 +5,19 @@ A dated entry is not a release tag, publication notice, or confirmation of a
 local installation. For the frozen pre-SDK baseline and draft follow-up, see
 [Which version?](README.md#which-version).
 
+## 2026-12-12
+
+- When `--retain-only` fails, the launcher now distinguishes an initial bundle or runner check from an unconfirmed copy, assembly or readback. Operators can tell when to inspect a possible partial destination before retrying. Neither failure starts installation or prints private paths.
+
 ## 2026-12-11
+
+- Avoid a second copy of private row-event snapshots during ledger context checks, including ordinary launch settlement. Each observation still validates and detaches its source; locks and custody checks are unchanged.
+
+- Keep an authored Codex model recommendation separate from runnable choices when the target's catalogue is unavailable. A required review checkpoint no longer turns that recommendation into an implicit launch of an older model. Existing choices, launch approvals, and stock defaults stay unchanged.
+
+- Update an existing Codex Lead without reinstalling other skills or roles. The normal installer previews the selected change and requires the installed Lead tree and both ownership receipts to agree before it writes. Shared links and user-owned settings stay unchanged. See [selected Lead update](INSTALL.md#update-only-an-existing-codex-lead).
+
+- Native Codex routing now chooses model updates from one admitted family chain and the target's exact model/effort pairs. Keep working predecessors eligible, preserve explicit pins and existing launch approvals, and reject ambiguous successor data instead of guessing.
 
 - Set GPT-6.3 Astra as the factory default for the ordinary resolver and newly provisioned native science roles. Use GPT-6.2 Astra for compatible hosts only when their exact older pair is observed, or when an explicit supported pin requests it. Preserve user-owned configurations. A model list reports availability, not permission; a GPT-6.2 approval never authorizes GPT-6.3. See [rollout and benchmark evidence](docs/routing/gpt-6-3-astra-hotfix-2026-12-11.md).
 

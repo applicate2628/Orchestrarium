@@ -345,6 +345,26 @@ Notes:
 - `default` is intentionally different from every version-named token: it preserves `externalModelMode`, while omitted-key and first-write values use `gpt-6.2-sol-xhigh`.
 - Codex selection uses GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and the Astra generation admitted by the role policy for the observed host and effort. Existing user configuration is preserved, but a retired choice is not executable and must be replaced by an explicitly selected current profile; no silent fallback is allowed.
 
+## Model upgrade invariant
+
+A model upgrade replaces the implementation of an unpinned route, not the route's task,
+provider, required effort, execution scope, budget, or approval. The existing model-routing
+policy owns which successors belong to an admitted family and their preference order.
+A model ID, version number, benchmark, or provider catalogue entry cannot admit a successor.
+
+Before offering a successor, intersect that policy with the selected host's exact model
+and reasoning-effort pair. Reject an ineligible successor without removing an eligible
+older pair; rank only the remaining candidates. An incomplete inventory is not proof of
+a new pair. Preserve explicitly configured or requested model/effort pins. If no applicable
+pair is confirmed, report why that assignment cannot start and continue unrelated work.
+
+For an unpinned ordinary Codex route with no host catalogue, the authored role policy may declare `codexUnobservedPreferences`: a profile ID mapped to an admitted forward successor at that profile's exact effort. The resolver reports it separately as `unobservedPreference` and leaves `defaultInvocation` null; existing options are not hidden. This is not an agents-mode setting or a launchable choice. Follow the [native Lead consumer contract](../src.codex/skills/lead/operating-model.md#native-astra-task-dependent-route). The stock policy does not declare this field.
+
+Revalidate the effective pair and its authority before dispatch. A predecessor's grant,
+a different task's grant, and previous benchmark evidence do not carry over to a successor.
+A refusal, an unknown outcome, or an exhausted quota does not authorize retrying another
+model or changing an in-flight assignment. Existing provider and attempt rules still apply.
+
 ## External role eligibility
 
 Resolve external routing in this order: `role eligibility -> provider selection -> CLI availability`.

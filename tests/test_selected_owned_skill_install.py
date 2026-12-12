@@ -251,8 +251,10 @@ def test_recover_after_both_receipt_effects(_profile, monkeypatch):
         result = replace(owner, relative, *args, **kwargs)
         if relative == PROVIDER:
             assert (home / LEAF).read_bytes() == SOURCE.read_bytes()
-            assert _inventory(home)[MAP][1] != old[MAP][1]
-            assert _inventory(home)[PROVIDER][1] != old[PROVIDER][1]
+            # The transaction still holds its writer lease on Windows.
+            # Observe only the two receipt effects here; census after release.
+            for receipt in (MAP, PROVIDER):
+                assert hashlib.sha256((home / receipt).read_bytes()).hexdigest() != old[receipt][1]
             fired.append(True)
             raise OSError("fixture failure after both receipt effects")
         return result
@@ -307,8 +309,9 @@ def test_late_selected_source_drift_is_refused_without_effect(_profile, monkeypa
     shutil.copytree(ROOT / "src.codex/skills" / NAME, source)
     (package / "scripts").mkdir()
     shutil.copytree(ROOT / "scripts/installation", package / "scripts/installation")
-    # The ordinary global route binds the canonical skills root through this owner.
-    shutil.copy2(ROOT / "scripts/linked_runtime_subroots.py", package / "scripts")
+    # The reduced package still needs the canonical skills and private namespace owners.
+    for helper in ("linked_runtime_subroots.py", "private_object_namespace.py"):
+        shutil.copy2(ROOT / "scripts" / helper, package / "scripts")
     source_leaf = source / "references/deliverables-and-pipeline.md"
     monkeypatch.setattr(installer, "_repo_root", lambda _: package)
     monkeypatch.setenv("USERPROFILE", str(home))

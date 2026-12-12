@@ -14,7 +14,7 @@ to launch models or spend quota.
 
 ## Start here
 
-- **Install or update:** [installation guide](INSTALL.md).
+- **Install or update:** [installation guide](INSTALL.md). To update only [an existing Codex Lead](INSTALL.md#update-only-an-existing-codex-lead), preview the selected scope before applying it.
 - **Understand the workflow:** [documentation index](docs/README.md).
 - **Work on the project:** [maintainer starting point](docs/new-session-guide.md).
 - **See tracked changes:** [release notes](RELEASE_NOTES.md).

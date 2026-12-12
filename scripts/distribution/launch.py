@@ -529,12 +529,14 @@ def _selected_commit_journal_factory(root: Path, digest: str):
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    lifetime = args[0] if args else None
+    admitted = False
     try:
         root = Path(__file__).resolve().parent
         qualified_journal: dict = {}
         python, entry = resolve_launch(root, Path(sys.executable), qualified_journal)
-        args = list(sys.argv[1:] if argv is None else argv)
-        lifetime = args[0] if args else None
+        admitted = True
         if lifetime == '--retain-private-slot':
             if len(args) != 5 or any(value.startswith('--') for value in args[1:]):
                 print('Orche: --retain-private-slot requires PREPARATION_NEW_DIR RECEIVER_NEW_DIR '
@@ -553,7 +555,12 @@ def main(argv: list[str] | None = None) -> int:
                 print('Orche: --retain-only requires exactly one absolute destination and no installer options.',
                       file=sys.stderr)
                 return 2
-            retain_bundle(root, Path(args[1]))
+            try:
+                retain_bundle(root, Path(args[1]))
+            except (OSError, ValueError, UnicodeError):
+                print('Orche: retain-only copy, assembly or readback not confirmed. '
+                      'No pack installation started; an incomplete retained copy may remain.', file=sys.stderr)
+                return 2
             print('Orche: bundle retained; no pack installation started.')
             return 0
 
@@ -628,7 +635,11 @@ def main(argv: list[str] | None = None) -> int:
         return _exec_child(str(python), [str(python), '-I', '-B', str(entry), *args],
                            child_environment(dict(os.environ)))
     except (OSError, ValueError, UnicodeError):
-        print('Orche: bundled runtime is unavailable or inconsistent. No pack installation started; an incomplete retained copy may remain.', file=sys.stderr)
+        if lifetime == '--retain-only' and not admitted:
+            print('Orche: retain-only bundle or runner admission failed before copying. '
+                  'No pack installation started.', file=sys.stderr)
+        else:
+            print('Orche: bundled runtime is unavailable or inconsistent. No pack installation started; an incomplete retained copy may remain.', file=sys.stderr)
         return 2
     return 0
 

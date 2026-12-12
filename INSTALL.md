@@ -3,6 +3,16 @@
 
 Scoped child Lead coordination is an explicit Python Host integration over existing admitted requests and lifecycle owners, not an automatically enabled CLI mode. Root can select separate fresh-handoff decisions through Codex, official Claude API or Copilot, or supported persistent Codex/Claude/Copilot native decision sessions with received-evidence recovery; no mode enables launches by itself. Claude persistent decisions reuse canonical native transcript custody and exact-path resume; received intent recovery does not require a new inference. A child may start from an explicit goal/context with no executable tasks yet. New child task proposals use durable handoff to existing Root admission; only Root-published admitted requests extend the executable catalog. Explicit Root task/route decisions can be registered and restored from existing admission evidence without reconstructing model defaults. See [child Lead integration and remaining boundaries](docs/sdk-execution.md#scoped-child-lead-host-integration). Offline coverage does not imply installed/native acceptance.
 
+## Update only an existing Codex Lead
+
+Preview with `python install.py --global --clients codex --update-owned-lead --dry-run`. To apply that scope, repeat without `--dry-run`.
+This updates the composed canonical Lead tree (including its runtime helpers) and its two ownership receipts. It does not install missing skills,
+rewrite instructions, roles or hooks, or grant client trust. An existing alternate Codex skill path must identify the same canonical tree;
+the installer does not replace that link. Missing, ambiguous, or locally modified ownership requires separate resolution.
+A POSIX apply requires descriptor-bound mode and xattr verification for surviving ordinary entries; without that backend
+it refuses with E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED. A read-only preview does not certify that capability.
+The ordinary selected non-Lead update remains `--update-owned-skill NAME`. Do not run concurrent writers on different replicas of a synchronized profile.
+
 ## Official agent SDK setup
 
 Orchestrarium supplies its integration code, not repackaged vendor SDKs or coding CLI

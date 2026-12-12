@@ -213,6 +213,43 @@ def test_retention_failure_does_not_start_installer(launcher,tmp_path,monkeypatc
     assert calls==[]
 
 
+@pytest.mark.parametrize(('phase', 'diagnostic'), [
+    ('admission', 'retain-only bundle or runner admission failed'),
+    ('copy', 'retain-only copy, assembly or readback not confirmed'),
+])
+def test_retain_only_failure_identifies_phase_without_disclosing_paths(
+    launcher, tmp_path, monkeypatch, capsys, phase, diagnostic,
+):
+    root, exe, _ = bundle(tmp_path, launcher)
+    destination = tmp_path / 'new retained output'
+    monkeypatch.setattr(launcher, '__file__', str(root / 'launch.py'))
+    monkeypatch.setattr(launcher.sys, 'executable', str(exe))
+    private = str(tmp_path / 'private-runtime-path')
+    copies = []
+
+    def refuse_admission(*args):
+        raise OSError(private)
+
+    def refuse_copy(source, target):
+        copies.append((source, target))
+        raise OSError(private)
+
+    if phase == 'admission':
+        monkeypatch.setattr(launcher, 'resolve_launch', refuse_admission)
+    monkeypatch.setattr(launcher, 'retain_bundle', refuse_copy)
+    monkeypatch.setattr(launcher, '_installer_intent', lambda *args: pytest.fail('installer parsed'))
+    monkeypatch.setattr(launcher, '_exec_child', lambda *args: pytest.fail('installer launched'))
+
+    assert launcher.main(['--retain-only', str(destination)]) == 2
+    output = capsys.readouterr()
+    assert output.out == ''
+    assert private not in output.err and str(destination) not in output.err
+    assert 'No pack installation started' in output.err
+    assert copies == ([(root, destination)] if phase == 'copy' else [])
+    assert not destination.exists()
+    assert diagnostic in output.err
+
+
 def test_manifest_symlink_outside_bundle_refused(launcher,tmp_path):
     root,exe,_=bundle(tmp_path,launcher)
     outside=tmp_path/'outside-manifest.json'

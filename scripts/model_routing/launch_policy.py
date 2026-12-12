@@ -6,47 +6,92 @@ with their actual owners. This module has no runtime or filesystem dependency.
 from __future__ import annotations
 
 
-# Astra generations share approval requirements; discovery owns host eligibility.
-_ASTRA_MODELS = frozenset({"gpt-6.2-astra", "gpt-6.3-astra"})
+import re
+
+
+# Compatibility admission for callers without a bound native role policy. A host
+# report does not extend this catalogue or confer a launch grant.
 CURRENT_CODEX_FAMILY_MODELS = frozenset({
-    "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", *_ASTRA_MODELS,
+    "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra",
 })
+_CODEX_REVISION = re.compile(r"gpt-([1-9][0-9]*(?:\.(?:0|[1-9][0-9]*))*)-(astra|sol|terra|luna)")
 
 
-def launch_requirements(provider: str, model: str, effort: str) -> tuple[str | None, bool]:
+def _codex_revision(model: str) -> tuple[str, tuple[int, ...]] | None:
+    match = _CODEX_REVISION.fullmatch(model)
+    if match is None:
+        return None
+    parts = [int(part) for part in match[1].split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return match[2], tuple(parts)
+
+
+def native_codex_model_lineages(upgrades: dict[str, str]) -> dict[str, tuple[str, ...]]:
+    """Compile one authored, rooted successor chain per affected Codex family."""
+    family_nodes: dict[str, set[str]] = {}
+    predecessors: dict[str, str] = {}
+    for old, new in upgrades.items():
+        a, b = _codex_revision(old), _codex_revision(new)
+        if a is None or b is None or a[0] != b[0] or not a[1] < b[1]:
+            raise ValueError("invalid Codex successor edge")
+        if new in predecessors:
+            raise ValueError("ambiguous Codex successor predecessor")
+        predecessors[new] = old
+        family_nodes.setdefault(a[0], set()).update((old, new))
+
+    lineages = {model: (model,) for model in CURRENT_CODEX_FAMILY_MODELS}
+    for nodes in family_nodes.values():
+        roots = nodes - predecessors.keys()
+        if len(roots) != 1 or not roots <= CURRENT_CODEX_FAMILY_MODELS:
+            raise ValueError("Codex successor chain requires one admitted root")
+        chain = [next(iter(roots))]
+        while chain[-1] in upgrades:
+            chain.append(upgrades[chain[-1]])
+        lineage = tuple(chain)
+        lineages.update((model, lineage) for model in lineage)
+    return lineages
+
+def launch_requirements(provider: str, model: str, effort: str, *,
+                        native_models: frozenset[str] | None = None) -> tuple[str | None, bool]:
     """Return a forbidden-choice reason and whether individual agreement is needed."""
     if not all(type(value) is str and value for value in (provider, model, effort)):
         return "effective-choice-incomplete", False
-    if provider == "codex" and model.lower().startswith("gpt-") and model not in CURRENT_CODEX_FAMILY_MODELS:
-        return "model-generation-not-admitted", False
+    family = None
+    if provider == "codex" and model.lower().startswith("gpt-"):
+        catalogue = CURRENT_CODEX_FAMILY_MODELS if native_models is None else native_models
+        revision = _codex_revision(model) if model in catalogue else None
+        if revision is None:
+            return "model-generation-not-admitted", False
+        family = revision[0]
     if effort == "low":
         return "low-not-admitted", False
     if effort == "ultra":
         return "automatic-delegation-effort-not-admitted", False
-    if provider == "codex":
-        if model in _ASTRA_MODELS and effort not in {"medium", "high", "xhigh", "max"}:
-            return "astra-effort-not-admitted", False
-        if model == "gpt-6-luna" and effort not in {"high", "xhigh", "max"}:
-            return "luna-minimum-high", False
-        if model == "gpt-6.1-terra" and effort not in {"medium", "high", "xhigh", "max"}:
-            return "terra-minimum-medium", False
-    return None, (provider == "codex" and model in _ASTRA_MODELS) or effort == "max"
+    if family == "astra" and effort not in {"medium", "high", "xhigh", "max"}:
+        return "astra-effort-not-admitted", False
+    if family == "luna" and effort not in {"high", "xhigh", "max"}:
+        return "luna-minimum-high", False
+    if family == "terra" and effort not in {"medium", "high", "xhigh", "max"}:
+        return "terra-minimum-medium", False
+    return None, family == "astra" or effort == "max"
 
 
 def qualify_launch(provider: str, model: str, effort: str, *,
                    user_approved_launch: bool = False,
                    user_approved_max: bool = False,
                    task_class: str | None = None,
-                   astra_task_authorization: dict | None = None) -> str | None:
+                   astra_task_authorization: dict | None = None,
+                   native_models: frozenset[str] | None = None) -> str | None:
     """Qualify the table rule only; a True assertion never creates a human grant."""
-    reason, needs_agreement = launch_requirements(provider, model, effort)
+    reason, needs_agreement = launch_requirements(provider, model, effort, native_models=native_models)
     if reason is not None:
         return reason
     # This is caller-carried evidence of an existing task grant, not permission
     # minted by a flag. An unbound legacy grant covered only Astra 6.2.
     # Outer provider/quota permissions remain with their owner.
     scoped_astra = (
-        provider == "codex" and model in _ASTRA_MODELS
+        provider == "codex" and model.endswith("-astra") and needs_agreement
         and effort in {"high", "xhigh"}
         and task_class in {"critical-design", "critical-security", "review"}
         and type(astra_task_authorization) is dict

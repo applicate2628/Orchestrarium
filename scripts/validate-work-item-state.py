@@ -4142,7 +4142,7 @@ def _associate_admission_preimage_rows(
     return result
 
 
-def _current_json_value(value):
+def _current_json_value(value, *, _row_event_snapshots=None):
     """Detach JSON values without converting their container or key shapes."""
     active = set()
 
@@ -4152,15 +4152,20 @@ def _current_json_value(value):
         if type(member) not in (dict, list):
             raise TypeError("current projection requires JSON objects and arrays")
         identity = id(member)
+        # These are already validated private copies made for this context image.
+        if _row_event_snapshots is not None and _row_event_snapshots.get(identity) is member:
+            return member
         if identity in active:
             raise ValueError("current projection contains a cycle")
         active.add(identity)
         try:
             if type(member) is list:
-                return [visit(entry) for entry in member]
-            if any(type(key) is not str for key in member):
-                raise TypeError("current projection requires string object keys")
-            return {key: visit(entry) for key, entry in member.items()}
+                return [entry if type(entry) is str else visit(entry) for entry in member]
+            for key in member:
+                if type(key) is not str:
+                    raise TypeError("current projection requires string object keys")
+            return {key: entry if type(entry) is str else visit(entry)
+                for key, entry in member.items()}
         finally:
             active.remove(identity)
 
@@ -4184,14 +4189,19 @@ def _current_authority_image(authority):
     return values
 
 
-def _current_rows_image(rows):
+def _current_rows_image(rows, *, _row_event_snapshots=None):
     if type(rows) is not tuple or any(type(row) is not RuntimeLedgerRowV1 for row in rows):
         raise TypeError("current projection requires local row tuples")
-    return [[_current_object(row.event), row.raw_line_ordinal, row.raw_line_sha256,
+    image = [[_current_object(row.event), row.raw_line_ordinal, row.raw_line_sha256,
         row.raw_body_sha256, row.projected_event_sha256, row.epoch,
         _current_authority_image(row.authority), row.projection_transformation,
         row.raw_event_sha256, row.obligation_id, row.predecessor_operation_id,
         id(row._current_inputs) if row._current_inputs is not None else None] for row in rows]
+    if _row_event_snapshots is not None:
+        for projected_row in image:
+            event = projected_row[0]
+            _row_event_snapshots[id(event)] = event
+    return image
 
 
 def _current_holds_image(holds):
@@ -4234,6 +4244,13 @@ def _current_context_image(context):
         raise TypeError("current context requires its local view")
     view_image = None if view is None else [_current_object(view.wire),
         view.projected_view_sha256, _current_object(view.reduction)]
+    # Retain only the private snapshots made below, never the borrowed row events.
+    # A new observation constructs a new map and copies each source event again.
+    row_event_snapshots = {}
+
+    def rows_image(rows):
+        return _current_rows_image(rows, _row_event_snapshots=row_event_snapshots)
+
     token = context.invocation_token
     if type(token) is _LedgerInvocationTokenV1:
         if type(token.rows_by_path) not in (dict, MappingProxyType) or type(token.h1_projection_partition) is not tuple:
@@ -4241,18 +4258,18 @@ def _current_context_image(context):
         partition = token.h1_projection_partition
         if len(partition) != 5 or type(partition[4]) is not tuple or any(type(pair) is not tuple for pair in partition[4]):
             raise TypeError("current group requires its partition tuple")
-        token_image = ["group", [[key, _current_rows_image(rows)] for key, rows in token.rows_by_path.items()],
+        token_image = ["group", [[key, rows_image(rows)] for key, rows in token.rows_by_path.items()],
             [*partition[:4], [list(pair) for pair in partition[4]]]]
     elif type(token) is _HistoryCustodyInvocationTokenV1:
-        token_image = ["history", _current_rows_image(token.rows)]
+        token_image = ["history", rows_image(token.rows)]
     else:
         token_image = ["ordinary"]
-    value = [context.selected_ledger_path, _current_rows_image(context.rows), view_image,
+    value = [context.selected_ledger_path, rows_image(context.rows), view_image,
         observation.activation_state, list(observation.failure_ids), list(observation.diagnostics), notices,
         list(context.group_open_revise_ids), list(context.group_open_launch_ids), token_image,
         _current_custody_image(context.historical_pass_custody),
         _current_holds_image(context.history_custody), _current_holds_image(context.unresolved_history)]
-    return _canonical_projection_bytes(_current_json_value(value))
+    return _canonical_projection_bytes(_current_json_value(value, _row_event_snapshots=row_event_snapshots))
 
 
 def _current_rows_copy(rows):

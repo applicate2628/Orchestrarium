@@ -868,6 +868,8 @@ def _parser(provider: str, *, prog: str | None = None) -> argparse.ArgumentParse
             ".codex/skills/NAME tree or absolute directory link"
         ),
     )
+    parser.add_argument("--update-owned-lead", action="store_true",
+                        help="Global Codex only: update the existing owned Lead, its composed runtime and receipts")
     parser.add_argument("--update-owned-skill", action="append", default=[], metavar="NAME",
                         help="Global Codex only: update one already owned non-Lead skill and its receipts")
     parser.add_argument("--dry-run", "-DryRun", action="store_true")
@@ -2435,6 +2437,8 @@ SLICE_A_FAILURE_IDS = frozenset(
         "E_CANONICAL_LEAD_ADOPTION_REQUIRED",
         "E_CANONICAL_SKILL_ADOPTION_REQUIRED",
         "E_CANONICAL_LEAD_STAGE_INVALID",
+        "E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED",
+        "E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID",
         "E_CANONICAL_LEAD_POSTWRITE",
         "E_CANONICAL_SKILLS_RECEIPT_DRIFT",
         "E_HOOK_INVENTORY_TARGET_INVALID",
@@ -2532,6 +2536,7 @@ class _DeclaredPathEffect:
     preserve_runtime_custody: bool = False
     custody_support_retained: bool = False
     custody_current_verified: bool | None = None
+    selected_posix_modes: tuple[tuple[Path, tuple[int, int, int]], ...] = ()
 
     @property
     def location(self) -> Path:
@@ -4648,13 +4653,18 @@ class _InstallTransaction:
                 # public writer still owns prepared-image cleanup in its finally.
                 self._transition_order += 1
                 effect.transition_order = self._transition_order
-                return self._construct_exclusive_tree(source, target, before, effect)
-            if (before[source].kind == "directory" and effect is not None
+            elif (before[source].kind == "directory" and effect is not None
                     and source == effect.prepared_path and target == effect.location):
                 raise _InstallFailure("E_ATOMIC_DIRECTORY_PUBLISH_UNSUPPORTED", "transaction")
-            if (before[source].kind != "directory" or effect is None
+            elif (before[source].kind != "directory" or effect is None
                     or source != effect.retained or not effect.before or effect.actual):
                 raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: unsupported retained type")
+            if effect.selected_posix_modes:
+                # Both prepared publication and beforeimage restoration must keep
+                # the public construction private. Relative witnesses survive moves.
+                selected = {source / member: mode for member, mode in effect.selected_posix_modes}
+                return self._construct_exclusive_tree(source, target, before, effect,
+                                                      selected_posix_modes=selected)
             return self._construct_exclusive_tree(source, target, before, effect)
 
     def _create_owned_directory(self, path: Path, record, *, parent_descriptor: int | None = None,
@@ -4778,7 +4788,8 @@ class _InstallTransaction:
                          record, *, source_parent: int | None = None,
                          target_parent: int | None = None,
                          security_image: _WindowsSecurityImage | None = None,
-                         capture_security: bool = False) -> None:
+                         capture_security: bool = False,
+                         selected_posix_mode: int | None = None) -> None:
         """The shared exclusive file producer records actual creator and partial bytes."""
         descriptors = []
         primary = None
@@ -4786,9 +4797,10 @@ class _InstallTransaction:
             def receive(path, node):
                 record(path, replace(node, security=created_security)
                        if created_security is not None else node)
+            mode = stat.S_IMODE(expected.python_identity[2]) if selected_posix_mode is None else selected_posix_mode
             node = self._write_owned_file(target, outgoing,
                 iter(lambda: os.read(incoming, 1024 * 1024), b""), receive, expected.data,
-                mode=None if target in self._copy_metadata else stat.S_IMODE(expected.python_identity[2]))
+                mode=None if target in self._copy_metadata else mode)
             if target in self._copy_metadata:
                 participant = self._copy_metadata[target]
                 if participant.origin is None and participant.before is None:
@@ -4928,16 +4940,41 @@ class _InstallTransaction:
                                                cause_exception=cleanup),),
                                       recovery_path=path) from primary
 
+    @staticmethod
+    def _selected_posix_protection(path: Path, node: _PhysicalNode) -> tuple[int, int, int]:
+        """Witness an ordinary selected node without adopting ACLs or ownership."""
+        error = "E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED"
+        if node.kind not in {"file", "directory"} or not callable(getattr(os, "listxattr", None)):
+            raise _InstallFailure(error, "verify")
+        with _InstallTransaction._copy_reference(path, node) as (descriptor, _):
+            metadata = os.fstat(descriptor)
+            mode = stat.S_IMODE(metadata.st_mode)
+            if mode & 0o7000 or getattr(metadata, "st_flags", 0) or (
+                    node.kind == "file" and metadata.st_nlink != 1):
+                raise _InstallFailure(error, "verify")
+            try:
+                attributes = os.listxattr(descriptor)
+            except (OSError, TypeError, NotImplementedError) as exc:
+                raise _InstallFailure(error, "verify", exc) from exc
+            if attributes:
+                raise _InstallFailure(error, "verify")
+            return mode, metadata.st_uid, metadata.st_gid
+
     def _construct_exclusive_tree(
         self, source: Path, target: Path, before: dict[Path, _PhysicalNode],
         effect: _DeclaredPathEffect | None,
         *, stage: bool = False, source_witness: dict[Path, _PhysicalNode] | None = None,
         sink=None, security: dict[Path, _WindowsSecurityImage] | None = None,
+        selected_posix_modes: dict[Path, tuple[int, int, int]] | None = None,
     ) -> dict[Path, _PhysicalNode]:
         """Reconstruct ordinary trees through held parents and exclusive nodes."""
         required = {os.open, os.mkdir, os.stat}
         relative = (required <= os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
                     and hasattr(os, "O_NOFOLLOW") and hasattr(os, "fchmod"))
+        if selected_posix_modes is not None and (
+                not relative or os.name != "posix" or effect is None
+                or source not in selected_posix_modes or not selected_posix_modes.keys() <= before.keys()):
+            raise _InstallFailure("E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED", "verify")
         if not relative and not stage and sink is None:
             raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: exclusive construction capability")
         if any(value.kind not in {"file", "directory", "link", "reparse"} for value in before.values()):
@@ -5016,7 +5053,10 @@ class _InstallTransaction:
                     source_child = opened_directory(source_descriptor, old.name, old, value)
                     destination_child = opened_directory(destination_descriptor, old.name, new, created_node)
                     construct(old, source_child, new, destination_child)
-                    changed = self._chmod_owned(new, actual[new].python_identity, stat.S_IMODE(metadata.st_mode),
+                    mode = (selected_posix_modes[old][0]
+                            if selected_posix_modes is not None and old in selected_posix_modes
+                            else stat.S_IMODE(metadata.st_mode))
+                    changed = self._chmod_owned(new, actual[new].python_identity, mode,
                                                 descriptor=destination_child, native_proof=actual[new].native_proof)
                     record(new, replace(actual[new], python_identity=changed))
                     if relative:
@@ -5028,9 +5068,20 @@ class _InstallTransaction:
                     self._copy_owned_file(old, new, value, record,
                                           source_parent=source_descriptor, target_parent=destination_descriptor,
                                           security_image=(security or {}).get(old, value.security),
-                                          capture_security=security is not None)
+                                          capture_security=security is not None,
+                                          **({"selected_posix_mode": selected_posix_modes[old][0]}
+                                             if selected_posix_modes is not None and old in selected_posix_modes else {}))
                 else:
                     self._copy_owned_link(old, new, value, record)
+        def verify_complete(parent_identity):
+            if not self._binding_identity_matches(
+                parent_identity, _CreateOnlyMutablePath._identity(target.parent)
+            ):
+                raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: construction parent drift")
+            current(complete=True)
+            expected_content = {path: (value.kind, value.data) for path, value in self._relocate(before, source, target).items()}
+            if {path: (value.kind, value.data) for path, value in actual.items()} != expected_content:
+                raise ValueError("E_MUTABLE_PATH_POSTCONDITION: reconstructed membership")
         original = None
         try:
             source_parent = os.open(source.parent, flags) if relative else None
@@ -5045,21 +5096,27 @@ class _InstallTransaction:
                 effect.owner.destination(target.relative_to(effect.owner.anchor))
             created_node = self._create_owned_directory(
                 target, record, parent_descriptor=destination_parent,
+                mode=0o700 if selected_posix_modes is not None else 0o777,
                 security_image=(security or {}).get(source, before[source].security),
                 capture_security=security is not None)
             destination_descriptor = opened_directory(destination_parent, target.name, target, created_node)
             construct(source, source_descriptor, target, destination_descriptor)
-            changed = self._chmod_owned(target, actual[target].python_identity, stat.S_IMODE(before[source].python_identity[2]),
+            final_mode = stat.S_IMODE(before[source].python_identity[2])
+            if selected_posix_modes is not None:
+                final_mode, uid, gid = selected_posix_modes[source]
+                # The construction root stays private until all matched children
+                # have their original mode and verified owner/group, never later.
+                for old, expected in selected_posix_modes.items():
+                    new = target / old.relative_to(source)
+                    protection = self._selected_posix_protection(new, actual[new])
+                    if protection != ((0o700, uid, gid) if old == source else expected):
+                        raise _InstallFailure("E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED", "verify")
+                verify_complete(parent_identity)
+            changed = self._chmod_owned(target, actual[target].python_identity, final_mode,
                                         descriptor=destination_descriptor, native_proof=actual[target].native_proof)
             record(target, replace(actual[target], python_identity=changed))
-            if not self._binding_identity_matches(
-                parent_identity, _CreateOnlyMutablePath._identity(target.parent)
-            ):
-                raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: construction parent drift")
-            current(complete=True)
-            expected_content = {path: (value.kind, value.data) for path, value in self._relocate(before, source, target).items()}
-            if {path: (value.kind, value.data) for path, value in actual.items()} != expected_content:
-                raise ValueError("E_MUTABLE_PATH_POSTCONDITION: reconstructed membership")
+            if selected_posix_modes is None:
+                verify_complete(parent_identity)
             return actual
         except BaseException as exc:
             original = exc
@@ -7647,6 +7704,7 @@ class _CreateOnlyMutablePath:
         *,
         ignore_runtime_cache: bool = False,
         allow_file_additions: bool = False,
+        preserve_selected_posix_modes: bool = False,
     ) -> Path:
         """Transaction-owned upgrade for one hash-pinned accepted-prior skill tree."""
         target = self.destination(relative)
@@ -7680,6 +7738,7 @@ class _CreateOnlyMutablePath:
                 staged,
                 ignore_runtime_cache=ignore_runtime_cache,
                 owner=self, effect=effect,
+                preserve_selected_posix_modes=preserve_selected_posix_modes,
             )
             staged = effect.prepared_path
             if digest(staged) != current_digest:
@@ -8711,7 +8770,7 @@ def _stage_tree_manifest(
 
 
 def _stage_canonical_lead_tree(
-    root: Path, source_lead: Path, helper_target: Path
+    root: Path, source_lead: Path, helper_target: Path, *, select_role_projection=None,
 ) -> _CanonicalLeadStage:
     """Compose the provider-neutral canonical lead tree before create-only IO."""
 
@@ -8785,8 +8844,17 @@ def _stage_canonical_lead_tree(
             if _file_sha256(target) != hashlib.sha256(payload).hexdigest():
                 raise ValueError(f"E_CANONICAL_LEAD_STAGE_INVALID: retired copy digest {relative}")
         manifest = _stage_tree_manifest(staged, ignore_runtime_cache=True)
+        chosen = select_role_projection(manifest) if select_role_projection is not None else None
+        if chosen is not None:
+            if tuple(relative for relative, _ in chosen.members) != _SELECTED_LEAD_ROLE_COMPANIONS:
+                raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify")
+            for relative, payload in chosen.members:
+                (staged / relative).write_bytes(payload)
+            manifest = _stage_tree_manifest(staged, ignore_runtime_cache=True)
+            if manifest != chosen.manifest:
+                raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify")
         digest = _tree_sha256(staged, ignore_runtime_cache=True)
-        if digest is None:
+        if digest is None or (chosen is not None and digest != chosen.projected_tree_sha256):
             raise ValueError("E_CANONICAL_LEAD_STAGE_INVALID: tree digest")
         return _CanonicalLeadStage(staged, manifest, digest)
     except BaseException:
@@ -9372,6 +9440,7 @@ def _copy_tree(
     owner: _CreateOnlyMutablePath | None = None,
     effect: _DeclaredPathEffect | None = None,
     source_dependency: _ReadOnlyPathDependency | None = None,
+    preserve_selected_posix_modes: bool = False,
 ) -> None:
     if owner is not None:
         if effect is None or effect.prepared_path is None or effect.prepared_state is None:
@@ -9409,11 +9478,31 @@ def _copy_tree(
                         raise ValueError("E_MUTABLE_PATH_POSTCONDITION: invalid security counterpart")
                     security[path] = previous.security
             transaction.assert_effect_current(effect)
+        selected_posix_modes = None
+        if preserve_selected_posix_modes:
+            if os.name != "posix" or not effect.before:
+                raise _InstallFailure("E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED", "verify")
+            transaction.assert_effect_current(effect)
+            selected_posix_modes = {}
+            for path, node in desired.items():
+                prior_path = effect.path / path.relative_to(source)
+                prior = effect.before.get(prior_path)
+                if prior is None:
+                    continue  # New stock members follow the existing package policy.
+                if prior.kind != node.kind:
+                    raise _InstallFailure("E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED", "verify")
+                selected_posix_modes[path] = transaction._selected_posix_protection(prior_path, prior)
+            transaction.assert_effect_current(effect)
         # Replacement members have their intended final security from birth.
         # The empty 0700 reservation is not a privacy claim for the final tree.
         transaction._dispose_image(destination, effect.prepared_state)
         transaction._construct_exclusive_tree(source, destination, desired, effect,
-                                               stage=True, source_witness=witness, security=security)
+                                               stage=True, source_witness=witness, security=security,
+                                               **({"selected_posix_modes": selected_posix_modes}
+                                                  if selected_posix_modes is not None else {}))
+        if selected_posix_modes is not None:
+            effect.selected_posix_modes = tuple((path.relative_to(source), protection)
+                                                 for path, protection in selected_posix_modes.items())
         return
     if not ignore_runtime_cache:
         shutil.copytree(source, destination, symlinks=True)
@@ -10536,6 +10625,7 @@ class _LeadReceiptPlan:
     source_digest: str
     source_lead: Path
     selection: tuple[str, str, str] | None = None
+    select_role_projection: Callable | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -10870,10 +10960,17 @@ def _preflight_canonical_skills(
     claude_transport_profile: Path | None = None,
     claude_transport_token: str | None = None,
     member_selection: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
+    owned_lead_only: bool = False,
     dry_run: bool = False,
+    select_role_projection: Callable | None = None,
 ) -> _CanonicalSkillsPlan:
     """Bind the complete affected set before the transaction applies any member."""
 
+    if owned_lead_only and (not global_install or member_selection is not None or claude_transport_root is not None
+                            or replace_unreceipted_lead_sha256 or replace_unreceipted_skill_sha256 or replace_modified_lead):
+        raise ValueError("E_CANONICAL_LEAD_SELECTION_INVALID: separate existing owned Lead only")
+    if select_role_projection is not None and not owned_lead_only:
+        raise ValueError("E_CANONICAL_LEAD_SELECTION_INVALID: role projection requires selected Lead")
     lead_selection = _parse_modified_lead_selection(replace_modified_lead)
     if lead_selection is not None and (
         not global_install or replace_unreceipted_lead_sha256 is not None
@@ -10890,13 +10987,14 @@ def _preflight_canonical_skills(
         selected_names = {name for name, _paths in member_selection}
     skills = tuple(
         skill
-        for skill in sorted(source.iterdir())
+        for skill in ((source / "lead",) if owned_lead_only else sorted(source.iterdir()))
         if skill.is_dir() and not skill.is_symlink()
     )
     lead_source = next((skill for skill in skills if skill.name == "lead"), None)
     if lead_source is None:
         raise ValueError("E_CANONICAL_LEAD_STAGE_INVALID: source lead missing")
-    stage = _stage_canonical_lead_tree(root, lead_source, target / "lead" / "scripts")
+    choice = {"select_role_projection": select_role_projection} if select_role_projection is not None else {}
+    stage = _stage_canonical_lead_tree(root, lead_source, target / "lead" / "scripts", **choice)
     try:
         if (
             _stage_tree_manifest(stage.path) != stage.manifest
@@ -10906,7 +11004,14 @@ def _preflight_canonical_skills(
 
         if replace_unreceipted_lead_sha256 is not None and not global_install:
             raise ValueError("E_CANONICAL_LEAD_ADOPTION_MISMATCH")
-        receipt = _read_lead_receipt(target / _LEAD_RECEIPT_NAME)
+        try:
+            receipt = _read_lead_receipt(target / _LEAD_RECEIPT_NAME)
+        except ValueError as exc:
+            if owned_lead_only:
+                raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify", exc) from exc
+            raise
+        if owned_lead_only and (receipt is None or receipt[3] != _LEAD_RECEIPT_SCHEMA):
+            raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
         if lead_selection is not None and (receipt is None or receipt[3] != _LEAD_RECEIPT_SCHEMA):
             raise ValueError("E_CANONICAL_LEAD_SELECTION_INVALID: ordinary v2 receipt required")
         if replace_unreceipted_lead_sha256 is not None and receipt is not None:
@@ -10915,7 +11020,7 @@ def _preflight_canonical_skills(
         if replace_unreceipted_skill_sha256 and not global_install:
             raise ValueError("E_CANONICAL_SKILL_ADOPTION_MISMATCH")
         grants = _parse_nonlead_grants(replace_unreceipted_skill_sha256, nonlead_names)
-        nonlead_receipt = _read_nonlead_receipt(target / _NONLEAD_RECEIPT_NAME)
+        nonlead_receipt = None if owned_lead_only else _read_nonlead_receipt(target / _NONLEAD_RECEIPT_NAME)
         if nonlead_receipt is not None and grants:
             raise ValueError("E_CANONICAL_SKILL_ADOPTION_MISMATCH")
         nonlead_prior_map = dict(nonlead_receipt.entries) if nonlead_receipt is not None else {}
@@ -10946,6 +11051,8 @@ def _preflight_canonical_skills(
                 raise ValueError(f"E_ACCEPTED_PRIOR_COLLISION: {skill.name}")
             if skill.name == "lead" and receipt is not None:
                 expected_receipt = _lead_receipt_identity_v2(receipt, installed, factory=materialized)
+                if owned_lead_only and observed != expected_receipt:
+                    raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
                 if lead_selection is not None:
                     if (observed is None or observed == expected_receipt
                         or lead_selection != (hashlib.sha256(receipt[0]).hexdigest(),
@@ -11117,9 +11224,10 @@ def _preflight_canonical_skills(
                                and nonlead_receipt.schema == _NONLEAD_MEMBER_RECEIPT_SCHEMA else None)
         plan = _CanonicalSkillsPlan(
             stage, tuple(planned), transport_stage,
-            _LeadReceiptPlan(receipt, stage.digest, lead_source, lead_selection) if member_selection is None else None,
+            _LeadReceiptPlan(receipt, stage.digest, lead_source, lead_selection,
+                             select_role_projection) if member_selection is None else None,
             nonlead_receipt,
-            tuple(sorted(nonlead_expected.items())),
+            None if owned_lead_only else tuple(sorted(nonlead_expected.items())),
             source,
             member_selection=member_selection,
         )
@@ -11233,10 +11341,13 @@ def _assert_canonical_skills_plan_current(
     if plan.lead_receipt is not None:
         receipt_path = target / _LEAD_RECEIPT_NAME
         _assert_lead_receipt_current(plan.lead_receipt, receipt_path, transaction)
+        select = plan.lead_receipt.select_role_projection
+        choice = {"select_role_projection": select} if select is not None else {}
         restaged = _stage_canonical_lead_tree(
             root, plan.lead_receipt.source_lead,
             (lead_effect.retained if lead_effect is not None and lead_effect.retained_state is not None
              else target / "lead") / "scripts",
+            **choice,
         )
         try:
             if restaged.digest != plan.lead_receipt.source_digest:
@@ -11291,6 +11402,7 @@ def _apply_canonical_skills_plan(
     root: Path,
     claude_transport_root: Path | None = None,
     claude_transport_owner: _CreateOnlyMutablePath | None = None,
+    preserve_selected_lead_posix_modes: bool = False,
 ) -> None:
     """Apply one immutable preflight plan through the sole transaction owner."""
 
@@ -11398,6 +11510,7 @@ def _apply_canonical_skills_plan(
                 ignore_runtime_cache=lead.ignore_runtime_cache,
                 # A coupled peer transition still consumes the retained tree witness.
                 allow_file_additions=plan.transport_stage is None,
+                preserve_selected_posix_modes=preserve_selected_lead_posix_modes,
             )
         else:
             owner.create_tree(
@@ -15723,6 +15836,440 @@ def _install_receipt_writers(root: Path, paths, *, dry_run: bool, fresh_allowed:
         raise _InstallFailure(str(error), "transaction", error) from error
 
 
+def _selected_lead_provider_payload(codec, payload, key, receipt_key, receipt_before, before, after):
+    """Restrict existing aggregate ownership to a fully corroborated Lead subtree."""
+    record = codec.decode_record(payload, "codex", "global")
+    files, directories = record["files"], record.get("directories", [])
+    prefix = key + "/"
+    def split(manifest):
+        return ({prefix + path: digest for path, digest in manifest if digest != "directory"},
+                {key, *(prefix + path for path, digest in manifest if digest == "directory")})
+    old_files, old_dirs = split(before)
+    new_files, new_dirs = split(after)
+    if (record.get("layout") != codec.LAYOUT
+            or {path: value for path, value in files.items() if path.startswith(prefix)} != old_files
+            or {path for path in directories if path == key or path.startswith(prefix)} != old_dirs
+            or files.get(receipt_key) != hashlib.sha256(receipt_before).hexdigest()):
+        raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected Lead ownership mismatch")
+    if before == after:
+        return payload
+    next_files = {path: value for path, value in files.items() if not path.startswith(prefix)}
+    next_files.update(new_files)
+    next_files[receipt_key] = hashlib.sha256(_lead_receipt_bytes(_tree_manifest_sha256(after))).hexdigest()
+    removed_dirs = old_dirs - new_dirs
+    next_dirs = [path for path in directories if path not in removed_dirs]
+    next_dirs.extend(sorted(new_dirs - old_dirs))
+    return codec.serialize_record(dict(record, files=next_files, directories=next_dirs), "codex", "global")
+
+
+_SELECTED_LEAD_ROLE_PROJECTION_SCHEMA = "orche.selected-lead-role-projections.v1"
+_SELECTED_LEAD_ROLE_COMPANIONS = (
+    "shared/role-routing-policy.v1.json",
+    "shared/orchestrarium-role-manifest.json",
+)
+
+
+@dataclass(frozen=True)
+class _SelectedLeadRoleProjectionPlan:
+    previous_tree_sha256: str
+    projected_tree_sha256: str
+    manifest: tuple[tuple[str, str], ...]
+    members: tuple[tuple[str, bytes], ...]
+    already_current: bool
+
+
+def _plan_selected_lead_role_projection(
+    codec, *, legacy_selected: bool, supplier_record: bytes | None,
+    key: str, receipt_key: str, canonical_receipt: bytes | None, provider_receipt: bytes | None,
+    installed_manifest: tuple[tuple[str, str], ...], installed_pair: tuple[bytes, bytes] | None,
+    stock_manifest: tuple[tuple[str, str], ...], projected_pair: tuple[bytes, bytes] | None,
+) -> _SelectedLeadRoleProjectionPlan | None:
+    """Plan a paired projection only from caller-bound package and canonical-owner bytes.
+
+    This does not acquire file or package authority, issue ownership receipts, or
+    select a live route. The selected installer must bind/recheck those inputs.
+    """
+    if legacy_selected is False:
+        return None
+
+    def refusal(detail):
+        return _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify", detail)
+
+    def digest(value):
+        return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+    def unique(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("duplicate key")
+        return value
+
+    def read_object(raw, detail):
+        if type(raw) is not bytes or not raw or len(raw) > 65536:
+            raise refusal(detail)
+        try:
+            value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        except (UnicodeError, ValueError, RecursionError) as exc:
+            raise refusal(detail) from exc
+        if type(value) is not dict:
+            raise refusal(detail)
+        return value
+
+    def endpoint(value):
+        fields = ("treeSha256", "policySha256", "manifestSha256")
+        if type(value) is not dict or set(value) != set(fields) or not all(digest(value[k]) for k in fields):
+            raise refusal("invalid relation endpoint")
+        return tuple(value[k] for k in fields)
+
+    def companion_hashes(pair):
+        if type(pair) is not tuple or len(pair) != 2 or any(type(raw) is not bytes or not raw for raw in pair):
+            raise refusal("missing complete companion pair")
+        read_object(pair[0], "invalid companion policy")
+        policy_hash, manifest_hash = (hashlib.sha256(raw).hexdigest() for raw in pair)
+        manifest = read_object(pair[1], "invalid companion manifest")
+        if (set(manifest) != {"schemaVersion", "packRevision", "policySha256", "roles"}
+                or type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] not in (1, 2)
+                or type(manifest["packRevision"]) is not str or not manifest["packRevision"]
+                or type(manifest["roles"]) is not dict or manifest["policySha256"] != policy_hash):
+            raise refusal("companion policy binding mismatch")
+        return (policy_hash, manifest_hash)
+
+    def admitted_companions(members):
+        indexed = dict(members)
+        if len(indexed) != len(members) or not all(digest(indexed.get(path)) for path in _SELECTED_LEAD_ROLE_COMPANIONS):
+            raise refusal("missing or ambiguous companion members")
+        return tuple(indexed[path] for path in _SELECTED_LEAD_ROLE_COMPANIONS)
+
+    if legacy_selected is not True:
+        raise refusal("invalid selection")
+    table = read_object(supplier_record, "missing or invalid supplier relation")
+    if (set(table) != {"schema", "relations"} or table["schema"] != _SELECTED_LEAD_ROLE_PROJECTION_SCHEMA
+            or type(table["relations"]) is not list or not table["relations"]):
+        raise refusal("invalid supplier relation table")
+    origins, successors = {}, {}
+    for row in table["relations"]:
+        if type(row) is not dict or set(row) != {"predecessor", "successor"}:
+            raise refusal("invalid supplier relation")
+        before, after = endpoint(row["predecessor"]), endpoint(row["successor"])
+        if before[0] in origins or successors.setdefault(after[0], after) != after:
+            raise refusal("ambiguous supplier relation")
+        origins[before[0]] = before, after
+    if origins.keys() & successors.keys():
+        raise refusal("ambiguous supplier relation")
+
+    if type(canonical_receipt) is not bytes or type(provider_receipt) is not bytes:
+        raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
+    installed_tree = _tree_manifest_sha256(installed_manifest)
+    if canonical_receipt != _lead_receipt_bytes(installed_tree):
+        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+    try:
+        _selected_lead_provider_payload(codec, provider_receipt, key, receipt_key,
+                                        canonical_receipt, installed_manifest, installed_manifest)
+    except ValueError as exc:
+        raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify", exc) from exc
+    installed_hashes = companion_hashes(installed_pair)
+    if admitted_companions(installed_manifest) != installed_hashes:
+        raise refusal("installed companion bytes changed")
+    current = (installed_tree, *installed_hashes)
+    transition = origins.get(installed_tree)
+    already_current = transition is None
+    if transition is not None:
+        if transition[0] != current:
+            raise refusal("predecessor companion binding mismatch")
+        intended = transition[1]
+    else:
+        if successors.get(installed_tree) != current:
+            raise refusal("unsupported installed relation")
+        intended = current
+
+    after_hashes = companion_hashes(projected_pair)
+    admitted_companions(stock_manifest)
+    replacements = dict(zip(_SELECTED_LEAD_ROLE_COMPANIONS, after_hashes))
+    manifest = tuple((path, replacements.get(path, value)) for path, value in stock_manifest)
+    projected_tree = _tree_manifest_sha256(manifest)
+    if (projected_tree, *after_hashes) != intended:
+        raise refusal("projected successor binding mismatch")
+    return _SelectedLeadRoleProjectionPlan(
+        installed_tree, projected_tree, manifest, tuple(zip(_SELECTED_LEAD_ROLE_COMPANIONS, projected_pair)),
+        already_current,
+    )
+
+
+_SELECTED_LEAD_ROLE_SUPPLIER_DIRECTORY = Path("shared/selected-lead-role-projection")
+_SELECTED_LEAD_ROLE_SUPPLIER_NAMES = (
+    "selected-lead-role-projections.v1.json",
+    "role-routing-policy.v1.json",
+    "orchestrarium-role-manifest.json",
+)
+
+
+def _selected_lead_role_supplier_present(root: Path) -> bool:
+    try:
+        (root / _SELECTED_LEAD_ROLE_SUPPLIER_DIRECTORY).lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _check_selected_lead_role_supplier_members(directory: Path) -> None:
+    if not directory.is_dir() or {p.name for p in directory.iterdir()} != set(_SELECTED_LEAD_ROLE_SUPPLIER_NAMES):
+        raise ValueError("incomplete selected role projection supplier")
+
+
+def _bind_selected_lead_role_file(owner, path: Path):
+    """An ordinary bounded input, never a native role or receipt writer."""
+    path = owner.destination(path.relative_to(owner.anchor))
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or _is_reparse_metadata(info)
+            or info.st_nlink != 1 or not 0 < info.st_size <= 65536):
+        raise ValueError("invalid selected role projection member")
+    read = owner.transaction
+    dependency = read.bind_readonly_path(owner, path)
+    node = dict(dependency.image).get(path)
+    identity = (info.st_dev, info.st_ino, info.st_mode, getattr(info, "st_file_attributes", 0))
+    if node is None or node.kind != "file" or node.python_identity != identity:
+        raise ValueError("selected role projection member identity changed")
+    payload = read._readonly_file_bytes(dependency, path)
+    if len(payload) != info.st_size or path.lstat().st_nlink != 1:
+        raise ValueError("selected role projection member changed")
+    return dependency, payload
+
+
+@dataclass(frozen=True)
+class _SelectedLeadRoleSupplier:
+    directory: Path
+    files: tuple[_ReadOnlyPathDependency, ...]
+    record: bytes
+    pair: tuple[bytes, bytes]
+
+    def assert_current(self) -> None:
+        try:
+            # The first descriptor check establishes the admitted ancestry
+            # before listing names. Only the three fixed members are read.
+            for dependency in self.files:
+                dependency.owner.transaction.assert_readonly_path(dependency, check_content=True)
+                if dependency.path.lstat().st_nlink != 1:
+                    raise ValueError("selected role projection member acquired an alias")
+            _check_selected_lead_role_supplier_members(self.directory)
+        except (OSError, ValueError) as exc:
+            raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify", exc) from exc
+
+
+def _bind_selected_lead_role_supplier(root: Path, read: _InstallTransaction) -> _SelectedLeadRoleSupplier | None:
+    """Acquire the fixed inputs from the executing package root.
+
+    As for other bundle resources, the normal release channel separately
+    qualifies the complete payload. This snapshot does not authenticate publishers.
+    """
+    if not _selected_lead_role_supplier_present(root):
+        return None
+    try:
+        owner = _CreateOnlyMutablePath(root, read, dry_run=True)
+        directory = owner.destination(_SELECTED_LEAD_ROLE_SUPPLIER_DIRECTORY)
+        _check_selected_lead_role_supplier_members(directory)
+        files, contents = zip(*(_bind_selected_lead_role_file(owner, directory / name)
+                                for name in _SELECTED_LEAD_ROLE_SUPPLIER_NAMES))
+        selected = _SelectedLeadRoleSupplier(directory, files, contents[0], contents[1:])
+        selected.assert_current()
+        return selected
+    except (OSError, ValueError) as exc:
+        raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify", exc) from exc
+
+
+def _select_declared_lead_role_projection(
+    supplier: _SelectedLeadRoleSupplier, *, stock_manifest, installed_manifest, installed_pair, **receipts,
+):
+    supplier.assert_current()
+    installed = dict(installed_manifest)
+    stock = dict(stock_manifest)
+    observed = tuple(hashlib.sha256(payload).hexdigest() for payload in installed_pair)
+    if observed != tuple(installed.get(name) for name in _SELECTED_LEAD_ROLE_COMPANIONS):
+        raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify")
+    if observed == tuple(stock.get(name) for name in _SELECTED_LEAD_ROLE_COMPANIONS):
+        return None  # The selected install still verifies both existing receipts.
+    return _plan_selected_lead_role_projection(
+        legacy_selected=True, supplier_record=supplier.record, projected_pair=supplier.pair,
+        stock_manifest=stock_manifest, installed_manifest=installed_manifest,
+        installed_pair=installed_pair, **receipts,
+    )
+
+
+def _selected_lead_projection(alias: Path, canonical: Path):
+    """Observe the optional Codex spelling; never claim or modify its storage."""
+    try:
+        alias.lstat()
+    except FileNotFoundError:
+        return None
+    if not os.path.samefile(alias, canonical):
+        raise _InstallFailure("E_PROVIDER_PROJECTION_MIGRATION_COLLISION", "verify")
+    pointer = os.readlink(alias) if alias.is_symlink() or _is_directory_junction(alias) else None
+    # The ordinary leaf reached through a parent projection can legitimately be
+    # replaced by the canonical writer. An actual alias object must not change.
+    return (_CreateOnlyMutablePath._identity(alias.parent),
+            _CreateOnlyMutablePath._identity(alias) if pointer is not None else None, pointer)
+
+
+def _update_owned_lead(root: Path, *, dry_run: bool) -> int:
+    """Update only an existing canonical Lead, including its composed runtime."""
+    home = _resolve_global_home()
+    target = home / ".codex"
+    agents, authority = _canonical_agents_binding(root, home / ".agents", "global")
+    skills = agents / "skills"
+    lead = skills / "lead"
+    alias = target / "skills" / "lead"
+    codec = _provider_ownership_module(root)
+    receipt = target / codec.RECEIPT_NAME
+    if (not target.is_dir() or _contains_reparse(target) or not lead.is_dir()
+            or _contains_reparse(receipt) or not receipt.is_file() or receipt.stat().st_size > codec.MAX_BYTES):
+        raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
+    _require_provider_copy_isolation(root, "codex", "global", target, None)
+    plan = transaction = None
+    primary = cleanup = None
+    changed = False
+    try:
+        projection = _selected_lead_projection(alias, lead)
+        read_transaction = _InstallTransaction([], enabled=False)
+        supplier = _bind_selected_lead_role_supplier(root, read_transaction)
+        reader = _CreateOnlyMutablePath(home, read_transaction, dry_run=True)
+        skills_reader = _canonical_agents_writer(authority, reader)
+        bindings = _provider_payload_bindings(root, "codex", "global", target, read_transaction, (skills_reader,))
+        key = _provider_payload_path(lead, bindings, logical=True).relative_to(home).as_posix()
+        receipt_key = _provider_payload_path(skills / _LEAD_RECEIPT_NAME, bindings,
+                                            logical=True).relative_to(home).as_posix()
+        reader.destination(receipt.relative_to(home))
+        node = read_transaction._capture_node(receipt)
+        parents = reader._file_parent_identities(receipt)
+        old = reader._assert_bound_file(receipt, node, parents)
+        observed = _admitted_tree_manifest(read_transaction, lead, ignore_runtime_cache=True)
+        try:
+            previous = _read_lead_receipt(skills / _LEAD_RECEIPT_NAME)
+        except ValueError as exc:
+            raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify", exc) from exc
+        if previous is None or previous[3] != _LEAD_RECEIPT_SCHEMA:
+            raise _InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
+        if _tree_manifest_sha256(observed) != previous[2]:
+            raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+        selected_role_files = ()
+        choice = {}
+        if supplier is not None:
+            try:
+                selected_role_files, installed_pair = zip(*(
+                    _bind_selected_lead_role_file(skills_reader, lead / name)
+                    for name in _SELECTED_LEAD_ROLE_COMPANIONS))
+            except (OSError, ValueError) as exc:
+                raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify", exc) from exc
+
+            def select_roles(stock_manifest):
+                return _select_declared_lead_role_projection(
+                    supplier, stock_manifest=stock_manifest, installed_manifest=observed,
+                    installed_pair=installed_pair, codec=codec, key=key, receipt_key=receipt_key,
+                    canonical_receipt=previous[0], provider_receipt=old,
+                )
+
+            choice = {"select_role_projection": select_roles}
+        plan = _preflight_canonical_skills(root / "src.codex" / "skills", skills, root=root,
+            global_install=True, owned_lead_only=True, dry_run=True, **choice)
+        if plan.lead_receipt.observed != previous:
+            raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+        try:
+            updated = _selected_lead_provider_payload(codec, old, key, receipt_key,
+                previous[0], observed, plan.stage.manifest)
+        except ValueError as exc:
+            raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify", exc) from exc
+        changed = updated != old
+
+        def assert_projection():
+            if authority is not None:
+                authority.assert_current()
+            if _selected_lead_projection(alias, lead) != projection:
+                raise _InstallFailure("E_PROVIDER_PROJECTION_MIGRATION_DRIFT", "verify")
+
+        def assert_role_inputs(*, before: bool):
+            if supplier is not None:
+                supplier.assert_current()
+                if before:
+                    try:
+                        for dependency in selected_role_files:
+                            read_transaction.assert_readonly_path(dependency, check_content=True)
+                    except (OSError, ValueError) as exc:
+                        raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify", exc) from exc
+            elif _selected_lead_role_supplier_present(root):
+                raise _InstallFailure("E_CANONICAL_LEAD_ROLE_PROJECTION_INVALID", "verify")
+
+        def assert_preimage():
+            assert_projection()
+            assert_role_inputs(before=True)
+            try:
+                current = reader._assert_bound_file(receipt, node, parents)
+            except (OSError, ValueError) as exc:
+                raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify", exc) from exc
+            if current != old:
+                raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+            if (_tree_sha256(lead, ignore_runtime_cache=True) != previous[2]
+                    or _read_lead_receipt(skills / _LEAD_RECEIPT_NAME) != previous):
+                raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+            _assert_canonical_skills_plan_current(
+                plan, skills, root=root, claude_transport_root=None, dry_run=True)
+
+        if dry_run or not changed:
+            assert_preimage()
+        else:
+            # Cooperating full and selected writers share these two slots. Neither
+            # another writer's changes nor our initial observation is a rollback image.
+            with _install_receipt_writers(
+                    root, (skills / _NONLEAD_RECEIPT_NAME, receipt), dry_run=False) as writer_check:
+                writer_check()
+                assert_preimage()
+                plan = replace(plan, directory_move_parents=_preflight_directory_move_capabilities(plan, skills))
+                paths = (*_canonical_skill_snapshot_paths(skills, plan), receipt)
+                transaction = _InstallTransaction(paths, enabled=True)
+                with transaction:
+                    owner = _CreateOnlyMutablePath(home, transaction, dry_run=False)
+                    skills_owner = _canonical_agents_writer(authority, owner)
+                    writer_check()
+                    assert_role_inputs(before=True)
+                    _apply_canonical_skills_plan(plan, skills, skills_owner, root=root,
+                        preserve_selected_lead_posix_modes=os.name == "posix")
+                    final = _finalize_canonical_lead_receipt(plan, skills, skills_owner)
+                    if final != plan.stage.digest:
+                        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+                    published = _publish_bound_provider_receipt(owner, receipt, node, parents, old, updated)
+                    if owner._assert_bound_file(receipt, published, parents) != updated:
+                        raise _InstallFailure("E_PROVIDER_RECEIPT_DRIFT", "verify")
+                    assert_projection()
+                    writer_check()
+                    assert_role_inputs(before=False)
+                    try:
+                        current_receipt = _assert_lead_receipt_current(
+                            plan.lead_receipt, skills / _LEAD_RECEIPT_NAME, transaction)
+                        current_manifest = _admitted_tree_manifest(transaction, lead, ignore_runtime_cache=True)
+                    except (OSError, ValueError) as exc:
+                        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify", exc) from exc
+                    if (current_receipt is None or current_receipt[0] != _lead_receipt_bytes(final)
+                            or current_manifest != plan.stage.manifest):
+                        raise _InstallFailure("E_CANONICAL_SKILLS_RECEIPT_DRIFT", "verify")
+                    transaction.commit()
+    except BaseException as exc:
+        primary = exc
+    finally:
+        if plan is not None:
+            try:
+                _discard_canonical_skills_plan(plan, strict=True)
+            except BaseException as exc:
+                cleanup = exc
+    if primary is not None or cleanup is not None:
+        applied = "commit-requested" if not dry_run and transaction is not None and transaction.committed else False
+        return _finish_install_result("codex", target, dry_run, applied, primary, cleanup)
+    if dry_run:
+        print("RESULT: DRY-RUN complete (selected owned Lead and its receipts; "
+              + ("update pending" if changed else "already current") + "; no installed changes).")
+    else:
+        print("RESULT: OK - selected owned Lead, composed runtime and receipts "
+              + ("updated." if changed else "already current."))
+    return 0
+
+
+
 def _update_owned_skill(root: Path, name: str, *, dry_run: bool,
                         selected_commit_journal=None, selected_commit_journal_factory=None) -> int:
     """Update one existing, jointly receipted Codex skill without a pack install.
@@ -16178,6 +16725,19 @@ def _install_usage_error(provider: str, args: argparse.Namespace, register_hooks
     # Refuse unsupported hosts before target resolution and all plan creation.
     if not _installer_platform_admitted():
         return 1, 'FAIL: E_INSTALLER_PLATFORM_UNSUPPORTED: this host has no qualified installer backend. No target or staging operations were started.'
+    if args.update_owned_lead:
+        defaults = vars(_parser(provider).parse_args([]))
+        allowed = {"global_install", "update_owned_lead", "dry_run"}
+        if (provider != "codex" or not args.global_install
+                or any(value != defaults[key] for key, value in vars(args).items() if key not in allowed)):
+            return 1, 'FAIL: --update-owned-lead is a separate global Codex operation.'
+        if not args.dry_run and os.name == "posix" and (
+                not {os.open, os.mkdir, os.stat} <= os.supports_dir_fd
+                or not all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "fchmod"))
+                or not callable(getattr(os, "listxattr", None))):
+            return 1, ('FAIL: E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED: '
+                       'selected Lead apply needs descriptor-bound mode and xattr checks; no target changes started.')
+        return None
     if args.update_owned_skill:
         defaults = vars(_parser(provider).parse_args([]))
         allowed = {"global_install", "update_owned_skill", "dry_run"}
@@ -16254,6 +16814,11 @@ def install(provider: str, argv: list[str] | None = None, *, selected_commit_jou
         code, message = issue
         print(message, file=sys.stderr)
         return code
+    if args.update_owned_lead:
+        try:
+            return _update_owned_lead(_repo_root(Path(__file__)), dry_run=args.dry_run)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return _finish_install_result(provider, None, args.dry_run, False, exc, None)
     if args.update_owned_skill:
         try:
             journal = ({"selected_commit_journal_factory": selected_commit_journal_factory}
