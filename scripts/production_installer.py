@@ -15,6 +15,7 @@ import importlib.util
 import inspect
 import io
 import json
+import ntpath
 import os
 import re
 import selectors
@@ -14079,7 +14080,8 @@ def _publish_hook_data(helper, registration: Path, data: dict[str, Any],
 def _transform_hook_registration(helper, registration: Path, owner: _CreateOnlyMutablePath,
                                  marker: str, event: str, platform: str, host: str, *,
                                  entry=None, expected_entry=None, managed_targets=None,
-                                 staged_data: dict[str, Any] | None = None) -> None:
+                                 staged_data: dict[str, Any] | None = None,
+                                 native_invocation=None, previous_native_invocation=None) -> None:
     data = (staged_data if staged_data is not None else
             helper.load_existing(_HookConfigInput(registration, _read_owned_text(registration, owner))))
     removal = entry is None
@@ -14092,8 +14094,10 @@ def _transform_hook_registration(helper, registration: Path, owner: _CreateOnlyM
                 entries, marker, platform, host):
             print(f"  Preserving unmatched {marker} registration identities")
     else:
+        binding = ({"native_invocation": native_invocation, "previous_native_invocation": previous_native_invocation}
+                   if native_invocation is not None else {})
         changed = helper.install(data, entry, event, marker, platform=platform, host_os=host,
-                                 managed_targets=managed_targets)
+                                 managed_targets=managed_targets, **binding)
     if not changed:
         print(f"  {marker} hook already present in {registration} (no-op)")
         return
@@ -14183,6 +14187,8 @@ def _install_hooks(
     prior_specs=None,
     scoped_transitions=(),
     preview: bool = False,
+    native=None,
+    previous_native=None,
 ) -> tuple[_CreateOnlyMutablePath, Any, Any] | None:
     installer = root / "scripts" / "install-hypothesis-hook.py"
     host = "windows" if os.name == "nt" else "posix"
@@ -14191,6 +14197,13 @@ def _install_hooks(
     if portable_inventory and (provider != "codex" or mode != "global"):
         raise ValueError("E_SHARED_HOOK_RUNTIME: global Codex only")
     hooks_only = hooks_only_recheck is not None
+    if native is not None:
+        if (host != "windows" or not hooks_only or not portable_inventory
+                or (preview and (transaction is not None or mutable_owner is not None))):
+            raise ValueError("E_SHARED_HOOK_RUNTIME: native selection requires the retained shared owner")
+        selected_specs = native.selected_specs(selected_specs)
+    elif previous_native is not None:
+        raise ValueError("E_SHARED_HOOK_RUNTIME: native predecessor requires a native successor")
     if (preview or hooks_only) and (not portable_inventory or (preview and not hooks_only)):
         raise ValueError("E_SHARED_HOOK_RUNTIME: explicit shared hook operation required")
     installed_checker_root = prior_installed_root or installed_root
@@ -14238,6 +14251,9 @@ def _install_hooks(
     if preflight.returncode:
         raise RuntimeError("hook transaction preflight failed")
     for _marker, script, _event, _matcher in selected_specs:
+        if native is not None and _marker == native.marker:
+            native.recheck()
+            continue
         proc = _run([*base, "--script-path", str(script), "--validate-only"], root)
         if proc.returncode:
             raise RuntimeError(f"hook target preflight failed for {script}")
@@ -14292,6 +14308,7 @@ def _install_hooks(
             if hooks_only or marker in managed_targets:
                 managed_targets.setdefault(marker, set()).update(targets)
 
+    selected_binding = {"native_invocation": native} if native is not None else {}
     before_definitions = (
         health_module.owned_definition_snapshots(
             target=registration,
@@ -14301,6 +14318,7 @@ def _install_hooks(
             stems=health_module._manifest_stems(root, "codex")
             | {marker for marker, _event, _arguments in retired_specs},
             managed_targets=managed_targets,
+            **({"native_invocation": previous_native} if previous_native is not None else {}),
         )
         if health_module is not None and not preview and registration.is_file()
         else {}
@@ -14312,13 +14330,16 @@ def _install_hooks(
             health_module._recheck_selected_hook_targets(predecessor_witnesses, marker)
         try:
             require_namespace()
-            hook_target = helper.resolve_hook_target(str(script), host, provider)
+            selected = native if native is not None and marker == native.marker else None
+            hook_target = (helper.HookTarget(selected.executable.as_posix(), (selected.marker,))
+                           if selected is not None else helper.resolve_hook_target(str(script), host, provider))
             entry = (helper.build_codex_entry(hook_target, host, event, matcher,
                                              _CODEX_HOOK_STATUS_MESSAGES[marker])
                      if provider == "codex" else helper.build_claude_entry(hook_target, event, matcher))
             _transform_hook_registration(helper, registration, mutable_owner, marker, event,
                                          provider, host, entry=entry, managed_targets=managed_targets,
-                                         staged_data=staged_data)
+                                         staged_data=staged_data, native_invocation=selected,
+                                         previous_native_invocation=previous_native if selected is not None else None)
             recheck_legacy(marker)
             if portable_inventory:
                 health_module._recheck_selected_hook_targets(predecessor_witnesses, marker)
@@ -14412,7 +14433,10 @@ def _install_hooks(
             authority = hooks_only_recheck()
             planned_inventory = health_module._render_codex_inventory(
                 staged_data, authority=authority, specs=selected_specs, host_os=host, portable=True,
+                **selected_binding,
             )
+            if native is not None:
+                hooks_only_recheck()
             if preview:
                 return
         if helper.encode_hook_config(staged_data) != initial_shape:
@@ -14427,7 +14451,7 @@ def _install_hooks(
                 platform=provider,
                 host_os=host,
                 repo_root=root,
-                    managed_targets=managed_targets,
+                managed_targets=managed_targets, **selected_binding,
             ),
         )
         if health_module is not None
@@ -14439,7 +14463,8 @@ def _install_hooks(
                 require_namespace()
                 plan = health_module.plan_codex_inventory(
                     target=registration, specs=selected_specs,
-                    inventory_path=inventory_path, host_os=host, portable=portable_inventory)
+                    inventory_path=inventory_path, host_os=host, portable=portable_inventory,
+                    **selected_binding)
                 if planned_inventory is not None and plan.content != planned_inventory:
                     raise ValueError("inventory no longer matches the qualified staged registration")
                 health_module._recheck_inventory_authority(plan.authority, for_write=True)
@@ -14478,6 +14503,8 @@ def _install_hooks(
     selected_hook_args = [item for marker, _script, _event, _matcher in selected_specs
                           for item in ("--selected-hook", marker)]
     health_arguments.extend(selected_hook_args)
+    native_args = ["--retained-native-reminder", *native.selection] if native is not None else []
+    health_arguments.extend(native_args)
     if provider == "codex":
         assert codex_command is not None
         health_arguments.extend(
@@ -14530,6 +14557,7 @@ def _install_hooks(
                 "--query-cwd",
                 str(root.resolve()),
                 *selected_hook_args,
+                *native_args,
                 *[
                     item
                     for identity in sorted(touched_identities)
@@ -16543,8 +16571,65 @@ def _previous_retained_hook_root(root: Path, package: Path) -> tuple[Path, Path,
     catalog = launcher._member(package, "app/scripts/universal_hooks_manifest.py")
     return lead, package / python_slot, _HOOK_MANIFEST.retained_hook_specs(catalog, "codex", lead)
 
+@dataclass(frozen=True)
+class _RetainedReminder:
+    """One explicitly selected retained SessionStart operation, never inferred from settings."""
+
+    executable: Path
+    selection: tuple[str, str]
+    resolve: Any
+    identity: tuple
+    marker = "mcp-usage-reminder"
+    event = "SessionStart"
+    matcher = None
+
+    def selected_specs(self, specs):
+        rows = list(specs)
+        matches = [(event, matcher) for stem, _, event, matcher in rows if stem == self.marker]
+        if matches != [(self.event, self.matcher)]:
+            raise ValueError("retained reminder differs from the registered hook catalog")
+        return [(stem, self.executable if stem == self.marker else script, event, matcher)
+                for stem, script, event, matcher in rows]
+
+    def names_executable(self, argv, host):
+        return bool(host == "windows" and argv and ntpath.isabs(argv[0])
+                    and ntpath.normcase(argv[0]) == ntpath.normcase(str(self.executable)))
+
+    def matches(self, event, matcher, argv, host):
+        return (event == self.event and matcher == self.matcher and len(argv) == 2
+                and self.names_executable(argv, host) and argv[1] == self.marker)
+
+    def recheck(self):
+        if self.resolve() != self.executable or _legacy_hook_stat_identity(self.executable.lstat()) != self.identity:
+            raise ValueError("retained reminder executable changed after selection")
+
+
+def _bind_retained_native_preview(root: Path, retained: Path, selection: tuple[str, str], *,
+                                  package: Path | None = None):
+    """Use the current launch owner even when binding a previous release; never run the old code."""
+    if type(selection) is not tuple or len(selection) != 2 or any(type(v) is not str for v in selection):
+        raise ValueError("retained reminder requires an explicit release and digest")
+    package = root.parent if package is None else package
+    launcher = root.parent / "launch.py"
+    if retained != package / "app/src.codex/skills/lead" or _contains_reparse(launcher):
+        raise ValueError("retained reminder requires a direct launcher and its package scope")
+    owner = _load_module_from_path("orchestrarium_retained_hook_launcher", launcher)
+
+    def resolve():
+        return owner.resolve_retained_reminder(package, release=selection[0], digest=selection[1])
+
+    executable = resolve()
+    return _RetainedReminder(executable, selection, resolve, _legacy_hook_stat_identity(executable.lstat()))
+
+
 def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
-                             previous_release: Path | None = None) -> None:
+                             previous_release: Path | None = None,
+                             native_selection: tuple[str, str] | None = None,
+                             previous_native_selection: tuple[str, str] | None = None) -> None:
+    if previous_native_selection is not None and native_selection is None:
+        raise ValueError("E_SHARED_HOOK_RUNTIME: native predecessor requires a native successor")
+    if native_selection is not None and (os.name != "nt" or previous_release is None):
+        raise ValueError("E_SHARED_HOOK_RUNTIME: native selection requires Windows and an explicit predecessor")
     health = _hook_health_module(root)
     host = "windows" if os.name == "nt" else "posix"
     registration = target / "hooks.json"
@@ -16559,12 +16644,24 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
     skills = target.parent / ".agents" / "skills"
     receipt = None
     link = None
+    native = previous_native = None
+    previous_python = previous_specs = None
+    if native_selection is not None:
+        native = _bind_retained_native_preview(root, retained, native_selection)
+        predecessor, previous_python, previous_specs = _previous_retained_hook_root(root, previous_release)
+        if previous_native_selection is not None:
+            previous_native = _bind_retained_native_preview(
+                root, predecessor, previous_native_selection, package=previous_release,
+            )
+    prior_binding = {"native_invocation": previous_native} if previous_native is not None else {}
     expected, identities = health._load_codex_inventory(
-        inventory, target=registration, host_os=host, authority=authority,
+        inventory, target=registration, host_os=host, authority=authority, **prior_binding,
     )
-    previous_python = None
-    previous_specs = None
-    if _find_portable_codex_inventory(root, registration) is not None:
+    portable = _find_portable_codex_inventory(root, registration)
+    if native is not None:
+        if portable != inventory:
+            raise ValueError("E_SHARED_HOOK_RUNTIME: native selection requires a linked portable inventory")
+    elif portable is not None:
         predecessor = retained
         owned_scripts = {
             health._command_identity([str(script)], host)
@@ -16590,6 +16687,8 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
             raise ValueError("E_SHARED_HOOK_RUNTIME: missing canonical predecessor receipt")
 
     specs = previous_specs if previous_specs is not None else _hook_specs("codex", predecessor)
+    if previous_native is not None:
+        specs = previous_native.selected_specs(specs)
     if previous_python is not None and any(_contains_reparse(script) for _, script, _, _ in specs):
         raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "previous-release",
                               ValueError("previous release has redirected hook files"))
@@ -16601,10 +16700,10 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
         raise _InstallFailure("E_SHARED_HOOK_RUNTIME", "previous-release",
                               ValueError("previous release hook witness is not a direct package file"))
     data = health._load(authority.resolved_target)
-    rows = list(health._iter_owned_hooks(data, expected, "codex", host, targets))
+    rows = list(health._iter_owned_hooks(data, expected, "codex", host, targets, **prior_binding))
     observed = {
         health.canonical_identity(event, argv, host, matcher=matcher,
-                                  source_path=authority.resolved_target)
+                                  source_path=authority.resolved_target, **prior_binding)
         for event, _stem, argv, matcher in rows
     }
     expected_shapes = {stem: (health._event_identity(event), matcher)
@@ -16623,10 +16722,16 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
             or observed_shapes != expected_shapes
             or (previous_python is not None and any(
                 health._command_identity([argv[0]], host) != health._command_identity([str(previous_python)], host)
-                for _event, _stem, argv, _matcher in rows))):
+                for _event, stem, argv, _matcher in rows
+                if previous_native is None or stem != previous_native.marker))):
         raise ValueError("E_SHARED_HOOK_RUNTIME: predecessor registrations do not match their inventory")
     def recheck():
-        if previous_python is not None and _previous_retained_hook_root(root, previous_release) != (predecessor, previous_python, specs):
+        if native is not None:
+            native.recheck()
+        if previous_native is not None:
+            previous_native.recheck()
+        if previous_python is not None and _previous_retained_hook_root(root, previous_release) != (
+                predecessor, previous_python, previous_specs):
             raise ValueError("E_SHARED_HOOK_RUNTIME: previous package changed during planning")
         if link is not None:
             link.assert_current()
@@ -16653,7 +16758,9 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
     }
     transitions = [
         (record.marker, event, {"matcher": group.get("matcher"), "hooks": [handler]})
-        for event, _, _, group, handler, record in health._owned_records(data, expected, "codex", host, targets)
+        for event, _, _, group, handler, record in health._owned_records(
+            data, expected, "codex", host, targets, **prior_binding,
+        )
         if desired_groups.get(record.marker) != (event, group.get("matcher"))
     ]
     # Move and retire from each group's end so another selected transition
@@ -16661,6 +16768,8 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
     transitions.reverse()
     kwargs = {"prior_installed_root": predecessor, "hooks_only_recheck": recheck,
               "prior_specs": specs, "scoped_transitions": transitions}
+    if native is not None:
+        kwargs.update(native=native, previous_native=previous_native)
     if dry_run:
         _install_hooks(root, "codex", registration, retained, "global", inventory,
                        preview=True, **kwargs)
@@ -16673,6 +16782,8 @@ def _apply_shared_hooks_only(root: Path, target: Path, *, dry_run: bool,
         owner = _CreateOnlyMutablePath(target.parent, transaction, dry_run=False)
         _install_hooks(root, "codex", registration, retained, "global", inventory,
                        transaction=transaction, mutable_owner=owner, **kwargs)
+        if native is not None:
+            native.recheck()
         transaction.commit()
 
 

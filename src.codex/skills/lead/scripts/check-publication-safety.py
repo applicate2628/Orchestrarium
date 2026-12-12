@@ -1545,10 +1545,10 @@ async def _create_owned_async_process(
 
 
 @asynccontextmanager
-async def _owned_matcher_exchange(verified_executable, wire_factory, rules, deadline):
+async def _owned_matcher_exchange(verified_argv: tuple[str] | tuple[str, str], wire_factory, rules, deadline):
     """Use the same process and pipe owner as Git selection and acquisition."""
     process, owner, observation = await _create_owned_async_process(
-        (os.fspath(verified_executable),),
+        verified_argv,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -6547,17 +6547,17 @@ async def _acquire_history(selection, reader, find_machine_paths, coverage_recor
             elif isinstance(selection, RangeSelection):
                 options["lexical_acquisition"] = True
             wire = globals().get("__injected_matcher_wire__")
-            try:
-                executable = None if wire is None else wire["retained_matcher"](sys.executable)
-            except (OSError, ValueError):
-                return _refusal("PS-MSG-READ", "matcher-package")
             matcher_spec = None
-            if executable is not None:
-                rules = tuple(_SIMPLE_RULES) + tuple((True, pattern) for _, pattern in _VALUE_RULES)
-                matcher_spec = (executable, wire["MatcherExchange"], rules, scan_deadline)
+            try:
+                binding = None if wire is None else wire["retained_matcher"](sys.executable)
+                if binding is not None:
+                    rules = tuple(_SIMPLE_RULES) + tuple((True, pattern) for _, pattern in _VALUE_RULES)
+                    matcher_spec = (wire["matcher_argv"](binding), wire["MatcherExchange"], rules, scan_deadline)
+            except (KeyError, OSError, ValueError):
+                return _refusal("PS-MSG-READ", "matcher-package")
             try:
                 async with _HistoryProcesses(reader, reader_factory, matcher_spec) as processes:
-                    matcher = processes if executable is not None else None
+                    matcher = processes if matcher_spec is not None else None
                     if matcher is not None:
                         await matcher.match((), _deadline_snapshot(scan_deadline, asyncio.get_running_loop().time))
                     stage_owner = _history_blob_stage_owner()
@@ -6571,7 +6571,7 @@ async def _acquire_history(selection, reader, find_machine_paths, coverage_recor
             except TimeoutError:
                 return _refusal("PS-MSG-READ-TIMEOUT", "deadline")
             except (OSError, ValueError, subprocess.SubprocessError, WindowsJobError):
-                if executable is not None:
+                if matcher_spec is not None:
                     return _refusal("PS-MSG-READ", "matcher-worker")
                 raise
             # Native receipts formerly rehashed retained rows. Re-read and

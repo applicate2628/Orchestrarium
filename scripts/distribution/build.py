@@ -257,9 +257,14 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
           retained_copy_notices: Path | None = None, retained_copy_notices_sha256: str | None = None,
           journal_assets: Path | None = None, journal_build_sha256: str | None = None,
           native_operations_assets: Path | None = None, native_operations_build_sha256: str | None = None,
-          _retaining: bool = False) -> Path:
+          _retaining: bool = False, _development_operations: bool = False) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
+    # Internal qualification only. Neither a release label nor the public asset options select this shape.
+    if type(_development_operations) is not bool or (_development_operations and (
+            release != 'development' or native_operations_assets is None
+            or journal_assets is None or retained_copy is not None)):
+        raise ValueError('Development operations require the dispatcher and journal only')
     matcher_record = None
     native_options = (publication_matcher, publication_matcher_sha256,
                       publication_matcher_notices, publication_matcher_notices_sha256)
@@ -316,19 +321,26 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         if inputs != (journal['nativeSourceSha256'], journal['cargoLockSha256']):
             raise ValueError('Qualified native journal does not match the admitted Cargo inputs')
     if operations_record is not None:
+        operations_version = 10 if _development_operations else 9
         if _retaining:
             # Cargo sources are not installed. Only reassemble an admitted bundle's own inputs.
             original = launcher._manifest(source.parent, retain_only=True)
             if (source.name != 'app' or native_operations_assets != source.parent / 'native'
+                    or original['schemaVersion'] != operations_version
                     or original.get('nativeOperations') != operations_record or original['release'] != release):
                 raise ValueError('Native operations retention needs the original qualified bundle')
+            if _development_operations and (
+                    original['nativeJournal'] != journal_record or journal_assets != native_operations_assets
+                    or runtime != source.parent / 'python'
+                    or runtime_evidence != source.parent / original['runtimeEvidence']):
+                raise ValueError('Development retention needs the original journal and runtime')
             inputs = {'reminderSourceSha256': _reminder_source_digest(source)}
         else:
             inputs = native_operations_inputs(source)
         if any(operations[name] != value for name, value in inputs.items()):
             raise ValueError('Native operations do not match the admitted source inputs')
-        if journal and any(operations[k] != journal[k] for k in ('nativeSourceSha256', 'cargoLockSha256')):
-            raise ValueError('Native journal and operations refer to different Cargo inputs')
+        if journal:
+            launcher._check_native_pair(operations, journal)
     owner_required = any(record is not None for record in (retention_record, journal_record, operations_record))
     owner_paths = ('scripts/distribution/launch.py', 'scripts/distribution/build.py')
     selected_launcher = source / owner_paths[0]
@@ -442,7 +454,7 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         manifest['schemaVersion'] = 7
         manifest['nativeJournal'] = journal_record
     if operations_record is not None:
-        manifest['schemaVersion'] = 9
+        manifest['schemaVersion'] = operations_version
         manifest['nativeOperations'] = operations_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')

@@ -287,6 +287,19 @@ An optional journal must match the same operations source and Cargo lock.
 Existing packages still use their declared formats. This is not publisher
 authentication, an installed hook, or permission for the matcher callback.
 
+### Isolated native consumer qualification
+
+The internal Windows x64 development builder can create schema 10 for isolated
+consumer tests. Qualify both the dispatcher and the matching journal, bind a new
+detached seal, and use the bundle interpreter. The package selects neither an
+installed reminder registration nor client trust by itself. The ordinary
+publication check still owns the decision, including its existing coverage
+requirements. The public builder continues to produce retention-only schema 9
+for these dispatcher assets; retention never promotes it to schema 10.
+
+Do not use the development package to update a working profile. Local package
+or preview checks do not establish that a client ran the registered hook.
+
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.

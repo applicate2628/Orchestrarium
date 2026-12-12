@@ -261,12 +261,14 @@ def _manifest(root: Path, *, retain_only: bool = False) -> dict:
     version = data.get('schemaVersion') if type(data) is dict else None
     fields = _MANIFEST_V3_FIELDS
     matcher = version == 4 or (version in (6, 7) and 'publicationMatcher' in data)
-    operations = version == 9
+    operations = version in (9, 10)
     retention = version == 6 or (version in (7, 9) and 'retainedCopy' in data)
-    journal = version == 7 or (operations and 'nativeJournal' in data)
+    journal = version in (7, 10) or (version == 9 and 'nativeJournal' in data)
     if operations:
-        if retain_only is not True or data.get('python') != 'python/python.exe':
+        if version == 9 and (retain_only is not True or data.get('python') != 'python/python.exe'):
             raise ValueError('Native operations bundles are for retention only')
+        if version == 10 and (data.get('release') != 'development' or data.get('python') != 'python/python.exe'):
+            raise ValueError('Development operations require the bundled Windows interpreter and development release')
         fields = fields | {'nativeOperations'}
     if matcher:
         fields = fields | {'publicationMatcher', 'publicationMatcherNoticesSha256'}
@@ -274,7 +276,7 @@ def _manifest(root: Path, *, retain_only: bool = False) -> dict:
         fields = fields | {'retainedCopy'}
     if journal:
         fields = fields | {'nativeJournal'}
-    if (type(version) is not int or version not in (3, 4, 6, 7, 9)
+    if (type(version) is not int or version not in (3, 4, 6, 7, 9, 10)
         or set(data) != fields
         or data['runtimeProfile'] != 'cpython-stdlib-only'
         or data['product'] != 'Orche' or type(data['release']) is not str or not data['release'].strip()
@@ -311,19 +313,45 @@ def _manifest(root: Path, *, retain_only: bool = False) -> dict:
     return data
 
 
+def _check_native_pair(operations: dict, journal: dict) -> None:
+    if any(operations[k] != journal[k] for k in ('nativeSourceSha256', 'cargoLockSha256')):
+        raise ValueError('Native journal and operations refer to different Cargo inputs')
+
+
+def _native_assets(root: Path, data: dict) -> tuple[dict | None, dict | None]:
+    operations = native_operations(root, data)
+    journal = native_journal(root, data)
+    if data['schemaVersion'] == 10:
+        _check_native_pair(operations, journal)
+    return operations, journal
+
+
+def resolve_retained_reminder(root: Path, *, release: str, digest: str) -> Path:
+    """Read-only: check the explicit release selection, never activate an operation."""
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError('Native reminder requires a direct retained directory')
+    for member in ('bundle.json', 'runtime-evidence.json'):
+        _ordinary_native_member(root / member, label='Retained bundle metadata')
+    data = _manifest(root)
+    if (data['schemaVersion'] != 10 or data['release'] != release
+            or data['nativeOperations']['sha256'] != digest):
+        raise ValueError('Retained reminder does not match the explicit release and digest')
+    _native_assets(root, data)
+    return root / 'native' / OPERATIONS_EXE
+
+
 def resolve_launch(root: Path, executable: Path, qualified_journal: dict | None = None, *,
                    retain_only: bool = False) -> tuple[Path, Path]:
     root = root.resolve(strict=True)
     data = _manifest(root, retain_only=retain_only)
-    native_operations(root, data)
     publication_matcher(root, data)
     retained_copy(root, data)
-    journal = native_journal(root, data)
+    _, journal = _native_assets(root, data)
     python = _member(root, data['python'])
     entry = _member(root, data['entry'])
     if not os.path.samefile(python, executable):
         raise ValueError('Launch with this bundle\'s Python; no system fallback')
-    if 'nativeOperations' in data:
+    if retain_only and 'nativeOperations' in data:
         return python, _member(root, 'launch.py')  # Never expose the installer entry for a retention-only asset.
     if qualified_journal is not None and journal is not None:
         qualified_journal.update(journal)
@@ -351,12 +379,14 @@ def _assemble_retained_bundle(root, destination, data, builder=None):
         helper_options.update(retained_copy=adapter, retained_copy_sha256=record['sha256'],
                               retained_copy_notices=root / RETAINED_COPY_NOTICES,
                               retained_copy_notices_sha256=record['noticesSha256'])
-    journal = native_journal(root, data)
+    operations, journal = _native_assets(root, data)
     if journal is not None:
         helper_options.update(journal_assets=root / 'native',
                               journal_build_sha256=data['nativeJournal']['buildRecordSha256'],
                               _retaining=True)
-    if native_operations(root, data) is not None:
+    if operations is not None:
+        if data['schemaVersion'] == 10:
+            helper_options['_development_operations'] = True
         helper_options.update(native_operations_assets=root / 'native', _retaining=True,
                               native_operations_build_sha256=data['nativeOperations']['buildRecordSha256'])
     if builder is None:
@@ -385,12 +415,11 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
            for field in ('publicationMatcher', 'publicationMatcherNoticesSha256')):
         raise ValueError('Retained publication matcher or notices differ from the original')
     publication_matcher(destination, retained)
-    if data['schemaVersion'] in (6, 7, 9):
+    if data['schemaVersion'] in (6, 7, 9, 10):
         if retained != data:
             raise ValueError('Retained bundle manifest differs from the original')
         retained_copy(destination, retained)
-        native_journal(destination, retained)
-        native_operations(destination, retained)
+        _native_assets(destination, retained)
     return _member(destination, data['python']), _member(destination, 'launch.py')
 
 
