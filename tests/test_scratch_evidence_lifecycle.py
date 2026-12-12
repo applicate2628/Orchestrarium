@@ -296,10 +296,62 @@ def test_post_archive_removal_failure_is_pending_and_replay_resumes(
     assert not evidence_root.exists()
     tombstones = list(evidence_root.parent.glob(".*.orchestrarium-delete-*"))
     assert len(tombstones) == 1
+    board = root / "work-items" / "README.md"
+    before = board.stat()
 
     archived = mutator.close_item(root, "scratch-owner", closure(instant), instant)
     assert archived.is_dir()
+    after = board.stat()
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
     assert not tombstones[0].exists()
+
+
+def test_stale_replay_publish_failure_preserves_pending_scratch(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    mutator, _, original, payload = seed_item(root)
+    instant = "2026-08-09T01:00:00Z"
+    args = (root, "scratch-owner", closure(instant), instant)
+
+    def fail_remove(_path):
+        raise OSError("injected removal failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mutator, "_remove_scratch_tree", fail_remove)
+        with pytest.raises(mutator.LifecycleError) as pending:
+            mutator.close_item(*args)
+    assert pending.value.failure_id == "WI-SCRATCH-DISPOSITION-PENDING"
+    (tombstone,) = original.parent.glob(".*.orchestrarium-delete-*")
+    archive = root / "work-items/archive/2026-08/scratch-owner"
+    receipts = {p: p.read_bytes() for p in (
+        archive / "bug-dispositions-receipt.json",
+        archive / "lifecycle-transition-receipt.json",
+    )}
+    board = root / "work-items/README.md"
+    expected = board.read_bytes()
+    tag = b"Canonical input digest: sha256:"
+    i = expected.index(tag) + len(tag)
+    stale = expected[:i] + (b"1" if expected[i:i+1] == b"0" else b"0") + expected[i+1:]
+    board.write_bytes(stale)
+    publish = mutator.LifecycleWriteTarget.publish
+    attempted = []
+    fault = OSError("injected README publication failure")
+
+    def fail_board(target, data, *args, **kwargs):
+        if target.path == board:
+            attempted.append(data)
+            raise fault
+        return publish(target, data, *args, **kwargs)
+
+    monkeypatch.setattr(mutator.LifecycleWriteTarget, "publish", fail_board)
+    with pytest.raises((OSError, mutator.LifecycleError)) as failed:
+        mutator.close_item(*args)
+    assert failed.value is fault or failed.value.__cause__ is fault
+    assert attempted == [expected]
+    assert board.read_bytes() == stale
+    assert all(p.read_bytes() == raw for p, raw in receipts.items())
+    assert not original.exists()
+    assert list(original.parent.glob(".*.orchestrarium-delete-*")) == [tombstone]
+    assert (tombstone / "payload.txt").read_bytes() == payload
 
 
 def test_identity_drift_after_archive_is_pending_without_deletion(tmp_path: Path) -> None:

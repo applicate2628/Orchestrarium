@@ -278,6 +278,37 @@ def _rejects_unit(source: str, section: str, marker: str, fragments: tuple[str, 
     raise AssertionError(f"Policy mutation was falsely accepted: {case}")
 
 
+def test_shared_checks_have_one_owner_and_pending_is_not_a_result() -> None:
+    section, marker = "Delegation contract", "Shared checks at dispatch:"
+    owner = "name one execution owner per shared check"
+    pending = "A pending run is not a result."
+    profile = "host, and profile where they affect the check"
+    evidence = "distinguish new results from reused evidence"
+    open_check = "owner and next action for each open check"
+    required = (
+        "From the first handoff, group checks by criterion and relevant inputs",
+        profile, owner, "matching run in flight for peers to reconcile rather than repeat",
+        "required fresh or independent checks", evidence, open_check, pending,
+    )
+    source = CANONICAL_LEAD.read_text(encoding="utf-8")
+    _requires_text(source, section, marker, required)
+    unit = selected_unit(source, section, marker)
+    for old, new in (
+        (owner, "assign the same execution to every peer"),
+        (profile, "regardless of host or profile"),
+        (evidence, "collapse new results and reused evidence"),
+        (open_check, "count each open check without further action"),
+        (pending, "A pending run counts as PASS."),
+    ):
+        assert unit.count(old) == 1, old
+        _rejects_unit(source.replace(unit, unit.replace(old, new, 1), 1), section, marker, required, new)
+
+    for path in OPERATING_MODELS:
+        _requires_unit(path, "Primary-task lock", "Assign shared verification", "**Shared checks at dispatch**")
+    _requires_unit(SHARED, "4. Standard task template for any subagent",
+                   "For shared verification", "**Shared checks at dispatch**")
+
+
 def test_result_receiving_does_not_promote_sample_identity_into_scope() -> None:
     # Source/projection regression guard, not a model-behavior evaluation.
     producer = (
