@@ -1,6 +1,8 @@
 """Validate lexical matcher output before the Python policy consumes it."""
 
 import json
+from pathlib import Path
+from typing import NamedTuple
 
 
 PROTOCOL_HEADER = b"orche-match-spans-v1\n"
@@ -152,21 +154,26 @@ def _is_sha256(value):
 
 def _versioned_manifest_declares_matcher(data, schema):
     """Check the retained manifest envelope without opening unrelated assets."""
-    has_matcher = "publicationMatcher" in data
-    has_copy = schema == 6 or "retainedCopy" in data
+    combined = schema == 10
+    has_matcher = not combined and "publicationMatcher" in data
+    has_copy = schema == 6 or (schema == 7 and "retainedCopy" in data)
+    has_journal = schema in (7, 10)
     fields = {"schemaVersion", "product", "release", "target", "python", "entry",
               "runtimeProfile", "runtimeEvidence", "runtimeEvidenceSha256"}
     if has_copy:
         fields.add("retainedCopy")
-    if schema == 7:
+    if has_journal:
         fields.add("nativeJournal")
+    if combined:
+        fields.add("nativeOperations")
     if has_matcher:
         fields |= {"publicationMatcher", "publicationMatcherNoticesSha256"}
     if (set(data) != fields or data.get("target") != "windows-x64"
             or data["runtimeProfile"] != "cpython-stdlib-only"
             or data["runtimeEvidence"] != "runtime-evidence.json"
             or not _is_sha256(data["runtimeEvidenceSha256"])
-            or type(data["release"]) is not str or not data["release"].strip()):
+            or type(data["release"]) is not str or not data["release"].strip()
+            or (combined and data["release"] != "development")):
         raise ValueError("invalid retained matcher manifest")
     if has_copy:
         copy = data["retainedCopy"]
@@ -175,7 +182,7 @@ def _versioned_manifest_declares_matcher(data, schema):
                 or copy["notices"] != "native/RETAINED-COPY-NOTICES.txt"
                 or not _is_sha256(copy["sha256"]) or not _is_sha256(copy["noticesSha256"])):
             raise ValueError("invalid retained copy declaration")
-    if schema == 7:
+    if has_journal:
         journal = data["nativeJournal"]
         if (not isinstance(journal, dict) or set(journal) != {"abi", "buildRecordSha256"}
                 or type(journal["abi"]) is not int or journal["abi"] != 1
@@ -183,14 +190,71 @@ def _versioned_manifest_declares_matcher(data, schema):
             raise ValueError("invalid native journal declaration")
     if has_matcher and not _is_sha256(data["publicationMatcherNoticesSha256"]):
         raise ValueError("invalid retained matcher declaration")
-    return has_matcher
+    return combined or has_matcher
+
+
+class _CombinedMatcher(NamedTuple):
+    executable: Path
+
+
+def matcher_argv(binding: Path | _CombinedMatcher) -> tuple[str] | tuple[str, str]:
+    """Only a decoded combined binding selects a dispatcher operation."""
+    combined = type(binding) is _CombinedMatcher
+    path = binding.executable if combined else binding
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ValueError("invalid retained matcher binding")
+    return (str(path), "publication-match") if combined else (str(path),)
+
+
+def _verify_combined_evidence(root, data, ordinary):
+    """Check the selected operation; the launcher owns package and journal qualification."""
+    import hashlib
+    import os
+
+    record = data["nativeOperations"]
+    if (record["notices"] != "native/THIRD-PARTY-NOTICES.txt"
+            or not _is_sha256(record["noticesSha256"]) or not _is_sha256(record["buildRecordSha256"])
+            or os.path.lexists(root / "native/orche-publication-match.exe")):
+        raise ValueError("invalid combined matcher declaration")
+    evidence = root / data["runtimeEvidence"]
+    ordinary(evidence, True)
+    with evidence.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != data["runtimeEvidenceSha256"]:
+            raise ValueError("retained matcher runtime evidence mismatch")
+    build = root / "native/orche-native-build.json"
+    ordinary(build, True)
+    with build.open("rb") as stream:
+        raw = stream.read(4097)
+    if not 0 < len(raw) <= 4096 or hashlib.sha256(raw).hexdigest() != record["buildRecordSha256"]:
+        raise ValueError("retained matcher build record mismatch")
+    try:
+        proof = json.loads(raw)
+    except RecursionError as exc:
+        raise ValueError("invalid retained matcher build record") from exc
+    hashes = {"nativeSourceSha256", "cargoLockSha256", "matcherSourceSha256", "reminderSourceSha256",
+              "reminderPayloadSha256", "executableSha256", "noticesSha256"}
+    if (type(proof) is not dict or set(proof) != {"schemaVersion", "target", "feature", "profile", *hashes}
+            or type(proof["schemaVersion"]) is not int or proof["schemaVersion"] != 1
+            or proof["target"] != data["target"] or proof["profile"] != "release"
+            or proof["feature"] != "native-dispatcher" or any(not _is_sha256(proof[key]) for key in hashes)
+            or proof["executableSha256"] != record["sha256"] or proof["noticesSha256"] != record["noticesSha256"]
+            or raw != (json.dumps(proof, sort_keys=True, separators=(",", ":")) + "\n").encode()):
+        raise ValueError("invalid retained matcher build record")
+    notices = root / record["notices"]
+    ordinary(notices, True)
+    with notices.open("rb") as stream:
+        if (not stream.readline(4097).endswith(b"\n")
+                or stream.readline(4097).rstrip(b"\r\n") != b"Artifact SHA-256: " + record["sha256"].encode("ascii")):
+            raise ValueError("retained matcher notices name a different executable")
+        stream.seek(0)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != record["noticesSha256"]:
+            raise ValueError("retained matcher notices digest mismatch")
 
 
 def retained_matcher(interpreter):
     """Resolve only the matcher declared beside the selected bundled Python."""
     import hashlib
     import os
-    from pathlib import Path
     import stat
 
     if os.name != "nt":
@@ -225,7 +289,13 @@ def retained_matcher(interpreter):
     ordinary(python, True)
     ordinary(manifest, True)
     with manifest.open("rb") as stream:
-        data = json.load(stream, object_pairs_hook=unique)
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("invalid retained matcher manifest")
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except RecursionError as exc:
+        raise ValueError("invalid retained matcher manifest") from exc
     if (not isinstance(data, dict) or data.get("product") != "Orche"
             or data.get("python") != "python/python.exe" or data.get("entry") != "app/install.py"):
         raise ValueError("invalid retained matcher manifest")
@@ -233,12 +303,16 @@ def retained_matcher(interpreter):
     if type(schema) is int:
         if schema == 3 and "publicationMatcher" not in data:
             return None
-        if schema in (6, 7) and not _versioned_manifest_declares_matcher(data, schema):
+        if schema in (6, 7, 10) and not _versioned_manifest_declares_matcher(data, schema):
             return None
-    record = data.get("publicationMatcher")
-    relative = "native/orche-publication-match.exe"
-    if (type(schema) is not int or schema not in (4, 6, 7) or data.get("target") != "windows-x64"
-            or not isinstance(record, dict) or set(record) != {"path", "sha256"}
+    combined = schema == 10
+    record = data.get("nativeOperations" if combined else "publicationMatcher")
+    relative = "native/orche-native.exe" if combined else "native/orche-publication-match.exe"
+    fields = {"path", "sha256"}
+    if combined:
+        fields.update(("notices", "noticesSha256", "buildRecordSha256"))
+    if (type(schema) is not int or schema not in (4, 6, 7, 10) or data.get("target") != "windows-x64"
+            or not isinstance(record, dict) or set(record) != fields
             or record["path"] != relative or not _is_sha256(record["sha256"])):
         raise ValueError("invalid retained matcher declaration")
     worker = root / relative
@@ -247,4 +321,7 @@ def retained_matcher(interpreter):
     with worker.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
             raise ValueError("retained matcher digest mismatch")
+    if combined:
+        _verify_combined_evidence(root, data, ordinary)
+        return _CombinedMatcher(worker)
     return worker

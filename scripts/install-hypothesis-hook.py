@@ -466,6 +466,8 @@ def install(
     script_marker: str,
     *, platform: str = "claude", host_os: str = "posix",
     managed_targets: dict[str, set[str]] | None = None,
+    native_invocation=None,
+    previous_native_invocation=None,
 ) -> bool:
     """Update only owned handlers, preserving foreign content and Codex slots."""
     owner = _hook_health_owner()
@@ -478,19 +480,39 @@ def install(
         sys.stderr.write(f"FAIL: 'hooks.{hook_event}' is not a JSON array\n")
         sys.exit(1)
     selected_argv = owner._command_argv(new_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
-    selected_target, _ = owner._invoked_script(selected_argv)
-    if selected_target is None:
-        raise ValueError("selected managed hook target is invalid")
-    managed_targets = {script_marker: {selected_target} | set((managed_targets or {}).get(script_marker, ()))}
-
-    positions = [
-        (group_index, handler_index)
-        for group_index, group in enumerate(hook_entries)
-        if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-        for handler_index, handler in enumerate(group["hooks"])
-        if isinstance(handler, dict)
-        and _hook_contains_marker(handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
-    ]
+    native = native_invocation
+    if native is not None:
+        if (platform != "codex" or script_marker != native.marker
+                or len(new_entry["hooks"]) != 1 or new_entry["hooks"][0].get("type") != "command"
+                or "args" in new_entry["hooks"][0]
+                or not native.matches(hook_event, new_entry.get("matcher"), selected_argv, host_os)):
+            raise ValueError("selected retained hook command differs from its binding")
+        native.recheck()
+        positions = [
+            (group_index, handler_index)
+            for _, group_index, handler_index, group, _, invocation in owner._owned_records(
+                {"hooks": {hook_event: hook_entries}}, {script_marker}, platform, host_os,
+                managed_targets, native_invocation=previous_native_invocation,
+            )
+            if group.get("matcher") == native.matcher and invocation.kind in {"current-owned", "native-owned"}
+        ]
+        if len(positions) != 1:
+            raise ValueError("retained hook replacement requires one exact predecessor slot")
+    else:
+        if previous_native_invocation is not None:
+            raise ValueError("native predecessor requires an explicit native successor")
+        selected_target, _ = owner._invoked_script(selected_argv)
+        if selected_target is None:
+            raise ValueError("selected managed hook target is invalid")
+        managed_targets = {script_marker: {selected_target} | set((managed_targets or {}).get(script_marker, ()))}
+        positions = [
+            (group_index, handler_index)
+            for group_index, group in enumerate(hook_entries)
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for handler_index, handler in enumerate(group["hooks"])
+            if isinstance(handler, dict)
+            and _hook_contains_marker(handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
+        ]
     compatible = next((position for position in positions
                        if hook_entries[position[0]].get("matcher") == new_entry.get("matcher")), None)
     retained_metadata = (

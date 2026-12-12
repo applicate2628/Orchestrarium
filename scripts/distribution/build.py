@@ -207,13 +207,17 @@ def _launcher_module():
     return launcher
 
 
-def native_journal_inputs(operations: Path) -> tuple[str, str]:
-    """Identify the Cargo inputs consumed by the qualified journal build."""
+def native_journal_inputs(operations: Path, *, required: tuple[str, ...] = ()) -> tuple[str, str]:
+    """Identify the exact Cargo inputs; dispatch also requires its concrete source units."""
     _ordinary_directory_path(operations)
     def wanted(directory, names):
         return set(names) - {'Cargo.toml', 'Cargo.lock', 'src'} if Path(directory) == operations else set()
     _validate_tree(operations, operations, ignore=wanted)
-    rows = _payload_inventory(operations, ignore=wanted)
+    rows = _payload_inventory(operations, ignore=wanted,
+                              validate_file=(lambda info: info.st_nlink == 1) if required else None)
+    if required and (any(rows.get(f'src/{name}', [None])[0] != 'file' for name in required)
+                     or any(row[0] == 'link' for row in rows.values())):
+        raise ValueError('Native operations require direct dispatcher and matcher sources')
     if (rows.get('Cargo.lock', [None])[0] != 'file'
             or rows.get('Cargo.toml', [None])[0] != 'file'
             or rows.get('src', [None])[0] != 'directory'
@@ -221,6 +225,27 @@ def native_journal_inputs(operations: Path) -> tuple[str, str]:
         raise ValueError('Native journal source has incomplete Cargo inputs')
     raw = json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()
     return hashlib.sha256(raw).hexdigest(), hashlib.sha256((operations / 'Cargo.lock').read_bytes()).hexdigest()
+
+
+def _reminder_source_digest(source: Path) -> str:
+    hooks = _ordinary_directory_path(source / 'scripts/universal-hooks/scripts')
+    selected = {'mcp-usage-reminder.py', 'hook_common.py', 'mcp_continuity_policy.py'}
+    def wanted(directory, names):
+        return set(names) - selected
+    _validate_tree(hooks, hooks, ignore=wanted)
+    rows = _payload_inventory(hooks, ignore=wanted, validate_file=lambda info: info.st_nlink == 1)
+    if set(rows) != selected or any(row[0] != 'file' for row in rows.values()):
+        raise ValueError('Native operations require the canonical reminder sources')
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def native_operations_inputs(source: Path) -> dict:
+    """The external qualifier binds the raw Windows emission and the compiler graph to these inputs."""
+    native, lock = native_journal_inputs(source / 'native/operations',
+                                         required=('lib.rs', 'main.rs', 'reminder.rs'))
+    matcher, _ = native_journal_inputs(source / 'native/publication-match', required=('lib.rs', 'protocol.rs'))
+    return {'nativeSourceSha256': native, 'cargoLockSha256': lock, 'matcherSourceSha256': matcher,
+            'reminderSourceSha256': _reminder_source_digest(source)}
 
 
 def build(source: Path, runtime: Path, output: Path, *, target: str, release: str,
@@ -231,9 +256,15 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
           retained_copy: Path | None = None, retained_copy_sha256: str | None = None,
           retained_copy_notices: Path | None = None, retained_copy_notices_sha256: str | None = None,
           journal_assets: Path | None = None, journal_build_sha256: str | None = None,
-          _retaining: bool = False) -> Path:
+          native_operations_assets: Path | None = None, native_operations_build_sha256: str | None = None,
+          _retaining: bool = False, _development_operations: bool = False) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
+    # Internal qualification only. Neither a release label nor the public asset options select this shape.
+    if type(_development_operations) is not bool or (_development_operations and (
+            release != 'development' or native_operations_assets is None
+            or journal_assets is None or retained_copy is not None)):
+        raise ValueError('Development operations require the dispatcher and journal only')
     matcher_record = None
     native_options = (publication_matcher, publication_matcher_sha256,
                       publication_matcher_notices, publication_matcher_notices_sha256)
@@ -266,6 +297,15 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         journal_record = launcher._native_journal_record(target, journal_build_sha256)
         journal_assets = journal_assets.absolute()
         journal = launcher.verify_native_journal(journal_assets, target, journal_build_sha256)
+    operations_record = None
+    if native_operations_assets is not None or native_operations_build_sha256 is not None:
+        if matcher_record is not None or native_operations_assets is None or native_operations_build_sha256 is None:
+            raise ValueError('Native operations require one qualified asset set instead of a standalone matcher')
+        launcher = _launcher_module()
+        native_operations_assets = native_operations_assets.absolute()
+        operations = launcher.verify_native_operations(native_operations_assets, target, native_operations_build_sha256)
+        operations_record = launcher._native_operations_record(
+            target, operations['executableSha256'], operations['noticesSha256'], native_operations_build_sha256)
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -276,11 +316,32 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     source, runtime = source.resolve(strict=True), runtime.resolve(strict=True)
     if output.resolve(strict=False).is_relative_to(runtime) or output.resolve(strict=False).is_relative_to(source):
         raise ValueError('Output must be outside the input payloads')
-    if journal is not None and not _retaining:
+    if journal is not None and operations_record is None and not _retaining:
         inputs = native_journal_inputs(source / 'native/operations')
         if inputs != (journal['nativeSourceSha256'], journal['cargoLockSha256']):
             raise ValueError('Qualified native journal does not match the admitted Cargo inputs')
-    owner_required = retention_record is not None or journal_record is not None
+    if operations_record is not None:
+        operations_version = 10 if _development_operations else 9
+        if _retaining:
+            # Cargo sources are not installed. Only reassemble an admitted bundle's own inputs.
+            original = launcher._manifest(source.parent, retain_only=True)
+            if (source.name != 'app' or native_operations_assets != source.parent / 'native'
+                    or original['schemaVersion'] != operations_version
+                    or original.get('nativeOperations') != operations_record or original['release'] != release):
+                raise ValueError('Native operations retention needs the original qualified bundle')
+            if _development_operations and (
+                    original['nativeJournal'] != journal_record or journal_assets != native_operations_assets
+                    or runtime != source.parent / 'python'
+                    or runtime_evidence != source.parent / original['runtimeEvidence']):
+                raise ValueError('Development retention needs the original journal and runtime')
+            inputs = {'reminderSourceSha256': _reminder_source_digest(source)}
+        else:
+            inputs = native_operations_inputs(source)
+        if any(operations[name] != value for name, value in inputs.items()):
+            raise ValueError('Native operations do not match the admitted source inputs')
+        if journal:
+            launcher._check_native_pair(operations, journal)
+    owner_required = any(record is not None for record in (retention_record, journal_record, operations_record))
     owner_paths = ('scripts/distribution/launch.py', 'scripts/distribution/build.py')
     selected_launcher = source / owner_paths[0]
     if retention_record is not None:
@@ -361,6 +422,14 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         for name in (launcher.JOURNAL_DLL, launcher.JOURNAL_NOTICES, launcher.JOURNAL_BUILD_RECORD):
             _copy_leaf(journal_assets / name, native / name)
         launcher.verify_native_journal(native, target, journal_build_sha256)
+    if operations_record is not None:
+        native = output / 'native'
+        native.mkdir(exist_ok=True)
+        for name in (launcher.OPERATIONS_EXE, launcher.OPERATIONS_NOTICES, launcher.OPERATIONS_BUILD_RECORD):
+            _copy_leaf(native_operations_assets / name, native / name)
+        launcher.verify_native_operations(native, target, native_operations_build_sha256)
+        if _reminder_source_digest(app) != operations['reminderSourceSha256']:
+            raise ValueError('Copied reminder source differs from its qualification')
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -384,6 +453,9 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     if journal_record is not None:
         manifest['schemaVersion'] = 7
         manifest['nativeJournal'] = journal_record
+    if operations_record is not None:
+        manifest['schemaVersion'] = operations_version
+        manifest['nativeOperations'] = operations_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output
@@ -632,6 +704,8 @@ def main() -> None:
     parser.add_argument('--retained-copy-notices-sha256')
     parser.add_argument('--journal-assets', type=Path)
     parser.add_argument('--journal-build-sha256')
+    parser.add_argument('--native-operations-assets', type=Path, help='Qualified Windows x64 retention only')
+    parser.add_argument('--native-operations-build-sha256')
     args = parser.parse_args()
     options = dict(target=args.target, release=args.release,
                    runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
@@ -641,7 +715,9 @@ def main() -> None:
                    retained_copy=args.retained_copy, retained_copy_sha256=args.retained_copy_sha256,
                    retained_copy_notices=args.retained_copy_notices,
                    retained_copy_notices_sha256=args.retained_copy_notices_sha256,
-                   journal_assets=args.journal_assets, journal_build_sha256=args.journal_build_sha256)
+                   journal_assets=args.journal_assets, journal_build_sha256=args.journal_build_sha256,
+                   native_operations_assets=args.native_operations_assets,
+                   native_operations_build_sha256=args.native_operations_build_sha256)
     if args.source_commit is None:
         build(args.source, args.runtime, args.output, **options)
         return

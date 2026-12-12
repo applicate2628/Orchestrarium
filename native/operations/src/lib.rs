@@ -1,5 +1,8 @@
 //! Candidate native operation seams. No process, publication, or install authority.
 
+#[cfg(feature = "publication-match")]
+pub use orche_publication_match::protocol as publication_match;
+
 #[path = "publication/git_batch.rs"]
 mod git_batch;
 #[path = "publication/git_identity.rs"]

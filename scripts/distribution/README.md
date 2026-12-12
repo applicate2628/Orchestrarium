@@ -249,12 +249,6 @@ and [Applying Design by Contract](https://www.kth.se/social/files/59526bfb56be5b
 describes a way to explore longer operation sequences if focused probes cease
 to cover the risk; it is not a dependency of this installer.
 
-## Terms and abbreviations
-
-- CPython: the reference implementation of the Python interpreter.
-- NTFS: New Technology File System, a native Windows filesystem.
-- SHA-256: the 256-bit Secure Hash Algorithm used for content digests.
-
 ### Optional Windows x64 hotfix journal asset
 
 The stock release builder accepts an independently qualified release
@@ -277,3 +271,37 @@ the existing transaction without this optional native capability.
 If acknowledgment is uncertain, confirmed originals and the journal
 remain available for diagnosis; do not retry blindly. A later preview
 reports current bytes, not settlement of an earlier operation.
+
+### Optional Windows x64 native operations retention
+
+Use --native-operations-assets and --native-operations-build-sha256 with an
+independently qualified build record for the static Windows x64 dispatcher.
+Its record binds the executable and its notices to the exact Cargo inputs,
+matcher sources, original Python reminder sources and captured Windows
+reminder output. Keep the qualification receipt outside the package.
+
+This produces schema 9. Use only --retain-only with a new absolute directory;
+it retains and verifies the package without installing it or starting the
+dispatcher. The existing standalone matcher cannot be added to this format.
+An optional journal must match the same operations source and Cargo lock.
+Existing packages still use their declared formats. This is not publisher
+authentication, an installed hook, or permission for the matcher callback.
+
+### Isolated native consumer qualification
+
+The internal Windows x64 development builder can create schema 10 for isolated
+consumer tests. Qualify both the dispatcher and the matching journal, bind a new
+detached seal, and use the bundle interpreter. The package selects neither an
+installed reminder registration nor client trust by itself. The ordinary
+publication check still owns the decision, including its existing coverage
+requirements. The public builder continues to produce retention-only schema 9
+for these dispatcher assets; retention never promotes it to schema 10.
+
+Do not use the development package to update a working profile. Local package
+or preview checks do not establish that a client ran the registered hook.
+
+## Terms and abbreviations
+
+- CPython: the reference implementation of the Python interpreter.
+- NTFS: New Technology File System, a native Windows filesystem.
+- SHA-256: the 256-bit Secure Hash Algorithm used for content digests.
