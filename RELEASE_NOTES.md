@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-12
 
+- A repeated ordinary work-item close preserves an already current board file instead of replacing it with identical bytes. It still repairs a stale generated board and checks the archived closure and remaining cleanup.
+
 - Native developers can build `orche-native` on Windows x64 with the opt-in `native-dispatcher` feature to exercise the shared matcher protocol and a Windows-only SessionStart reminder. Keep both native crates side by side for Cargo resolution even with the feature off. The default compiled dependency graph, standalone interface and installed hook selection stay unchanged. Requalify the Windows journal before packaging because its source and lockfile identities have changed. Windows x64 maintainers can retain the qualified combined executable with its matching notices and build record in a separate package; it cannot install or activate either consumer. An internal development package can exercise the two existing consumer owners in isolation, without changing the public builder, ordinary publication checks, or working profiles.
 
 - Maintainers can use `--policy-preflight` with `--policy-root` to check historical policy inputs without calling a model or writing a file. Check `ready` and each case’s `state`: exit code 0 alone does not mean every input is ready.
@@ -18,6 +20,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 - The installation guide now distinguishes staging with `--retain-only` from installing with `--retain-to`. Ordinary and SDK previews do not stage a copy; shared-hook previews require `--permanent-runtime`.
 
 - Keep still-valid acceptance results when Lead resumes interrupted work. Lead now records planned checks and rerun reasons together, runs focused checks during changes, and verifies the assembled batch without repeating unrelated checks. Required fresh evidence and existing gates still apply.
+
+- Lead assigns shared checks once, starting with the first handoff. Workers can follow an existing run instead of repeating it, and reports distinguish new results from reused evidence and open checks. Required fresh and independent checks still apply.
 
 - Codex callers with an already authorized client can collect all visible model/effort pages for the existing resolver input. A missing terminal cursor, interrupted read or exhausted query budget now refuses the capture instead of supplying partial evidence. No client starts automatically and selection and launch policy are unchanged.
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 OWNER = Path(__file__).resolve().parents[1] / "scripts" / "mutate-work-item.py"
@@ -116,13 +117,58 @@ class OrdinaryCloseRelationProjectionTests(unittest.TestCase):
             self.assertIn(detail, blockers)
         self.owner.check_readme(self.root)
         complete = self.snapshot()
+        before = self.readme.stat()
         self.assertEqual(self.close(), self.archive)
+        after = self.readme.stat()
+        self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
         self.assertEqual(self.snapshot(), complete)
         with self.assertRaises(self.owner.LifecycleError) as audited:
             self.owner.audit(self.root)
         self.assertEqual(audited.exception.failure_id, "WI-INVALID-SLUG")
         self.assertIn(NEIGHBOR_LOCATOR, str(audited.exception))
         self.assertEqual(self.snapshot(), complete)
+
+    def test_close_replay_repairs_stale_generated_board_only(self):
+        ledger = self.owner._staged_admission_ledger_bytes("selected", ACTIVE_STATUS)
+        (self.active / "agent-runs.jsonl").write_bytes(ledger)
+        self.assertEqual(self.close(), self.archive)
+        settled = self.snapshot()
+        note = b"\nOperator note added after closure.\n"
+        expected = self.readme.read_bytes() + note
+        settled[Path("README.md")] = expected
+        self.assertEqual(expected.count(b"## Blockers\n"), 1)
+        self.readme.write_bytes(expected.replace(b"## Blockers\n", b"## Outdated\n"))
+
+        self.assertEqual(self.close(), self.archive)
+        self.assertEqual(self.snapshot(), settled)
+        self.owner.check_readme(self.root)
+
+    def test_close_replay_refuses_same_bytes_board_replacement(self):
+        ledger = self.owner._staged_admission_ledger_bytes("selected", ACTIVE_STATUS)
+        (self.active / "agent-runs.jsonl").write_bytes(ledger)
+        self.assertEqual(self.close(), self.archive)
+        settled = self.snapshot()
+        render = self.owner._render_readme_bytes
+        replacement = None
+
+        def replace_after_first_render(*args, **kwargs):
+            nonlocal replacement
+            result = render(*args, **kwargs)
+            if replacement is None:
+                sibling = self.readme.with_name("replacement.tmp")
+                sibling.write_bytes(settled[Path("README.md")])
+                replacement = sibling.stat()
+                sibling.replace(self.readme)
+            return result
+
+        with patch.object(self.owner, "_render_readme_bytes", replace_after_first_render):
+            with self.assertRaises(self.owner.LifecycleError):
+                self.close()
+        self.assertIsNotNone(replacement)
+        after = self.readme.stat()
+        self.assertEqual((after.st_dev, after.st_ino), (replacement.st_dev, replacement.st_ino))
+        self.assertEqual(self.snapshot(), settled)
 
     def test_rolls_back_close_and_incoming_rewrite_if_readme_commit_fails(self):
         self.neighbor.write_bytes(ACTIVE_STATUS + LEGACY_RELATION)

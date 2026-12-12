@@ -10902,6 +10902,7 @@ def observe_readme(root: Path, *, ledger_resource_budget=None, transition_resour
 
 
 def refresh_readme(root: Path, *, allow_marker_bootstrap: bool = False,
+                   ordinary_close_replay: bool = False,
                    archive_inventory_out: list[dict] | None = None,
                    observations_out: list[str] | None = None, ledger_resource_budget=None,) -> str:
     work_items = _work_items_root(root, ledger_resource_budget=ledger_resource_budget)
@@ -10913,12 +10914,30 @@ def refresh_readme(root: Path, *, allow_marker_bootstrap: bool = False,
         archive_inventory_out=inventories, observations_out=observations, ledger_resource_budget=ledger_resource_budget
     )
     readme = work_items / "README.md"
-    _atomic_write(readme, expected)
+    unchanged = None
+    if ordinary_close_replay:
+        # Reuse the bounded image retained by _static_guide during this render.
+        transaction = _CURRENT_LIFECYCLE_TRANSACTION.get()
+        snapshot = transaction._retained_observations.get(readme)
+        if snapshot is None:
+            if _ledger_location_lexically_exists(readme):
+                raise LifecycleError("WI-README-STALE", "README appeared during replay")
+        elif not isinstance(snapshot, CapturedFileSnapshot):
+            raise LifecycleError("WI-README-STALE", "README lacks a retained file image")
+        elif snapshot.data == expected:
+            transaction.verify()
+            unchanged = snapshot
+    if unchanged is None:
+        _atomic_write(readme, expected)
     repeated_inventories: list[dict] = []
     repeated_observations: list[str] = []
     observed = _render_readme_bytes(root, archive_inventory_out=repeated_inventories,
         observations_out=repeated_observations, ledger_resource_budget=ledger_resource_budget)
-    if observed != expected or inventories != repeated_inventories or observations != repeated_observations or _capture_file_snapshot(
+    if observed != expected or inventories != repeated_inventories or observations != repeated_observations:
+        raise LifecycleError("WI-README-STALE", "README byte verification failed")
+    if unchanged is not None:
+        _verify_captured_file(unchanged, "WI-README-STALE")
+    elif _capture_file_snapshot(
         readme,
         failure_id="WI-README-STALE",
         maximum_bytes=len(expected),
@@ -15031,7 +15050,7 @@ def _close_item_directory(
         )
         if inject_readme_failure:
             raise LifecycleError("WI-README-STALE", "injected failure after canonical success")
-        refresh_readme(root, ledger_resource_budget=ledger_resource_budget)
+        refresh_readme(root, ordinary_close_replay=True, ledger_resource_budget=ledger_resource_budget)
         _settle_scratch_dispositions(root, scratch_plan, ledger_resource_budget=ledger_resource_budget)
         return archived
     active = work_items / "active" / slug
