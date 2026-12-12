@@ -92,8 +92,8 @@ def test_real_windows_backend_registers_every_raw_handle_and_transfers_parent_sl
     original = module.RunLifecycleV1
 
     class RecordingLifecycle(original):
-        def __init__(self, token):
-            super().__init__(token)
+        def __init__(self, token, *, native_preparation=None):
+            super().__init__(token, native_preparation=native_preparation)
             lifecycles.append(self)
 
     monkeypatch.setattr(module, "RunLifecycleV1", RecordingLifecycle)

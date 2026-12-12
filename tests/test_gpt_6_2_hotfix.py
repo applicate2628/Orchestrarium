@@ -20,7 +20,7 @@ class GPT62Tests(unittest.TestCase):
         for name in ("frontier-medium", "frontier-high", "frontier-xhigh", "apex-max"):
             self.assertEqual(policy["profiles"][name]["codexModel"], "gpt-6.2-sol")
         for name in ("astra-medium", "astra-high", "astra-xhigh", "astra-max"):
-            self.assertEqual(policy["profiles"][name]["codexModel"], "gpt-6.2-astra")
+            self.assertEqual(policy["profiles"][name]["codexModel"], "gpt-6.3-astra")
 
     def test_default_external_profile(self):
         _, model, effort = provider_prompt.resolved_profile("codex", [])

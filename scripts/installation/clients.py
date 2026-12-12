@@ -3,6 +3,10 @@
 One lifecycle owner serves all entries. Adding a model-provider adapter does not
 qualify its host installation, configuration editing or hook transport.
 """
+# Independent apply effects settled, but at least one instruction document was held.
+INSTALL_PARTIAL_EXIT = 10
+
+
 CLIENTS = {
     "codex": {
         "id": "codex", "label": "Codex", "primary": True,

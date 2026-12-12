@@ -622,6 +622,10 @@ def test_claim_12_portable_inventory_executor_routes_and_missing_harness_fail_cl
             "BLOCKED",
             "UNVERIFIED",
             "missing required harness",
+            "Use offscreen or headless probes by default",
+            "Use an isolated native display only for a property that depends on it",
+            "Keep the user's desktop and settings unchanged",
+            "mark only that property `UNVERIFIED`",
         ),
         "UI-CONTINUITY-CONTRACT-DRIFT",
     )

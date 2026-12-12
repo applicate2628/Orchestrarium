@@ -66,14 +66,37 @@ native binaries. The reminder below has an isolated pilot, not a production
 launch. Accept its evidence against the selected receiving base before choosing
 any production implementation or activation.
 
+### Selected hotfix commit boundary
+
+The selected global Codex skill update stays under the existing installer
+transaction. The Rust journal writes only to a provisioned file owned by that
+transaction, never to skill files or provider receipts.
+
+- Bind the operation before any write. Acquire write scope for both physical
+  receipt locations, in a stable order; sharing either receipt means sharing
+  the writer. Different spelling of a physical location does not create a
+  separate writer. Keep the profile link intact. Local admission does not
+  serialize independent synchronized replicas on different hosts.
+- Before publication, record the bound originals and the intended slots.
+  The commit record follows readback of the selected files, the member receipt
+  and the provider receipt. Only acknowledged, durable completion allows
+  retirement of the originals. A write or sync error may leave a complete-looking
+  record: keep both versions and report uncertainty, without rollback or retirement.
+- A new read-only preview reports current content independently of any previous
+  outcome. Zero files to update is not proof of a prior commit. A torn, foreign,
+  legacy or inaccessible record never authorizes recovery. Do not infer a result
+  from the names of retained files or create a journal during preview.
+- Qualify the same native entry through bundle creation, retention and launch
+  before enabling it. Existing stock packages keep their explicit legacy path.
+  Do not use the retained-copy or matcher entry as a journal authority.
+
 ## Existing behavior and target architecture
 
 Current host-led coordination remains a supported mode until an admitted replacement
-qualifies. External `auto` remains limited to current admitted Codex/Claude profiles;
-Kimi remains explicit-only through fixed `kimi-code/k3`, for policy-admitted read
-work or scoped engineering mapped to the existing external worker. External results
-remain independently verified and nonauthorizing. Grok remains classifier-only with
-execution unavailable; listing its upstream adapter is not launch/probe permission.
+qualifies. External `auto` remains limited to current admitted Codex/Claude profiles.
+Kimi is explicit-only: fixed `kimi-code/k3` for policy-admitted read-only work or scoped `external-worker` engineering.
+External results, including Kimi, remain independently verified and nonauthorizing. Kimi stays outside `auto`.
+Grok is classifier-only and unavailable for execution; an upstream adapter grants no launch or probe.
 
 The [process runner](../scripts/process_supervision/process_runner.py) already defines request/result,
 cancellation, settlement and Windows native parsing contracts. The generic Windows
@@ -776,7 +799,7 @@ features, compiler requirement, transitive licenses, advisories and supported ta
 | Source-span Markdown parsing | [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) | [MIT](https://github.com/pulldown-cmark/pulldown-cmark/blob/main/LICENSE). Use offsets to preserve untouched bytes; not a lossless reserializer or assumed markdown-it replacement. |
 | JSON Schema | [jsonschema](https://docs.rs/jsonschema/latest/jsonschema/) | [MIT](https://github.com/Stranger6667/jsonschema/blob/master/Cargo.toml). Match the actual draft/formats and offline refs; reject duplicates before a value tree loses them. Keep semantic validators separate. |
 | SHA-256 identities | [sha2](https://github.com/RustCrypto/hashes/tree/master/sha2) | [MIT OR Apache-2.0](https://github.com/RustCrypto/hashes/blob/master/sha2/Cargo.toml). Preserve exact bytes/domain separation and existing persisted IDs; hashing grants no authority. |
-| Git graph and object reads | Keep [Git cat-file](https://git-scm.com/docs/git-cat-file)/[rev-list](https://git-scm.com/docs/git-rev-list) as the authority. Profile the qualified scanner after shipment; consider a pinned [gix](https://github.com/GitoxideLabs/gitoxide/blob/e39f8a5fc72aee31fa50ceda996b8b00cb107001/gix/Cargo.toml) reader only if the remaining object-read cost warrants it. | The pinned MIT OR Apache-2.0 crate has separate SHA-1 and SHA-256 features and supports alternates, but [promisor-aware object lookup and demand fetch](https://github.com/GitoxideLabs/gitoxide/blob/e39f8a5fc72aee31fa50ceda996b8b00cb107001/crate-status.md#L353-L362) are not complete. Any evaluation is for exact locally present object IDs; retain the stock Git path for refs, repository context and missing-object behavior, including [partial clones](https://git-scm.com/docs/partial-clone). Preserve the no-replacement view, limits, coverage and failure diagnostics. Compare the whole scan with the existing bounded batch path on SHA-1/SHA-256, worktrees, alternates, and missing-object cases before promoting a dependency. |
+| Git graph traversal | Keep [Git cat-file](https://git-scm.com/docs/git-cat-file)/[rev-list](https://git-scm.com/docs/git-rev-list) first; evaluate [gix](https://github.com/GitoxideLabs/gitoxide) only for demonstrated benefit | [gix MIT OR Apache-2.0](https://github.com/GitoxideLabs/gitoxide/blob/main/Cargo.toml). Require complete-graph parity, tags/noncommit roots, missing objects, worktrees and exact blobs; not filesystem traversal. |
 | Lock primitives | [standard-library File locks](https://doc.rust-lang.org/std/fs/struct.File.html), then missing native APIs | Platform semantics must qualify. Neither a lock nor path existence proves fencing, dead ownership or safe takeover. |
 | Scoped temporary files / single-file writes | [tempfile](https://github.com/Stebalien/tempfile); [atomicwrites](https://docs.rs/crate/atomicwrites/latest/source/Cargo.toml.orig) only if useful | tempfile MIT OR Apache-2.0; atomicwrites MIT. Select an authorized workspace explicitly; test permissions/durability/partial effects. Neither RAII cleanup nor rename is a multi-file crash-recovery protocol. |
 | Process containment | [process-wrap](https://github.com/watchexec/process-wrap/blob/main/Cargo.toml), missing APIs through [windows-rs](https://github.com/microsoft/windows-rs/blob/master/crates/libs/windows/Cargo.toml) | Both MIT OR Apache-2.0. Qualify partial spawn, cancellation, capture and descendant settlement; no mandatory Tokio runtime. |
@@ -854,3 +877,64 @@ an unavailable route or grants native/provider launch authority.
 - MCP: Model Context Protocol; the reminder names no particular server.
 - POSIX / Windows Job Object: Unix-like interface family / Windows process container.
 - Native trust: existing host review/qualification, not a descriptor self-assertion.
+
+### Selected Hot Ship journal adapter (candidate)
+
+The existing native-operations crate optionally exports a versioned C interface
+under the `hotship-journal-module` feature. This is not an installer entry point.
+Only the current selected installer writer may call it with an ordinary, fresh,
+already-admitted read/write file and a live native handle (Windows HANDLE, not
+CRT descriptor; POSIX descriptor). It holds its existing writer authority for
+both receipt domains and controls the shared file cursor until close. The native
+adapter duplicates the handle, never opens a supplied path, and never closes the
+caller-owned handle.
+
+- `orche_journal_begin_v1(uintptr_t handle, const uint8_t (*binding)[32], uint64_t *out)`
+  receives an initialized zero token and writes a unique same-process token only
+  on a successful synchronized Begin.
+- `orche_journal_append_v1(uint64_t token, uint32_t tag, uint64_t index)`
+  synchronizes one event (1/2 before/after target, 3 commit with index zero,
+  4/5 before/after retirement). It does not validate installer event semantics.
+- `orche_journal_close_v1(uint64_t token)`
+  releases the duplicate; it cannot append, settle, or recover the operation.
+
+Return codes are `0` for acknowledged, `1` for refusal without an event in
+that call, and `2` for unresolved outcome. Write/sync failure poisons further
+appends; even a complete frame on disk is not proof that sync was acknowledged.
+Keep both images when unresolved. The caller still owns parent-directory
+durability, receipt and selected-target verification, and restart disposition.
+We enable this ABI only through a qualified Windows x64 retained bundle with the optional journal asset.
+
+The selected-skill transaction uses a **commit gate**: in a qualifying Windows
+bundle the launcher admits the native capability, and the installer binds the
+selected members and both receipt domains. Begin precedes the first managed
+effect. Commit requires readback of the updated selection and both receipts.
+This adapted journal is not the physical-slot protocol consumed by the native
+recovery observer: its frames do not bind retention operations and must not be
+passed to that observer or authorize retirement on restart. An invocation
+without this optional bundled capability keeps the existing path.
+
+The candidate receipt-writer lease identifies a receipt by the physical
+parent directory and its reserved entry, not by a skill or a pair of paths.
+It coordinates each distinct receipt through one owner. A fresh reservation
+and its compatible established marker may coexist during initial creation.
+Markers stay in place after release: native handle closure, not unlink,
+releases the locks. Aliases to the same physical target coordinate and
+independent targets proceed. Rebinding an admitted parent is a refusal. This
+is local coordination between cooperating processes, not cross-machine
+synchronization.
+The installer must bind the same domains for both ordinary and selected
+writes, before their receipt observations, and keep them through settlement.
+Dry-run does not enter this scope or create markers. Ordinary upgrades,
+selected Codex updates, provider removal, and applicable materialization of
+old links use the same receipt owner. A canonical skills marker lives beside
+the removable skills directory, not inside it. The directory-entry domain
+remains the same when that child is absent. Legacy materialization derives
+the physical consumer scope from its intended changes even if there is no
+receipt to transfer; an old source stays read-only.
+
+Qualification distinguishes normal reuse of profiles across installer
+generations from overlapping first installs. Two current installers
+coordinate through the fresh-provisioning boundary. An older executable that
+does not know that protocol is not qualified to race the first installation
+before established markers are available.

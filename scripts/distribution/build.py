@@ -16,11 +16,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import sys
-import tempfile
-import tarfile
-import unicodedata
 import subprocess
+import sys
+import tarfile
+import tempfile
+import unicodedata
 
 TARGETS = {
     'linux-x64': 'bin/python3', 'linux-arm64': 'bin/python3',
@@ -53,8 +53,9 @@ exit $LASTEXITCODE
 '''
 
 
-def _ordinary_directory_path(path: Path, *, missing_ok: bool = False) -> None:
-    """Refuse static alias/reparse traversal before normalizing a selected path."""
+def _ordinary_directory_path(path: Path, *, missing_ok: bool = False) -> Path:
+    """Reject static alias/reparse traversal and return the deepest existing directory."""
+    existing = Path(path.anchor)
     for part in (*reversed(path.parents), path):
         try:
             metadata = part.lstat()
@@ -65,6 +66,8 @@ def _ordinary_directory_path(path: Path, *, missing_ok: bool = False) -> None:
         if (getattr(metadata, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not stat.S_ISDIR(metadata.st_mode)):
             raise ValueError('Bundle roots and destination parents must be ordinary directories')
+        existing = part
+    return existing
 
 
 def _validate_tree(path: Path, boundary: Path, *, runtime: bool = False, ignore=None) -> None:
@@ -175,16 +178,19 @@ def _verify_runtime_evidence(runtime, notices, data, *, runtime_ignore=None, not
         raise ValueError('Runtime notices do not match their qualified evidence')
 
 
-def _application_selection(source: Path, target: str):
+def _application_selection(source: Path, target: str, *, retained_copy: bool = False):
     dist = source / 'scripts/distribution'
     notices = dist / 'notices'
     select_notice = _notice_selection(notices, target)
+    selected = ACTIVE_DISTRIBUTION_FILES
+    if retained_copy:
+        selected = selected | {"native_retained_output.py"}
 
     def ignore(directory, names):
         parent = Path(directory)
         ignored = set(IGNORE(directory, names))
         if parent == dist:
-            ignored.update(set(names) - ACTIVE_DISTRIBUTION_FILES)
+            ignored.update(set(names) - selected)
         elif parent.is_relative_to(notices):
             ignored.update(select_notice(directory, names))
         return ignored
@@ -201,11 +207,31 @@ def _launcher_module():
     return launcher
 
 
+def native_journal_inputs(operations: Path) -> tuple[str, str]:
+    """Identify the Cargo inputs consumed by the qualified journal build."""
+    _ordinary_directory_path(operations)
+    def wanted(directory, names):
+        return set(names) - {'Cargo.toml', 'Cargo.lock', 'src'} if Path(directory) == operations else set()
+    _validate_tree(operations, operations, ignore=wanted)
+    rows = _payload_inventory(operations, ignore=wanted)
+    if (rows.get('Cargo.lock', [None])[0] != 'file'
+            or rows.get('Cargo.toml', [None])[0] != 'file'
+            or rows.get('src', [None])[0] != 'directory'
+            or not any(name.startswith('src/') and value[0] == 'file' for name, value in rows.items())):
+        raise ValueError('Native journal source has incomplete Cargo inputs')
+    raw = json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(raw).hexdigest(), hashlib.sha256((operations / 'Cargo.lock').read_bytes()).hexdigest()
+
+
 def build(source: Path, runtime: Path, output: Path, *, target: str, release: str,
           runtime_evidence: Path | None = None, publication_matcher: Path | None = None,
           publication_matcher_sha256: str | None = None,
           publication_matcher_notices: Path | None = None,
-          publication_matcher_notices_sha256: str | None = None) -> Path:
+          publication_matcher_notices_sha256: str | None = None,
+          retained_copy: Path | None = None, retained_copy_sha256: str | None = None,
+          retained_copy_notices: Path | None = None, retained_copy_notices_sha256: str | None = None,
+          journal_assets: Path | None = None, journal_build_sha256: str | None = None,
+          _retaining: bool = False) -> Path:
     if target not in TARGETS or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', release):
         raise ValueError('Explicit supported target and safe release identity required')
     matcher_record = None
@@ -222,6 +248,24 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
             publication_matcher.absolute(), publication_matcher_sha256)
         publication_matcher_notices = launcher.verify_publication_matcher_notices(
             publication_matcher_notices.absolute(), publication_matcher_notices_sha256)
+    retention_record = None
+    adapter_options = (retained_copy, retained_copy_sha256, retained_copy_notices, retained_copy_notices_sha256)
+    if any(value is not None for value in adapter_options):
+        if any(value is None for value in adapter_options):
+            raise ValueError('Retained copy requires the module and notices paths and qualified SHA-256 values')
+        launcher = _launcher_module()
+        retention_record = launcher._retained_copy_record(target, retained_copy_sha256, retained_copy_notices_sha256)
+        retained_copy = launcher.verify_retained_copy(retained_copy.absolute(), retained_copy_sha256)
+        retained_copy_notices = launcher.verify_retained_copy_notices(
+            retained_copy_notices.absolute(), retained_copy_notices_sha256)
+    journal_record = journal = None
+    if journal_assets is not None or journal_build_sha256 is not None:
+        if journal_assets is None or journal_build_sha256 is None:
+            raise ValueError('Native journal requires both an asset directory and qualified build record SHA-256')
+        launcher = _launcher_module()
+        journal_record = launcher._native_journal_record(target, journal_build_sha256)
+        journal_assets = journal_assets.absolute()
+        journal = launcher.verify_native_journal(journal_assets, target, journal_build_sha256)
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -232,10 +276,32 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
     source, runtime = source.resolve(strict=True), runtime.resolve(strict=True)
     if output.resolve(strict=False).is_relative_to(runtime) or output.resolve(strict=False).is_relative_to(source):
         raise ValueError('Output must be outside the input payloads')
+    if journal is not None and not _retaining:
+        inputs = native_journal_inputs(source / 'native/operations')
+        if inputs != (journal['nativeSourceSha256'], journal['cargoLockSha256']):
+            raise ValueError('Qualified native journal does not match the admitted Cargo inputs')
+    owner_required = retention_record is not None or journal_record is not None
+    owner_paths = ('scripts/distribution/launch.py', 'scripts/distribution/build.py')
+    selected_launcher = source / owner_paths[0]
+    if retention_record is not None:
+        owner_paths += ('scripts/distribution/native_retained_output.py',
+                        'scripts/private_object_namespace.py')
+    if owner_required:
+        _ordinary_directory_path(selected_launcher.parent)
+        current_paths = [Path(launcher.__file__), Path(__file__)]
+        if retention_record is not None:
+            current_paths.extend((Path(__file__).with_name("native_retained_output.py"),
+                                  Path(__file__).parents[1] / "private_object_namespace.py"))
+        owner_bytes = tuple(path.read_bytes() for path in current_paths)
+        for relative, expected in zip(owner_paths, owner_bytes):
+            candidate = source / relative
+            if (not launcher._direct_regular_file(candidate.lstat())
+                    or candidate.read_bytes() != expected):
+                raise ValueError('Unified bundle source owner differs: ' + relative)
     interpreter = runtime / TARGETS[target]
     if not interpreter.is_file():
         raise ValueError('Selected runtime lacks its target interpreter')
-    ignore_app = _application_selection(source, target)
+    ignore_app = _application_selection(source, target, retained_copy=retention_record is not None)
     _validate_tree(runtime, runtime, runtime=True)
     for name in APP_INPUTS:
         item = source / name
@@ -265,7 +331,14 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
             shutil.copytree(item, app / name, symlinks=True, ignore=ignore_app, copy_function=_copy_leaf)
         else:
             _copy_leaf(item, app / name)
-    _copy_leaf(source / 'scripts/distribution/launch.py', output / 'launch.py')
+    _copy_leaf(selected_launcher, output / 'launch.py')
+    if owner_required:
+        for relative, expected in (
+            ('launch.py', owner_bytes[0]),
+            *((f'app/{path}', data) for path, data in zip(owner_paths, owner_bytes)),
+        ):
+            if (output / relative).read_bytes() != expected:
+                raise ValueError('Unified bundle copied owner differs: ' + relative)
     if matcher_record is not None:
         matcher_output = output / matcher_record['path']
         matcher_output.parent.mkdir()
@@ -274,6 +347,20 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         notice_output = output / launcher.PUBLICATION_MATCHER_NOTICES
         _copy_leaf(publication_matcher_notices, notice_output)
         launcher.verify_publication_matcher_notices(notice_output, publication_matcher_notices_sha256)
+    if retention_record is not None:
+        module_output = output / retention_record['path']
+        notices_output = output / retention_record['notices']
+        module_output.parent.mkdir(exist_ok=True)
+        _copy_leaf(retained_copy, module_output)
+        _copy_leaf(retained_copy_notices, notices_output)
+        launcher.verify_retained_copy(module_output, retention_record['sha256'])
+        launcher.verify_retained_copy_notices(notices_output, retention_record['noticesSha256'])
+    if journal_record is not None:
+        native = output / 'native'
+        native.mkdir(exist_ok=True)
+        for name in (launcher.JOURNAL_DLL, launcher.JOURNAL_NOTICES, launcher.JOURNAL_BUILD_RECORD):
+            _copy_leaf(journal_assets / name, native / name)
+        launcher.verify_native_journal(native, target, journal_build_sha256)
     if target.startswith('windows-'):
         (output / 'orche.ps1').write_text(PS, encoding='utf-8')
     else:
@@ -291,6 +378,12 @@ def build(source: Path, runtime: Path, output: Path, *, target: str, release: st
         manifest['schemaVersion'] = 4
         manifest['publicationMatcher'] = matcher_record
         manifest['publicationMatcherNoticesSha256'] = publication_matcher_notices_sha256
+    if retention_record is not None:
+        manifest['schemaVersion'] = 6
+        manifest['retainedCopy'] = retention_record
+    if journal_record is not None:
+        manifest['schemaVersion'] = 7
+        manifest['nativeJournal'] = journal_record
     with (output / 'bundle.json').open('x', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2); stream.write('\n')
     return output
@@ -323,12 +416,38 @@ def verify_payload_seal(root: Path, seal: bytes, expected_sha256: str) -> None:
         raise ValueError('Bundle payload differs from its verified seal')
 
 
-def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> None:
-    """Verify an independently pinned detached file using bounded reads."""
+def _verified_payload_bytes(root: Path, expected_sha256: str) -> bytes:
     _require_payload_pin(expected_sha256)
     expected = payload_seal(root)
     if hashlib.sha256(expected).hexdigest() != expected_sha256:
         raise ValueError('Bundle payload differs from the independently pinned seal')
+    return expected
+
+
+def _match_seal_stream(stream, expected: bytes) -> None:
+    for offset in range(0, len(expected), 65536):
+        chunk = expected[offset:offset + 65536]
+        if stream.read(len(chunk)) != chunk:
+            raise ValueError('Detached payload seal differs from the verified payload')
+    if stream.read(1):
+        raise ValueError('Detached payload seal grew during verification')
+
+
+def verify_payload_seal_stream(root: Path, stream, expected_sha256: str) -> bytes:
+    """Verify an already-held ordinary detached file without reopening its name."""
+    expected = _verified_payload_bytes(root, expected_sha256)
+    opened = os.fstat(stream.fileno())
+    if not _launcher_module()._direct_regular_file(opened):
+        raise ValueError('Detached payload seal must be an ordinary single-link file')
+    if opened.st_size != len(expected):
+        raise ValueError('Detached payload seal has the wrong exact size')
+    _match_seal_stream(stream, expected)
+    return expected
+
+
+def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> bytes:
+    """Verify an independently pinned detached file using bounded reads."""
+    expected = _verified_payload_bytes(root, expected_sha256)
     path = path.absolute()
     _ordinary_directory_path(path.parent)
     is_direct = _launcher_module()._direct_regular_file
@@ -345,23 +464,13 @@ def verify_payload_seal_file(root: Path, path: Path, expected_sha256: str) -> No
         if (not is_direct(opened) or not os.path.samestat(observed, opened)
                 or opened.st_size != len(expected)):
             raise ValueError('Detached payload seal changed before reading')
-        for offset in range(0, len(expected), 65536):
-            chunk = expected[offset:offset + 65536]
-            if stream.read(len(chunk)) != chunk:
-                raise ValueError('Detached payload seal differs from the verified payload')
-        if stream.read(1):
-            raise ValueError('Detached payload seal grew during verification')
+        _match_seal_stream(stream, expected)
+    return expected
 
 
-def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
-    """Publish a Git source archive without checkout or host attribute state."""
-    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
-        raise ValueError('Source must be an exact lowercase Git commit ID')
-    repo, output = repo.absolute(), output.absolute()
+def _archive_repository_info(repo: Path):
+    repo = repo.absolute()
     _ordinary_directory_path(repo)
-    _ordinary_directory_path(output.parent)
-    if os.path.lexists(output):
-        raise FileExistsError(output)
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith('GIT_')}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
@@ -370,6 +479,18 @@ def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
     def info(*args: str) -> str:
         return os.fsdecode(subprocess.check_output(
             ['git', '-C', str(repo), 'rev-parse', *args], env=env)).rstrip('\r\n')
+    return env, info
+
+
+def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
+    """Publish a Git source archive without checkout or host attribute state."""
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+        raise ValueError('Source must be an exact lowercase Git commit ID')
+    output = output.absolute()
+    _ordinary_directory_path(output.parent)
+    if os.path.lexists(output):
+        raise FileExistsError(output)
+    env, info = _archive_repository_info(repo)
     object_format = info('--show-object-format')
     if len(commit) != {'sha1': 40, 'sha256': 64}.get(object_format):
         raise ValueError('Source commit ID width does not match Git storage format')
@@ -382,8 +503,12 @@ def archive_committed_source(repo: Path, commit: str, output: Path) -> None:
                         '--object-format=' + object_format, str(git_dir)],
                        env=env, check=True)
         isolated = dict(env, GIT_OBJECT_DIRECTORY=str(objects))
+        attributes_file = staging / 'empty-attributes'
+        with attributes_file.open('xb'):
+            pass
         command = ['git', '--git-dir=' + str(git_dir), '-c', 'core.autocrlf=false',
-                   '-c', 'core.eol=lf', '-c', 'tar.umask=0002']
+                   '-c', 'core.eol=lf', '-c', 'tar.umask=0002',
+                   '-c', 'core.attributesFile=' + str(attributes_file)]
         admit = subprocess.check_output(command + ['cat-file', '-t', commit], env=isolated)
         resolved = subprocess.check_output(
             command + ['rev-parse', '--verify', commit], env=isolated).strip()
@@ -448,15 +573,20 @@ def _check_portable_archive_paths(
     return exact
 
 
+def _verify_supplier_transport(source: Path) -> None:
+    # Run the validator owned by this Supplier, not code from the input archive.
+    validator = Path(__file__).resolve().parent.parent / 'validate-provider-prompt-projections.py'
+    result = subprocess.run(
+        [sys.executable, '-I', '-B', '-S', str(validator), '--require', '--scope', 'source',
+         '--source-root', str(source.resolve(strict=True))],
+        stdout=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        raise SystemExit(result.returncode)
+
+
 def _seal_cli(argv: list[str]) -> bool:
     match argv[:1]:
-        case ['archive-source']:
-            parser = argparse.ArgumentParser(prog='build.py archive-source')
-            parser.add_argument('repo', type=Path)
-            parser.add_argument('commit')
-            parser.add_argument('output', type=Path)
-            args = parser.parse_args(argv[1:])
-            archive_committed_source(args.repo, args.commit, args.output)
         case ['seal-payload']:
             parser = argparse.ArgumentParser(prog='build.py seal-payload')
             parser.add_argument('root', type=Path)
@@ -468,7 +598,13 @@ def _seal_cli(argv: list[str]) -> bool:
             parser.add_argument('seal', type=Path)
             parser.add_argument('sha256')
             args = parser.parse_args(argv[1:])
-            verify_payload_seal_file(args.root, args.seal, args.sha256)
+            try:
+                verify_payload_seal_file(args.root, args.seal, args.sha256)
+            except ValueError as exc:
+                parser.exit(1, f'Orche: payload verification failed: {exc}\n')
+            except OSError as exc:
+                reason = exc.strerror or type(exc).__name__
+                parser.exit(1, f'Orche: cannot read the bundle or detached seal: {reason}\n')
             print('Orche: full payload seal verified; no installation started.')
         case _:
             return False
@@ -490,18 +626,43 @@ def main() -> None:
     parser.add_argument('--publication-matcher-sha256')
     parser.add_argument('--publication-matcher-notices', type=Path)
     parser.add_argument('--publication-matcher-notices-sha256')
+    parser.add_argument('--retained-copy', type=Path)
+    parser.add_argument('--retained-copy-sha256')
+    parser.add_argument('--retained-copy-notices', type=Path)
+    parser.add_argument('--retained-copy-notices-sha256')
+    parser.add_argument('--journal-assets', type=Path)
+    parser.add_argument('--journal-build-sha256')
     args = parser.parse_args()
     options = dict(target=args.target, release=args.release,
-          runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
-          publication_matcher_sha256=args.publication_matcher_sha256,
-          publication_matcher_notices=args.publication_matcher_notices,
-          publication_matcher_notices_sha256=args.publication_matcher_notices_sha256)
+                   runtime_evidence=args.runtime_evidence, publication_matcher=args.publication_matcher,
+                   publication_matcher_sha256=args.publication_matcher_sha256,
+                   publication_matcher_notices=args.publication_matcher_notices,
+                   publication_matcher_notices_sha256=args.publication_matcher_notices_sha256,
+                   retained_copy=args.retained_copy, retained_copy_sha256=args.retained_copy_sha256,
+                   retained_copy_notices=args.retained_copy_notices,
+                   retained_copy_notices_sha256=args.retained_copy_notices_sha256,
+                   journal_assets=args.journal_assets, journal_build_sha256=args.journal_build_sha256)
     if args.source_commit is None:
         build(args.source, args.runtime, args.output, **options)
         return
-    output_parent = args.output.absolute().parent
-    _ordinary_directory_path(output_parent)
-    with tempfile.TemporaryDirectory(prefix=".orche-build-", dir=output_parent) as stage:
+
+    output = args.output.absolute()
+    if os.path.lexists(output):
+        raise FileExistsError(output)
+    _, info = _archive_repository_info(args.source)
+    common = Path(info('--path-format=absolute', '--git-common-dir'))
+    bare = info('--is-bare-repository')
+    if bare not in ('true', 'false'):
+        raise ValueError('Cannot identify the source repository root')
+    worktree = common if bare == 'true' else Path(info('--path-format=absolute', '--show-toplevel'))
+    runtime = args.runtime.absolute()
+    resolved_output = output.resolve(strict=False)
+    for input_root in (worktree, common, runtime):
+        _ordinary_directory_path(input_root)
+        if resolved_output.is_relative_to(input_root.resolve(strict=True)):
+            raise ValueError('Output must be outside the source repository and runtime')
+    staging_parent = _ordinary_directory_path(output.parent, missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".orche-build-", dir=staging_parent) as stage:
         stage = Path(stage)
         archive = stage / "source.tar"
         source = stage / "source"
@@ -517,6 +678,7 @@ def main() -> None:
             observed_paths = {path.relative_to(source).as_posix() for path in source.rglob("*")}
             if observed_paths != expected_paths:
                 raise ValueError("Extracted source paths differ from the admitted archive")
+        _verify_supplier_transport(source)
         build(source, args.runtime, args.output, **options)
 
 

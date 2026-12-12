@@ -32,6 +32,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CANON_MODULE = REPO_ROOT / "scripts" / "universal-hooks" / "scripts" / "workitem_sentinels.py"
 CANON_ADAPTER = REPO_ROOT / "scripts" / "universal-hooks" / "scripts" / "check-work-items-archival-stop.py"
@@ -911,6 +913,90 @@ class TestG16T18HookCommonCurrentTurnOwnership(unittest.TestCase):
                     capture_output=True, text=True, cwd=str(REPO_ROOT),
                 )
                 self.assertEqual(result.returncode, 0, f"{suite} failed:\n{result.stdout}\n{result.stderr}")
+
+
+@pytest.mark.parametrize(
+    "stage, target",
+    [
+        ("repository", "--is-inside-work-tree"),
+        ("active", "HEAD:work-items/active"),
+        ("archive", "HEAD:work-items/archive"),
+        ("archive", "HEAD:work-items/archive/2026-06"),
+    ],
+)
+def test_git_timeout_reports_incomplete_coverage_and_keeps_positive_disk_findings(
+    tmp_path, monkeypatch, stage, target
+):
+    root = tmp_path
+    assert _git(root, "init", "-q").returncode == 0
+    active = root / "work-items" / "active" / "both"
+    active.mkdir(parents=True)
+    (active / "status.md").write_text("status: closed", encoding="utf-8")
+    (root / "work-items" / "archive" / "both").mkdir(parents=True)
+    month = root / "work-items" / "archive" / "2026-06" / "committed"
+    month.mkdir(parents=True)
+    (month / "status.md").write_text("status: closed", encoding="utf-8")
+    previous = root / "work-items" / "archive" / "2026-05" / "head-only"
+    previous.mkdir(parents=True)
+    (previous / "status.md").write_text("status: closed", encoding="utf-8")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test")
+    commit_all(root, "baseline", "2026-06-01T00:00:00Z")
+    (previous / "status.md").unlink()
+    previous.rmdir()
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if target in args:
+            raise subprocess.TimeoutExpired(args, 15)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(sentinels.subprocess, "run", run)
+    ctx = sentinels.build_context(str(root))
+    findings = {f.id: f for f in sentinels.evaluate_all(ctx)}
+    assert findings["SEN-GIT-TIMEOUT"].severity == sentinels.NOTICE
+    assert stage in findings["SEN-GIT-TIMEOUT"].message
+    assert "incomplete Git coverage" in findings["SEN-1"].message
+    assert "archive copy at: both" in findings["SEN-1"].message
+    if target == "HEAD:work-items/archive/2026-06":
+        assert sentinels.resolve_slug_locations(ctx, "head-only")["archive"] == [
+            "HEAD:work-items/archive/2026-05/head-only"
+        ]
+    assert "status text claims completion" in findings["SEN-0"].message
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_actual_absence_remains_normal_disk_only_coverage(tmp_path, committed):
+    assert _git(tmp_path, "init", "-q").returncode == 0
+    if committed:
+        (tmp_path / "readme.txt").write_text("No work item tree.", encoding="utf-8")
+        _git(tmp_path, "config", "user.email", "test@example.com")
+        _git(tmp_path, "config", "user.name", "Test")
+        commit_all(tmp_path, "baseline", "2026-06-01T00:00:00Z")
+    (tmp_path / "work-items" / "active").mkdir(parents=True)
+    ctx = sentinels.build_context(str(tmp_path))
+    assert ctx["legs"] == "disk"
+    assert sentinels.evaluate_all(ctx) == []
+
+
+def test_incomplete_archive_coverage_cannot_allege_missing_child(tmp_path, monkeypatch):
+    assert _git(tmp_path, "init", "-q").returncode == 0
+    (tmp_path / "work-items" / "active").mkdir(parents=True)
+    epic = tmp_path / "work-items" / "epics" / "archive" / "2026-06" / "project.md"
+    epic.parent.mkdir(parents=True)
+    epic.write_text("---\nstatus: closed\n---\n## Children\n- child (closed)\n", encoding="utf-8")
+    ctx = sentinels.build_context(str(tmp_path))
+    assert "unresolved current child" in sentinels.evaluate_all(ctx)[0].message
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if "HEAD:work-items/archive" in args:
+            raise subprocess.TimeoutExpired(args, 15)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(sentinels.subprocess, "run", run)
+    ctx = sentinels.build_context(str(tmp_path))
+    assert [f.id for f in sentinels.evaluate_all(ctx)] == ["SEN-GIT-TIMEOUT"]
 
 
 if __name__ == "__main__":

@@ -18,7 +18,15 @@ class SelectedPriorReceivingTests(unittest.TestCase):
         cls.guard = next(n for n in ast.walk(install) if isinstance(n, ast.If)
             and any(isinstance(c, ast.Assign) and any(isinstance(t, ast.Name)
                 and t.id == "previous_record" for t in c.targets) for c in n.body))
-        cls.guard_code = compile(ast.Module(body=[cls.guard], type_ignores=[]), str(SOURCE), "exec")
+        payload_path = next(
+            n for n in cls.tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_provider_payload_path"
+        )
+        cls.guard_code = compile(
+            ast.Module(body=[payload_path, cls.guard], type_ignores=[]),
+            str(SOURCE),
+            "exec",
+        )
         cls.install = install
 
     def scope(self, *, files=None, configs=None, selected=(), observed=None):
@@ -29,6 +37,7 @@ class SelectedPriorReceivingTests(unittest.TestCase):
         return dict(ownership_before="{}", root=ROOT, provider="claude", mode="global",
             transaction=NS(_expected={anchor: current}, enabled=True), mutable_anchor=anchor,
             canonical_plan=NS(lead_receipt=None), canonical_skills_target=anchor / "skills",
+            payload_owners=(),  # All observed paths use the ordinary fixture anchor.
             _provider_ownership_module=lambda root: NS(decode_record=lambda *a: record),
             _provider_configuration_module=lambda root: NS(block_digest=lambda *a: "modified"),
             _selected_lead_prior_files=Mock(return_value={}),

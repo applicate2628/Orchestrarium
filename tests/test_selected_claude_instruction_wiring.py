@@ -198,6 +198,10 @@ class SelectedClaudeInstructionWiringTests(unittest.TestCase):
 
     def test_finalizer_requires_complete_outcomes_and_merges_through_existing_codec(self):
         final = self.fn("_record_selected_provider_receipt")
+        self.assertEqual(
+            shape(final.body[0]),
+            shape(ast.parse("owner, transaction = batch.owner, batch.owner.transaction").body[0]),
+        )
         guard = self.guard(final, "not transaction.enabled or set(batch.received) != set(batch.items)")
         self.assertIsInstance(guard.body[0], ast.Raise)
         collect = self.one(final, "_fresh_provider_receipt_files")
@@ -211,14 +215,14 @@ class SelectedClaudeInstructionWiringTests(unittest.TestCase):
         self.assertIsInstance(conflict.body[0], ast.Raise)
         self.require(conflict, '_selected_error(batch.provider, "receipt outcome conflict", invalid=True)')
         self.assertLess(plan.lineno, conflict.lineno)
-        for name in ("_serialize_receipt_delta", "create_file", "replace_exact_file"):
+        for name in ("_serialize_receipt_delta", "create_file", "_publish_bound_provider_receipt"):
             self.assertLess(conflict.end_lineno, self.one(final, name).lineno)
         self.assertEqual(calls(final, "dumps"), [])
         self.require(final, "batch.payload")
         checks = calls(final, "_assert_selected_replacement")
         self.assertEqual(len(checks), 2)
         self.assertLess(checks[0].lineno, collect.lineno)
-        self.assertGreater(checks[1].lineno, self.one(final, "replace_exact_file").lineno)
+        self.assertGreater(checks[1].lineno, self.one(final, "_publish_bound_provider_receipt").lineno)
 
     def test_receipt_absence_requires_fresh_witness_existing_requires_bound_exact_writer(self):
         final = self.fn("_record_selected_provider_receipt")
@@ -232,19 +236,66 @@ class SelectedClaudeInstructionWiringTests(unittest.TestCase):
         self.assertIsInstance(count.body[0], ast.Raise)
         self.assertGreater(count.lineno, create.lineno)
         existing = ast.Module(body=absent.orelse, type_ignores=[])
-        self.require(existing, "owner._assert_bound_file(batch.receipt, batch.receipt_node, batch.receipt_parents) != batch.receipt_before")
-        changed = self.guard(existing, "payload != batch.receipt_before")
-        replace = self.one(changed, "replace_exact_file")
-        self.require(replace, "hashlib.sha256(batch.receipt_before).hexdigest()")
-        self.assertLess(self.one(existing, "_assert_bound_file").lineno, replace.lineno)
-        self.assertEqual(calls(final, "replace_file_atomic"), [])
-        readback = [node for node in final.body if isinstance(node, ast.If)
-                    and contains(node.test, "batch.receipt_node is None")][-1]
-        self.require(readback, "actual")
-        self.require(readback, "owner._assert_fresh_file(created[0])")
-        self.require(readback, "owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)")
-        self.require(final.body[-1], "actual != payload")
-        self.assertGreater(calls(final, "_assert_fresh_file")[-1].lineno, replace.lineno)
+        publish = self.one(existing, "_publish_bound_provider_receipt")
+        self.assertEqual(
+            ast.unparse(existing.body[0]),
+            "receipt_after = _publish_bound_provider_receipt(owner, batch.receipt, "
+            "batch.receipt_node, batch.receipt_parents, batch.receipt_before, payload)",
+        )
+        self.assertEqual(calls(existing, "create_file"), [])
+        writer = self.fn("_publish_bound_provider_receipt")
+        bound_test = "owner._assert_bound_file(receipt, node, parents) != before"
+        bound = self.guard(writer, bound_test)
+        self.assertIn(bound, writer.body)
+        self.assertEqual(shape(bound.test), shape(expression(bound_test)))
+        self.assertIsInstance(bound.body[0], ast.Raise)
+        self.require(bound.body[0], 'ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt preimage")')
+        changed = self.guard(writer, "payload != before")
+        self.assertIn(changed, writer.body)
+        self.assertEqual(shape(changed.test), shape(expression("payload != before")))
+        self.assertEqual(changed.orelse, [])
+        replace = self.one(writer, "replace_exact_file")
+        self.assertIs(changed.body[0].value, replace)
+        self.require(
+            replace,
+            "owner.replace_exact_file(receipt.relative_to(owner.anchor), "
+            "hashlib.sha256(before).hexdigest(), payload)",
+        )
+        self.assertLess(bound.end_lineno, changed.lineno)
+        self.assertEqual(
+            ast.unparse(writer.body[-1]),
+            "return _admitted_mutation_image(owner.transaction, receipt).get(receipt)",
+        )
+        self.assertGreater(writer.body[-1].lineno, changed.end_lineno)
+        self.assertEqual(calls(writer, "create_file"), [])
+        self.assertEqual(calls(final, "replace_exact_file"), [])
+        for scope in (final, writer):
+            self.assertEqual(calls(scope, "replace_file_atomic"), [])
+        readback = final.body[-2]
+        self.assertIsInstance(readback, ast.If)
+        self.assertEqual(shape(readback.test), shape(expression("batch.receipt_node is None")))
+        self.assertEqual(
+            shape(readback.body[-1]),
+            shape(ast.parse("actual = owner._assert_fresh_file(created[0])").body[0]),
+        )
+        self.assertEqual(
+            shape(readback.orelse[-1]),
+            shape(ast.parse(
+                "actual = owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)"
+            ).body[0]),
+        )
+        self.assertEqual(
+            shape(final.body[-1]),
+            shape(ast.parse(
+                'if actual != payload: raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")'
+            ).body[0]),
+        )
+        rechecks = [call for call in calls(final, "_assert_fresh_file")
+                    if contains(call, "owner._assert_fresh_file(witness)")]
+        self.assertEqual(len(rechecks), 2)
+        self.assertLess(publish.lineno, rechecks[-1].lineno)
+        self.assertLess(rechecks[-1].lineno, readback.lineno)
+        self.assertGreater(calls(final, "_assert_fresh_file")[-1].lineno, publish.lineno)
 
     def test_absent_receipt_uses_parent_preimage_without_readonly_leaf_registration(self):
         prepare = self.fn("_prepare_selected_provider_updates")

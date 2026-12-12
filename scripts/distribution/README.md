@@ -3,7 +3,7 @@
 The optional builder packages the existing installers and an independently
 qualified standalone CPython runtime. It does not fetch Python, run a package
 manager, activate a provider, or install either client. The ordinary source
-installer is unchanged and does not require this bundle.
+installer does not require this bundle.
 
 ## SDK integration boundary
 
@@ -63,7 +63,25 @@ Ordinary source installs do not use these notice trees.
 
 Invoke the local builder with --runtime, --runtime-evidence, --target, --release,
 and --output. Prepare all inputs independently before assembly. The destination
-must be new, and no operation changes the existing source or runtime inputs.
+must be new, and assembly does not change the source or runtime inputs.
+
+For an exact release build, pass `--source REPOSITORY` and
+`--source-commit FULL_COMMIT_ID`. Use the same admitted commit, runtime evidence
+and optional native-component pins on all hosts. The builder uses the local
+Git object database, not the working tree. It honors committed export
+attributes, excludes machine-local Git configuration, replacement refs and
+attributes, and refuses export substitutions on included files. Use trusted,
+settled object storage, including any alternates. A missing commit, invalid
+archive or mismatched provider projection stops the build before it creates
+the bundle.
+
+Use an output path outside the source repository and runtime. Windows and
+macOS archive checks reject pathname aliases before extraction, including
+canonical Unicode aliases on macOS. With `--source-commit`, [the builder](build.py)
+creates a temporary source archive on the output volume. Use ordinary local
+storage that supports hard links. `--output` names the new bundle directory,
+not an archive. Git resolves the repository containing the `--source` path.
+Omit `--source-commit` only for directory-based development assembly.
 
 Launch the bundle with its generated shell or PowerShell entry. The launcher
 checks bundle-relative identity and evidence consistency before passing arguments
@@ -72,6 +90,36 @@ an argument sequence without a shell, waits, and returns the child exit status.
 Applying an installation requires explicit
 --retain-to ABSOLUTE_DIRECTORY or --permanent-runtime; retain the selected
 interpreter while installed hooks reference it.
+A read-only request (including help, client listing and explicitly selected
+lifecycle previews) needs no runtime lifetime and never creates a retained
+copy, even when given a retention destination. Invalid installer arguments are
+reported before retention or dispatch. An interactive menu can apply after preview and still requires
+an explicit runtime lifetime. For shared-hook previews, use
+--permanent-runtime as described below.
+
+### Detached payload seal
+
+After the build, before launching its interpreter, run
+`python -B scripts/distribution/build.py seal-payload BUNDLE` from a trusted
+source checkout. Save standard output as bytes in a detached file outside
+the bundle. Bind the exact source commit and seal's SHA-256 to the release
+record. Give the receiver the expected digest through an independently
+trusted channel, not from the received seal itself.
+
+On the receiving host, run `python -B scripts/distribution/build.py
+verify-payload BUNDLE SEAL EXPECTED_SHA256` from an independently admitted
+verifier checkout. Check the transferred bundle and any retained copy
+separately, before activation. Use settled, exclusively controlled storage:
+this verifies whole-tree payload equality without running bundle code or
+modifying it, not ownership permissions, alternate data streams or protection
+from concurrent writers. Regular members and the detached seal must be direct
+single-link files; internal POSIX symbolic links are checked by their link text.
+Use `-B` for the interpreter during retention so Python caches cannot change
+the verified payload.
+
+A matching seal does not establish publisher identity, runtime or client
+trust, permission to activate, recovery after interruption, or a successful
+native installation.
 
 ### Optional Windows x64 publication matcher
 
@@ -97,57 +145,33 @@ dependency license evidence, or actual activation. Release qualification must
 establish the executable and its applicable notices independently. The
 existing stock hook registration and Python runtime lifetime do not change.
 
-### Exact Supplier source
+### Optional Windows x64 private retention
 
-For release production, pass `--source REPOSITORY --source-commit FULL_COMMIT_ID`
-to the existing build command. Use the same independently admitted commit, runtime
-evidence and optional native component pins on every host. The existing
-unqualified directory input remains available for development builds.
+A Windows x64 build may include an independently qualified retained-copy module
+and its notices. Supply all four producer inputs: `--retained-copy FILE`,
+`--retained-copy-sha256 SHA256`, `--retained-copy-notices FILE`, and
+`--retained-copy-notices-sha256 SHA256`. Manifest version 6 binds the selected
+copy component. Without it, the ordinary version 3 and matcher version 4
+formats and retention commands stay unchanged.
 
-The Supplier exports that exact commit with Git from the local object database,
-not from the checkout. It retains committed export attributes while excluding
-machine-local checkout, Git configuration, replacement refs and attributes.
-Untracked and dirty files are not release inputs. A missing commit or invalid
-archive stops the operation before bundle creation. A standalone exact source
-archive can be created with `build.py archive-source REPOSITORY FULL_COMMIT_ID
-NEW_TAR_PATH` on ordinary local storage with hard-link support. The output
-path must not exist. Git resolves the supplied path to its containing repository.
-Use a trusted, settled local object database, including any configured object
-alternates; this operation does not audit hostile or concurrently writable
-object storage. Export substitutions on included files are refused because
-their expansion can vary without changing the commit. Builds targeting or running
-on Windows or macOS reject pathname aliases before extraction; macOS comparison
-also accounts for canonical Unicode spellings. Linux-only builds do not apply
-these case-insensitive checks. Record the exact
-commit and detached payload seal digest
-together in the release record. Source admission does not admit a runtime or
-native client trust.
+The optional launcher operation is separate from installation:
 
-## Detached full-payload seal
+```powershell
+.\orche.ps1 --retain-private-slot PREPARATION_NEW_DIR RECEIVER_NEW_DIR DETACHED_SEAL EXPECTED_SHA256
+```
 
-After building the completed release and before running its interpreter, emit
-the exact payload inventory with `python -B scripts/distribution/build.py
-seal-payload BUNDLE_DIRECTORY`. Capture stdout as bytes into a detached file,
-outside the bundle directory. Bind its SHA-256 to the published release record;
-reading a checksum from the same untrusted transport does not establish this
-identity.
-
-On the receiving host, use an independently admitted verifier checkout and run
-`python -B scripts/distribution/build.py verify-payload LOCAL_DIRECTORY
-DETACHED_SEAL EXPECTED_SHA256`. Verify both the received bundle and, separately,
-any settled retained copy before activation. Verification does not load code
-from the selected directory or change it. Use exclusive owner-controlled
-storage: this is a readback of settled contents, not a lock or a live writer
-guard, ACL or alternate-data-stream validation. Regular members and the detached
-seal must be direct single-link files; supported internal POSIX symlinks are
-bound by their link text rather than followed by the inventory. Start any
-interpreter used during retention with `-B`; generated caches
-would otherwise change the tree. A seal containing caches from prior runs is not
-a seal of the freshly produced artifact. Do not hide these differences.
-
-A passing seal is evidence of exact whole-tree equality to the independently
-pinned inventory, not provider trust, approval to activate, interrupted-install
-recovery, or proof that an installed client consumed the release.
+All three path arguments must be ordinary absolute Windows drive paths on
+direct local volumes. Universal Naming Convention (UNC) paths, mapped drives
+and substituted drives are not accepted. The preparation and receiver
+directories must be absent, on two distinct supported local volumes, and
+under existing private parents owned by the current user outside the original
+bundle. The detached seal must be an ordinary file on a direct local drive;
+it does not need a third volume. Use the independently received expected
+digest, as above. The operation creates a verified retained copy without moving the
+original bundle, installing a pack, or registering hooks. It accepts no
+installer options. Preserve any reported incomplete private attempt for
+diagnosis. An isolated source fixture is not native qualification for the
+exact assembled bundle or a working profile.
 
 ## Shared Codex hook file
 
@@ -225,115 +249,31 @@ and [Applying Design by Contract](https://www.kth.se/social/files/59526bfb56be5b
 describes a way to explore longer operation sequences if focused probes cease
 to cover the risk; it is not a dependency of this installer.
 
-### Interrupted shared registration update
-
-The current installer replaces the registration and its neighboring inventory
-separately. Exception rollback by the existing installation transaction is not
-a crash guarantee. A process stop after the registration write can leave new
-registration bytes beside the old inventory. A normal retry then refuses the
-mismatch; it cannot infer that it owns the new registration. Preserve both
-files and the retained releases. Do not regenerate the sidecar from a
-mismatched current registration or infer ownership from valid hook rows.
-
-The minimum restart-recovery contract for this operation is exact rollback,
-then fresh validation and apply through the same installer:
-
-- Before either write, reserve a durable witness under the producing host's
-  protected installation owner. Bind complete before-image bytes and intended
-  digests for both files, exact physical storage and alias chain, target and
-  predecessor releases, and the authorized selected scope. The synchronized
-  folder or a matching filename/hash alone cannot provide this authority.
-- After restart, accept only an exact qualified persist boundary from the
-  bound operation. Check both complete files and the same storage and
-  ownership witnesses again before mutation. Any unknown result, foreign row
-  or object/alias drift holds only this operation and preserves its evidence.
-- Keep the preimage protected through recovery and verify rollback of both
-  files. Before reapplying, run the ordinary package, target and native trust
-  checks afresh. No recovery record authorizes a broader update or trust.
-- Qualify abrupt stop before either write, between the writes, and before
-  transaction commit. Include an independently edited foreign handler, a
-  byte-equal file or directory substitution, and linked-target retargeting.
-  Neither before-image proof nor caller serialization hides a mixed image
-  from native readers that do not participate in the transaction.
-
-No durable recovery owner is implemented for this path. The isolated
-[restart witness](../../tests/test_hot_ship_restart.py) covers real Windows file
-replacement, process termination between the writes, refusal on a mixed state,
-and preservation of a separately edited foreign registration. Its simulated
-Codex check is not proof of native trust, cross-host synchronization or power
-loss recovery.
-
-A future one-pointer activation can avoid rewriting the two files only after
-a separately installed and natively trusted stable registration/inventory
-pair delegates to a versioned release selector. The pointer operation must
-be native-atomic at the qualified local storage boundary and every dispatch
-must resolve and validate one complete admitted release before executing it.
-The current retained launcher and literal predecessor catalog do not supply
-that selector or delegate native trust. A stable entry must never authorize
-an arbitrary pointed-to runtime. Initial migration, per-host trust and
-cross-host synchronization remain separate acceptance steps.
-
 ## Terms and abbreviations
 
 - CPython: the reference implementation of the Python interpreter.
+- NTFS: New Technology File System, a native Windows filesystem.
+- SHA-256: the 256-bit Secure Hash Algorithm used for content digests.
 
-### HOT SHIP activation acceptance
+### Optional Windows x64 hotfix journal asset
 
-**Invariant.** For a supported consumer with an admitted active generation,
-each operation uses one complete verified generation. An update that is
-refused or interrupted cannot make a partial candidate visible or invalidate
-the prior admitted generation. Operations started before replacement may
-finish against the prior generation. Missing or untrusted active data must
-not execute. Measure this at the actual consumer, not only after installer
-restart.
+The stock release builder accepts an independently qualified release
+asset directory and its pinned build record using
+`--journal-assets` and `--journal-build-sha256`. Bundle schema 7 protects
+the capability's fixed names, exact DLL and notices digests, ABI
+version, and the build record for the exact admitted Cargo sources
+and lock file. Existing bundles and other targets do not need these
+arguments. The ordinary retained assembler copies and revalidates
+the same files. This checks local consistency; it is not publisher
+authentication.
 
-**First tranche.** Restrict scope to one host, existing retained bundles and
-one hook surface with unchanged event, matcher, arguments and output schema.
-Reuse the distribution launcher's retained assembly verification and the
-shared-hook installer's target and ownership checks. Verify the staged
-bundle's complete existing manifest and bind the selected generation to its
-independently admitted identity; the mutable activation record is a selector,
-never admission evidence. Publish the decision only on qualified host-local
-storage under the existing installer owner. A consumer must bind the chosen
-immutable generation once, before execution, and keep it available through
-completion. Keep predecessor generations until no reader can hold them. Do
-not switch shared hook registration or inventory as part of a hot activation.
-Changes to the stable entry itself remain ordinary, explicitly approved
-native transitions; initial migration is not covered by the guarantee.
-
-**Native compatibility gate.** [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
-requires review of exact non-managed definitions. Its documentation also
-requires a new review when a bundled plugin script changes without a
-definition change. The current installer can stage and validate retained
-bundles but has no native trust admission contract for executable payloads
-selected behind a stable user hook. An unchanged hook hash, CLI output, or
-successful fixture invocation is not such evidence. Do not ship a new
-executable dispatcher route until the target Codex surface has a supported
-trust contract that covers this behavior, or the provider approves the exact
-candidate through its ordinary review path. If that cannot coexist with old
-continuity, keep ordinary updates for executable changes. A smaller eligible
-first slice is strictly declarative, non-executable content that the admitted
-hook explicitly treats as data and validates; do not include capability,
-publication-policy or trust changes in that slice.
-
-**Falsification.** Extend the isolated restart witness with a long-lived
-consumer holding A, and separately start fresh consumers at four acknowledged
-barriers: before candidate verification, after stage, immediately before
-activation, and immediately after qualified pointer replacement. Terminate
-only the test installer child at each barrier. An operation reports the full
-manifest identity and observations across two distinct resources, not just
-exit code; it must report all A or all B, never a mixed pair. After replacement
-a fresh reader sees B while the held reader still sees A; after verified
-rollback a fresh reader sees A. Rejected candidate, collision with an existing
-generation, moved storage and stale competing installer leave A eligible.
-Qualify persistence and OS replacement semantics separately from the
-process-stop witness; do not claim cross-host synchronization.
-
-For native acceptance, use a never-live isolated profile and inert A/B
-sentinels through the exact supported Codex client, with hooks reviewed in
-the native interface. Confirm an unreviewed or refused candidate never emits
-B and cannot interrupt A, confirm a normally admitted B emits B, and compare
-the native trust statuses and actual activation observations before and after
-the transition. A simulated check or B running merely because the registration
-was unchanged is insufficient. Do not attempt this profile test without the
-needed approvals; the present tranche is a test design, not a trust result.
+With that optional asset, the retained Windows launcher uses the Rust
+journal for a mutating selected Codex skill update
+(`--global --update-owned-skill NAME`). The selected installer alone
+publishes the file and its two receipts and confirms their readback
+before requesting Commit. Preview and an already-current selection do
+not start a journal. Older bundles and other installer operations use
+the existing transaction without this optional native capability.
+If acknowledgment is uncertain, confirmed originals and the journal
+remain available for diagnosis; do not retry blindly. A later preview
+reports current bytes, not settlement of an earlier operation.

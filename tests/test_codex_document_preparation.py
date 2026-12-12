@@ -36,7 +36,7 @@ class CodexDocumentPreparationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tree = ast.parse(SOURCE.read_bytes())
-        names = {"_prepare_codex_agents", "_merge_codex_agents", "_render_codex_document", "_codex_document_payload", "_codex_instruction_pack", "_warn_codex_project_budget"}
+        names = {"_prepare_codex_agents", "_merge_codex_agents", "_render_codex_document", "_codex_document_payload", "_codex_instruction_pack", "_warn_codex_project_budget", "_write_document_outcomes"}
         nodes = [n for n in cls.tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in names]
         if {n.name for n in nodes} != names:
@@ -229,7 +229,7 @@ class CodexDocumentPreparationTests(unittest.TestCase):
         self.assertEqual(plan.changes, ())
         self.assertEqual(self.writes, [])
 
-    def test_wrapper_prepares_once_returns_none_and_preserves_written_bytes(self):
+    def test_wrapper_prepares_once_without_rewriting_equal_bytes(self):
         self.existing = "\ufeffPrefix 😀\r\n" + self.pack.rstrip("\n") + "\rTail\n"
         spy = Mock(wraps=self.prepare)
         self.scope["_prepare_codex_agents"] = spy
@@ -237,13 +237,8 @@ class CodexDocumentPreparationTests(unittest.TestCase):
         spy.assert_called_once_with(self.root, self.source, self.target,
                                     mutable_owner=self.owner, project_scope=True, prefer_global=False)
         self.adapter.assert_called_once()
-        self.assertEqual(len(self.writes), 1)
-        target, content, owner = self.writes[0]
-        self.assertEqual(target, self.target)
-        self.assertIs(owner, self.owner)
-        self.assertEqual(content.encode("utf-8"), self.existing.encode("utf-8"))
-        self.assertEqual(self.events[-1], ("write", str(self.target)))
-        self.assertIn(str(len(content.encode("utf-8"))) + " UTF-8 bytes", output)
+        self.assertEqual(self.writes, [])
+        self.assertIn(str(len(self.existing.encode("utf-8"))) + " UTF-8 bytes", output)
         self.assertIn("WARNING: standalone project instruction budget", output)
 
     def test_dry_run_still_prepares_once_but_never_writes(self):

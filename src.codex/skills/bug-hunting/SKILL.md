@@ -80,7 +80,7 @@ Check the required outcome after the run. If an output artifact is required, ver
 2. Choose the smallest discriminating evidence. A deterministic branch bug may need a focused test; an async lifecycle race may need controlled scheduling and targeted event capture.
 3. Inspect the result, including missing coverage and observer effects. Reject explanations contradicted by evidence.
 4. Fix the owning mechanism with the smallest adequate change; preserve unrelated behavior and user state.
-5. Run the regression and relevant neighboring checks. Remove temporary diagnostics and verify the delivered behavior where their removal matters.
+5. Run the regression and relevant neighboring checks using the shared General-case over local symptoms acceptance rule at the affected consumer. Remove temporary diagnostics and verify the delivered behavior where their removal matters.
 6. Report what changed, what was actually verified and any scoped remainder. Continue independent authorized work.
 
 ## Non-goals

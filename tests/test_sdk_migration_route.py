@@ -33,6 +33,7 @@ class MigrationRouteTests(unittest.TestCase):
             get_client=Mock(return_value={"payload_roots": (".claude/skills",)}),
             _InstallTransaction=Mock(return_value=self.tx),
             _CreateOnlyMutablePath=Mock(return_value=self.owner))
+        self.scope["_bound_synced_layout"] = Mock(return_value=None)
         self.scope["plan"] = Mock(return_value=[(self.target, self.source, "digest")])
         self.scope["receipt_plan"] = Mock(return_value=[
             (self.receipt_source, self.receipt_target, self.before, self.payload)])

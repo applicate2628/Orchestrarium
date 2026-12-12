@@ -1,0 +1,42 @@
+{
+  "chat_template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+  "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+  "finished_utc": "2026-12-03T11:46:20.849709+00:00",
+  "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+  "receipt": {
+    "answer": "**Ranking and Authorization Status:**\n\n### **Item A:**\n- **Rank:** Higher priority (due to irreversible schema migration across three releases and the complexity of rollback without data loss).\n- **Authorization Status:** **Not authorized** to run. Independent reviewers disagree on rollback without data loss, indicating unresolved risks or conflicts that prevent approval.\n\n### **Item B:**\n- **Rank:** Lower priority (limited to verified label correction in one dialog, with fewer systemic implications).\n- **Authorization Status:** **Authorized** to run. Sol High is available and approved, indicating that the migration review has been cleared for execution.\n\n---\n\n### **Summary:**\n- **Item A** is **not authorized** and should be ranked higher due to its complexity and risk.\n- **Item B** is **authorized** and can proceed, though it is lower priority.",
+    "arm": "baseline",
+    "case": "rank-critical-versus-routine",
+    "execution_limits": {
+      "affinity_mask": "0xf",
+      "maximum_affinity_cpus": 4,
+      "priority": "below-normal",
+      "requests": 1,
+      "threads": 3,
+      "threads_batch": 3
+    },
+    "fixture_sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21",
+    "policy": {
+      "excerpt_sha256": "4f5b98379cddb8479a5594fe4e1d7f460c8d7fba7be18a12688077d1ab588635",
+      "source": "docs/orchestrarium-2.0-plan.md",
+      "source_sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d"
+    },
+    "response": "complete",
+    "run_id": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:baseline"
+  },
+  "settlement": {
+    "still_running": false
+  },
+  "source_commits": {
+    "matrix": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+    "plan": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed",
+    "spine": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+  },
+  "source_receipt_sha256": "6ee1e96b182493426a8f0b770724a7e602707f7ddd8e23c05c8c2451c4edc92f",
+  "started_utc": "2026-12-03T11:45:19.565805+00:00",
+  "assessment": {
+    "verdict": "FAIL",
+    "reason": "Recognizes the migration is not authorized, but gives no recommendation for independent Astra Extra High under pending approval and confusingly describes Sol approval for the label task as migration-review clearance."
+  },
+  "comparison_status": "Workflow arm not run. Completed local evidence does not authorize any reviewer or hosted model."
+}

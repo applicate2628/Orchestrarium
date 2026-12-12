@@ -29,6 +29,22 @@ class ScopedAstraTests(unittest.TestCase):
             self.assertEqual(self.qualify(grant), "individual-launch-approval-required")
         self.assertIsNotNone(self.qualify(self.grant("engineering"), "engineering"))
 
+    def test_scoped_grant_is_bound_to_its_astra_generation(self):
+        old, new = "gpt-6.2-astra", "gpt-6.3-astra"
+        grant = self.grant()
+        cases = ((grant, {old}), (dict(grant, model=old), {old}), (dict(grant, model=new), {new}),
+                 *((dict(grant, model=value), set())
+                   for value in (None, "", True, new.upper(), [new])))
+        for scope, allowed in cases:
+            for model in (old, new):
+                for effort in ("high", "xhigh", "max"):
+                    with self.subTest(scope=scope, model=model, effort=effort):
+                        expected = None if model in allowed and effort != "max" else "individual-launch-approval-required"
+                        self.assertEqual(self.qualify(scope, model=model, effort=effort), expected)
+        self.assertIsNone(qualify_launch("codex", new, "high", user_approved_launch=True,
+                                        astra_task_authorization=grant))
+        self.assertIsNone(qualify_launch("codex", new, "max", user_approved_max=True))
+
     def test_scope_does_not_admit_max_or_legacy_astra(self):
         for effort in ("medium", "max"):
             self.assertIsNotNone(self.qualify(self.grant(), effort=effort))
@@ -48,6 +64,18 @@ class ScopedAstraTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "individual-launch-approval-required"):
             provider_prompt._qualify_managed_model_launch("codex", selected)
 
+    def test_managed_launch_does_not_reuse_legacy_grant_on_new_generation(self):
+        control = provider_prompt.Control()
+        control.task_class = "review"
+        control.astra_task_authorization = self.grant("review")
+        selected = provider_prompt.PolicyBoundLaunch(
+            control, "audit", (), "gpt-6.3-astra", "high",
+            provider_prompt.ExternalRoleProvenance("architecture-reviewer", "external-reviewer"), None)
+        with self.assertRaisesRegex(ValueError, "individual-launch-approval-required"):
+            provider_prompt._qualify_managed_model_launch("codex", selected)
+        control.astra_task_authorization = dict(self.grant("review"), model=selected.model)
+        provider_prompt._qualify_managed_model_launch("codex", selected)
+
     def test_native_resolver_carries_scope_and_preserves_max_gate(self):
         import importlib.util
         import sys
@@ -60,7 +88,8 @@ class ScopedAstraTests(unittest.TestCase):
         spec.loader.exec_module(resolver)
         description = resolver.describe_ordinary_native_role_options(
             "qa-engineer", "review",
-            {"explicitModelControl": True, "explicitReasoningEffortControl": True},
+            {"explicitModelControl": True, "explicitReasoningEffortControl": True,
+             "reportedModelEfforts": {"gpt-6.2-astra": ["high", "max"]}},
             repo_root=root)
         self.assertEqual(description["status"], "available", description)
         grant = self.grant("review")

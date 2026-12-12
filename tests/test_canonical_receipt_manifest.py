@@ -293,12 +293,63 @@ for name, digest in plan.nonlead_expected:
         self.assertEqual(ast.dump(loop), ast.dump(expected))
         calls = _calls(self.apply, "_admitted_tree_manifest")
         self.assertEqual(len(calls), 1)
-        for name in ("_stage_tree_manifest", "_admitted_mutation_image",
-                     "_image_file_bytes"):
+        for name in ("_stage_tree_manifest", "_admitted_mutation_image"):
             self.assertEqual(_calls(self.apply, name), [])
         container = next(n for n in ast.walk(self.apply)
                          if isinstance(n, ast.If) and loop in n.body)
         self.assertEqual(ast.unparse(container.test), "not owner.dry_run")
+        self.assertEqual(_calls(loop, "_image_file_bytes"), [])
+
+        # Only the selected file effect can read a witnessed, unstaged source.
+        skill_loop = next(n for n in self.apply.body if isinstance(n, ast.For)
+                          and ast.unparse(n.iter) == "plan.skills")
+        managed = next(n for n in skill_loop.body if isinstance(n, ast.If)
+                       and ast.unparse(n.test) == "skill.managed_before is not None")
+        selection = next(n for n in managed.body if isinstance(n, ast.For)
+                         and ast.unparse(n.iter) == "skill.selection")
+        bindings = [n for n in ast.walk(self.apply) if isinstance(n, ast.Assign)
+                    and any(ast.unparse(t) == "source_nodes" for t in n.targets)]
+        self.assertEqual([ast.unparse(n) for n in bindings], [
+            "source_nodes = dict(skill.source_witnesses) if plan.stage is None else None",
+        ])
+        self.assertIn(bindings[0], managed.body)
+        self.assertLess(bindings[0].lineno, selection.lineno)
+        selected = ast.parse("""
+for relative, value in skill.selection:
+    if value == "directory" or before.get(relative) == value:
+        continue
+    _assert_canonical_member_state(skill, target / skill.name, after=False, transaction=owner.transaction)
+    member = relative_root / relative
+    if value is None:
+        if before.get(relative) != "directory":
+            owner.remove_exact_file(member, before[relative])
+    else:
+        source = skill.source / relative
+        payload = (source.read_bytes() if source_nodes is None else
+                   _InstallTransaction._image_file_bytes(source, source_nodes.get(source)))
+        if relative in before:
+            owner.migrate_exact_file(member, before[relative], payload, retention_parent=target_relative.parent)
+        else:
+            owner.create_file(member, payload)
+""").body[0]
+        self.assertEqual(ast.dump(selection), ast.dump(selected))
+        self.assertEqual(_calls(self.apply, "_image_file_bytes"),
+                         _calls(selection, "_image_file_bytes"))
+
+        transaction = next(n for n in self.tree.body if isinstance(n, ast.ClassDef)
+                           and n.name == "_InstallTransaction")
+        reader = _function(transaction, "_image_file_bytes")
+        checked_read = ast.parse("""
+if node is None or node.kind != "file":
+    raise ValueError("E_ROLLBACK_RESTORE_BLOCKED_BY_IDENTITY: unknown image file")
+with _InstallTransaction._copy_reference(member, node) as (descriptor, _bound):
+    payload = _InstallTransaction._descriptor_bytes(descriptor, path=member)
+    if hashlib.sha256(payload).hexdigest() != node.data:
+        raise ValueError(bytes_changed_message)
+    return payload
+""").body
+        self.assertEqual([ast.dump(n) for n in reader.body],
+                         [ast.dump(n) for n in checked_read])
 
 
 class ManagedMemberStaticWiringTests(unittest.TestCase):
@@ -447,8 +498,32 @@ return current_image if transaction is not None else None
              "_assert_canonical_member_state(canonical, item.canonical_target, after=True)"),
             ("_record_provider_install",
              "_assert_canonical_member_state(member, skill_root, after=True, transaction=transaction)"),
+            ("_update_owned_skill",
+             "_assert_canonical_member_state(member, installed, after=True, transaction=transaction)"),
         ]
         self.assertCountEqual(callers, expected)
+
+        selected = _function(self.tree, "_update_owned_skill")
+        admission = [n for n in selected.body if isinstance(n, ast.Assign)
+                     and [ast.unparse(t) for t in n.targets] == ["transaction"]]
+        self.assertEqual([ast.unparse(n) for n in admission], [
+            "transaction = _InstallTransaction(paths, enabled=True)",
+        ])
+        scopes = [n for n in ast.walk(selected) if isinstance(n, ast.With)
+                  and [ast.unparse(item.context_expr) for item in n.items] == ["transaction"]]
+        self.assertEqual(len(scopes), 1)
+        self.assertLess(admission[0].lineno, scopes[0].lineno)
+        tail = ast.parse("""
+assert_receipts(owner, skills_owner, receipt_node, prior.native_node, receipt_before, prior.payload)
+_apply_canonical_skills_plan(plan, skills, skills_owner, root=root)
+final_node = _publish_bound_provider_receipt(owner, receipt, receipt_node, receipt_parents, receipt_before, receipt_after)
+_assert_canonical_member_state(member, installed, after=True, transaction=transaction)
+assert_receipts(owner, skills_owner, final_node, _admitted_mutation_image(transaction, map_path).get(map_path),
+                receipt_after, map_after)
+transaction.commit()
+""").body
+        self.assertEqual([ast.dump(n) for n in scopes[0].body[-len(tail):]],
+                         [ast.dump(n) for n in tail])
 
 
 if __name__ == "__main__":

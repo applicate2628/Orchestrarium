@@ -2,7 +2,7 @@
 
 ## Fundamental rule
 
-Apply the shared **Plain-language and terminology discipline** to statuses, explanations and decisions. Start with the useful answer or outcome in words the reader understands, without assuming specialist knowledge or talking down to them. Keep facts, uncertainty and material risks accurate.
+Apply the shared **Plain-language and terminology discipline** to statuses, explanations and decisions. Start with the useful answer or outcome in words the reader understands, without assuming specialist knowledge or talking down to them. Keep facts, uncertainty and material risks accurate. Before sending, check the first mention of each internal task label, acronym or identifier: a reader should understand the result without needing to look up the label. Keep the identifier beside the explanation only if it helps with traceability.
 
 ## Operational test
 

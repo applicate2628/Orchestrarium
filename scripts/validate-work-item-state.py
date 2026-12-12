@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Literal, Mapping, Sequence
+from typing import Iterable, Literal, Mapping, Sequence
 
 
 STATUS_VALUES = {"planned", "running", "completed", "revise", "blocked", "cancelled"}
@@ -1735,13 +1735,20 @@ def retained_preimage_profiles(event: Mapping[str, object], item: Path, errors: 
             profile = decode_json_object(entry["result"].encode("utf-8"), source="retained-preimage result", maximum_bytes=MAX_LEDGER_LINE_BYTES)
             ref = entry.get("ref")
             provenance = profile.get("provenance")
-            safe_ref = (isinstance(ref, str) and _safe_repo_relative(ref)
+            purpose = profile.get("purpose")
+            namespace = ("inputs" if purpose == "historical-only" else
+                         "artifacts" if purpose in ("legacy-opaque-artifact", "legacy-package-tree") else None)
+            safe_ref = (namespace is not None and isinstance(ref, str) and _safe_repo_relative(ref)
                         and not Path(ref).is_absolute() and not Path(ref).drive
-                        and len(PurePosixPath(ref).parts) >= 2 and PurePosixPath(ref).parts[0] == "inputs")
+                        and len(PurePosixPath(ref).parts) >= 2 and PurePosixPath(ref).parts[0] == namespace)
+            if safe_ref and purpose == "legacy-opaque-artifact":
+                safe_ref = PurePosixPath(ref).suffix.casefold() not in {
+                    ".md", ".json", ".jsonl", ".log", ".txt", ".out", ".err",
+                }
             if (set(entry) != {"kind", "ref", "result"} or entry.get("kind") != "artifact"
                 or set(profile) != {"schemaVersion", "kind", "workItem", "purpose", "byteCount", "sha256", "provenance"}
                 or type(profile.get("schemaVersion")) is not int or profile["schemaVersion"] != 1
-                or profile.get("workItem") != item.name or profile.get("purpose") != "historical-only"
+                or profile.get("workItem") != item.name
                 or type(profile.get("byteCount")) is not int or profile["byteCount"] < 0
                 or not isinstance(profile.get("sha256"), str) or SHA256_RE.fullmatch(profile["sha256"]) is None
                 or not safe_ref or not isinstance(provenance, dict) or set(provenance) != {"ref", "sha256", "snapshot"}
@@ -1763,8 +1770,89 @@ def retained_preimage_profiles(event: Mapping[str, object], item: Path, errors: 
     return profiles
 
 
-def capture_retained_preimage_payload(item: Path, entry: Mapping[str, object], profile: Mapping[str, object]):
-    """Use the existing ordinary/no-follow capture, bounded by declared bytes."""
+def _legacy_archive_representation(data: bytes) -> bool:
+    """Identify a reviewed archive; this never extracts or authenticates members."""
+    import gzip
+    import io
+    import tarfile
+    import zipfile
+    import zlib
+
+    if data.startswith(b"PK\x03\x04"):
+        return zipfile.is_zipfile(io.BytesIO(data))
+    if not data.startswith(b"\x1f\x8b"):
+        return False
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            tarfile.TarInfo.frombuf(stream.read(tarfile.BLOCKSIZE), "utf-8", "surrogateescape")
+            return True
+    except (EOFError, OSError, tarfile.HeaderError, zlib.error):
+        return False
+
+
+@dataclass(frozen=True)
+class _RetainedPackageTreeCapture:
+    path: Path
+    length: int
+    digest: str
+    entries: int
+    members: tuple[tuple[str, str], ...]
+
+    def verify(self) -> None:
+        owner = load_lifecycle_owner()
+        if owner._lifecycle_path_has_reparse(self.path):
+            raise ValueError("WI-RETAINED-PREIMAGE: retained package tree is redirected")
+        limits = owner.PayloadDigestLimits(len(self.members), self.entries, self.length)
+        if owner._payload_digest(
+            self.path, limits=limits, expected_members=dict(self.members),
+            expected_byte_count=self.length,
+        )[1] != self.digest or owner._lifecycle_path_has_reparse(self.path):
+            raise ValueError("WI-RETAINED-PREIMAGE: reviewed tree digest or path differs")
+
+
+def _capture_retained_package_tree(item, entry, profile, report_data=None):
+    if isinstance(item, _CapturedHistoryPath):
+        raise ValueError("WI-RETAINED-PREIMAGE: selected history lacks a recursive tree capture")
+    owner = load_lifecycle_owner()
+    provenance = profile["provenance"]
+    if report_data is None:
+        report = item / provenance["snapshot"]
+        if not report.exists() and not report.is_symlink():
+            report = item / provenance["ref"]
+        report_data = owner._capture_file_snapshot(report, failure_id="WI-RETAINED-PREIMAGE").data
+    if hashlib.sha256(report_data).hexdigest() != provenance["sha256"]:
+        raise ValueError("WI-RETAINED-PREIMAGE: producer inventory provenance differs")
+    inventory = decode_json_object(report_data, source="reviewed package inventory", maximum_bytes=len(report_data))
+    files = inventory.get("files")
+    count = inventory.get("entryCount")
+    if (inventory.get("bundle") != entry["ref"] or inventory.get("links") != {}
+        or not isinstance(files, dict) or not files or type(count) is not int or count < len(files)
+        or any(not isinstance(name, str) or not _safe_repo_relative(name) or name in {"", "."}
+               or not isinstance(digest, str) or SHA256_RE.fullmatch(digest) is None
+               for name, digest in files.items())):
+        raise ValueError("WI-RETAINED-PREIMAGE: reviewed producer inventory contract differs")
+    selected = item / entry["ref"]
+    result = _RetainedPackageTreeCapture(selected, profile["byteCount"], profile["sha256"],
+                                         count, tuple(sorted(files.items())))
+    result.verify()
+    return result
+
+
+def verify_retained_payload(snapshot, *, acquired_input=None):
+    if isinstance(snapshot, _RetainedPackageTreeCapture):
+        if acquired_input is not None:
+            raise ValueError("WI-RETAINED-PREIMAGE: selected history lacks a recursive tree capture")
+        snapshot.verify()
+    else:
+        load_lifecycle_owner()._verify_captured_file(
+            snapshot, "WI-RETAINED-PREIMAGE", acquired_input=acquired_input
+        )
+
+
+def capture_retained_preimage_payload(item: Path, entry: Mapping[str, object], profile: Mapping[str, object], *, report_data=None):
+    """Use existing no-follow readers bounded by the reviewed representation."""
+    if profile["purpose"] == "legacy-package-tree":
+        return _capture_retained_package_tree(item, entry, profile, report_data)
     owner = load_lifecycle_owner()
     selected = item / entry["ref"]
     snapshot = owner._capture_file_snapshot(selected.path if isinstance(selected, _CapturedHistoryPath) else selected,
@@ -1772,6 +1860,8 @@ def capture_retained_preimage_payload(item: Path, entry: Mapping[str, object], p
         **({"acquired_input": selected} if isinstance(selected, _CapturedHistoryPath) else {}))
     if snapshot.length != profile["byteCount"] or hashlib.sha256(snapshot.data).hexdigest() != profile["sha256"]:
         raise ValueError("WI-RETAINED-PREIMAGE: payload byte count/hash differs")
+    if profile["purpose"] == "legacy-opaque-artifact" and not _legacy_archive_representation(snapshot.data):
+        raise ValueError("WI-RETAINED-PREIMAGE: legacy artifact is not an opaque archive")
     return snapshot
 
 
@@ -2727,7 +2817,7 @@ class _CurrentPredicateV1:
             elif self.kind == "custody":
                 good = _ordinary_custody_snapshot(self.item, self.locator, self.digest)
             elif self.kind == "retained":
-                owner._verify_captured_file(self.snapshot, "WI-RETAINED-PREIMAGE",
+                verify_retained_payload(self.snapshot,
                     acquired_input=self.item if isinstance(self.item, _CapturedHistoryPath) else None)
                 good = True
             else:
@@ -4029,7 +4119,30 @@ def capture_review_settlement_witnesses(item, event):
     return tuple(inputs.selection_inputs)
 
 
-def _current_json_value(value):
+def _associate_admission_preimage_rows(
+    physical: list[bytes], rows: Iterable[RuntimeLedgerRowV1],
+) -> list[RuntimeLedgerRowV1]:
+    """Bind each physical row once by its exact ordinal and body digest."""
+    failure = "WI-LEDGER-HISTORY-BINDING: original physical row association differs"
+    index: dict[tuple[int, str], RuntimeLedgerRowV1 | None] = {}
+    for row in rows:
+        ordinal, digest = row.raw_line_ordinal, row.raw_body_sha256
+        if type(ordinal) is not int or type(digest) is not str:
+            raise ValueError(failure)
+        if 1 <= ordinal <= len(physical):
+            key = (ordinal, digest)
+            index[key] = None if key in index else row
+    result = []
+    for ordinal, line in enumerate(physical, 1):
+        digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
+        row = index.get((ordinal, digest))
+        if row is None:
+            raise ValueError(failure)
+        result.append(row)
+    return result
+
+
+def _current_json_value(value, *, _row_event_snapshots=None):
     """Detach JSON values without converting their container or key shapes."""
     active = set()
 
@@ -4039,15 +4152,20 @@ def _current_json_value(value):
         if type(member) not in (dict, list):
             raise TypeError("current projection requires JSON objects and arrays")
         identity = id(member)
+        # These are already validated private copies made for this context image.
+        if _row_event_snapshots is not None and _row_event_snapshots.get(identity) is member:
+            return member
         if identity in active:
             raise ValueError("current projection contains a cycle")
         active.add(identity)
         try:
             if type(member) is list:
-                return [visit(entry) for entry in member]
-            if any(type(key) is not str for key in member):
-                raise TypeError("current projection requires string object keys")
-            return {key: visit(entry) for key, entry in member.items()}
+                return [entry if type(entry) is str else visit(entry) for entry in member]
+            for key in member:
+                if type(key) is not str:
+                    raise TypeError("current projection requires string object keys")
+            return {key: entry if type(entry) is str else visit(entry)
+                for key, entry in member.items()}
         finally:
             active.remove(identity)
 
@@ -4071,14 +4189,19 @@ def _current_authority_image(authority):
     return values
 
 
-def _current_rows_image(rows):
+def _current_rows_image(rows, *, _row_event_snapshots=None):
     if type(rows) is not tuple or any(type(row) is not RuntimeLedgerRowV1 for row in rows):
         raise TypeError("current projection requires local row tuples")
-    return [[_current_object(row.event), row.raw_line_ordinal, row.raw_line_sha256,
+    image = [[_current_object(row.event), row.raw_line_ordinal, row.raw_line_sha256,
         row.raw_body_sha256, row.projected_event_sha256, row.epoch,
         _current_authority_image(row.authority), row.projection_transformation,
         row.raw_event_sha256, row.obligation_id, row.predecessor_operation_id,
         id(row._current_inputs) if row._current_inputs is not None else None] for row in rows]
+    if _row_event_snapshots is not None:
+        for projected_row in image:
+            event = projected_row[0]
+            _row_event_snapshots[id(event)] = event
+    return image
 
 
 def _current_holds_image(holds):
@@ -4121,6 +4244,13 @@ def _current_context_image(context):
         raise TypeError("current context requires its local view")
     view_image = None if view is None else [_current_object(view.wire),
         view.projected_view_sha256, _current_object(view.reduction)]
+    # Retain only the private snapshots made below, never the borrowed row events.
+    # A new observation constructs a new map and copies each source event again.
+    row_event_snapshots = {}
+
+    def rows_image(rows):
+        return _current_rows_image(rows, _row_event_snapshots=row_event_snapshots)
+
     token = context.invocation_token
     if type(token) is _LedgerInvocationTokenV1:
         if type(token.rows_by_path) not in (dict, MappingProxyType) or type(token.h1_projection_partition) is not tuple:
@@ -4128,18 +4258,18 @@ def _current_context_image(context):
         partition = token.h1_projection_partition
         if len(partition) != 5 or type(partition[4]) is not tuple or any(type(pair) is not tuple for pair in partition[4]):
             raise TypeError("current group requires its partition tuple")
-        token_image = ["group", [[key, _current_rows_image(rows)] for key, rows in token.rows_by_path.items()],
+        token_image = ["group", [[key, rows_image(rows)] for key, rows in token.rows_by_path.items()],
             [*partition[:4], [list(pair) for pair in partition[4]]]]
     elif type(token) is _HistoryCustodyInvocationTokenV1:
-        token_image = ["history", _current_rows_image(token.rows)]
+        token_image = ["history", rows_image(token.rows)]
     else:
         token_image = ["ordinary"]
-    value = [context.selected_ledger_path, _current_rows_image(context.rows), view_image,
+    value = [context.selected_ledger_path, rows_image(context.rows), view_image,
         observation.activation_state, list(observation.failure_ids), list(observation.diagnostics), notices,
         list(context.group_open_revise_ids), list(context.group_open_launch_ids), token_image,
         _current_custody_image(context.historical_pass_custody),
         _current_holds_image(context.history_custody), _current_holds_image(context.unresolved_history)]
-    return _canonical_projection_bytes(_current_json_value(value))
+    return _canonical_projection_bytes(_current_json_value(value, _row_event_snapshots=row_event_snapshots))
 
 
 def _current_rows_copy(rows):
@@ -4622,30 +4752,31 @@ class _CurrentLedgerEvaluationV1:
             or not self.selected_input.raw.startswith(original_bytes)):
             raise ValueError("WI-LEDGER-HISTORY-BINDING: admitted preimage selection differs")
         physical = original_bytes.splitlines(keepends=True)
-        original_rows = []
-        for ordinal, line in enumerate(physical, 1):
-            digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
-            matches = [row for row in self.base_rows
-                       if row.raw_line_ordinal == ordinal and row.raw_body_sha256 == digest]
-            if len(matches) != 1:
-                raise ValueError("WI-LEDGER-HISTORY-BINDING: original physical row association differs")
-            original_rows.append(matches[0])
+        original_rows = _associate_admission_preimage_rows(physical, self.base_rows)
         admissions = []
+        prefix_digests: dict[int, str] = {}
+        invalid_admission = "WI-LEDGER-HISTORY-BINDING: authenticated admission does not bind original rows"
         for hold in self.result.context.history_custody:
             if hold.raw_line_ordinal > len(physical):
                 continue
             controls = [row for row in self.base_rows
                         if row.event.get("runId") == hold.admission_run_id]
+            prefix_size = hold.source_prefix_bytes
             if (len(controls) != 1 or controls[0].event.get("custodyAction") != "admit"
                 or controls[0].event.get("rawLineOrdinal") != hold.raw_line_ordinal
                 or controls[0].event.get("sourcePrefixSha256") != hold.source_prefix_sha256
-                or controls[0].event.get("sourcePrefixBytes") != hold.source_prefix_bytes
+                or controls[0].event.get("sourcePrefixBytes") != prefix_size
                 or controls[0].event.get("physicalLineSha256") != hold.raw_line_sha256
-                or hold.source_prefix_bytes > len(original_bytes)
-                or hashlib.sha256(original_bytes[:hold.source_prefix_bytes]).hexdigest() != hold.source_prefix_sha256
+                or prefix_size > len(original_bytes)):
+                raise ValueError(invalid_admission)
+            digest = prefix_digests.get(prefix_size)
+            if digest is None:
+                digest = hashlib.sha256(original_bytes[:prefix_size]).hexdigest()
+                prefix_digests[prefix_size] = digest
+            if (digest != hold.source_prefix_sha256
                 or hashlib.sha256(physical[hold.raw_line_ordinal - 1]).hexdigest() != hold.raw_line_sha256
                 or original_rows[hold.raw_line_ordinal - 1].event != hold.event):
-                raise ValueError("WI-LEDGER-HISTORY-BINDING: authenticated admission does not bind original rows")
+                raise ValueError(invalid_admission)
             # Only validated identity/classification enters this view. Candidate
             # masks, authority_before and later disposal/proof effects are not inputs.
             admissions.append(HistoricalLedgerHoldV1(hold.source_prefix_sha256, hold.source_prefix_bytes,
@@ -5156,8 +5287,10 @@ def _validate_event_fields(
                 if isinstance(expected_path, _CapturedHistoryPath):
                     expected_path = (expected_path.owner_input.current_snapshot(expected_path.path).path
                                      if expected_path._settled_origin() is not None else expected_path.path)
+                digest = (snapshot.digest if isinstance(snapshot, _RetainedPackageTreeCapture)
+                          else hashlib.sha256(snapshot.data).hexdigest())
                 if (snapshot.path != expected_path or snapshot.length != profile["byteCount"]
-                    or hashlib.sha256(snapshot.data).hexdigest() != profile["sha256"]):
+                    or digest != profile["sha256"]):
                     raise ValueError("WI-RETAINED-PREIMAGE: captured payload binding differs")
                 key = ("retained", expected_path, profile["byteCount"], profile["sha256"])
                 if isinstance(item, _CapturedHistoryPath):
@@ -12035,10 +12168,30 @@ def validate_status(
         fail(errors, "WI-LEDGER-CUSTODY-STALE-TARGET: status requires its local issued context or plain event values")
         return
     status_path = item / "status.md"
-    if not status_path.exists():
-        fail(errors, f"missing status.md: {status_path}")
+    owner = load_lifecycle_owner()
+    evaluation = _context_evaluation(context) if isinstance(context, LedgerValidationContextV1) else None
+    selected = next((predicate for predicate in evaluation.inputs.selection_inputs
+                     if predicate.kind == "bytes" and predicate.path == status_path), None) if evaluation is not None else None
+    try:
+        if selected is not None:
+            if not selected.accepted:
+                fail(errors, "WI-LEDGER-CUSTODY-STALE-TARGET: selected status changed")
+                return
+            raw = selected.expected_bytes
+        elif isinstance(status_path, _CapturedHistoryPath):
+            raw = status_path.read_bytes()
+        else:
+            raw = owner.capture_board_status(item).data
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except owner.LifecycleError as exc:
+        if exc.failure_id == "WI-CATEGORY-STATUS-MISSING":
+            fail(errors, f"missing status.md: {status_path}")
+        else:
+            fail(errors, f"WI-LEDGER-CUSTODY-STALE-TARGET: transfer/status input is unreadable: {exc}")
         return
-    text = status_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        fail(errors, f"WI-LEDGER-CUSTODY-STALE-TARGET: transfer/status input is unreadable: {exc}")
+        return
     if is_quick_fix_status_candidate(text):
         validate_quick_fix_status(text, errors)
         return
@@ -12836,10 +12989,21 @@ def validate_work_item(
     status_path = item / "status.md"
     inputs = _CurrentEvidenceV1()
     status_bytes = None
+    owner = load_lifecycle_owner()
     try:
-        status_bytes = inputs.read_selection(status_path) if status_path.exists() else None
+        if isinstance(status_path, _CapturedHistoryPath):
+            status_bytes = inputs.read_selection(status_path) if status_path.exists() else None
+        else:
+            try:
+                status = owner.capture_board_status(item)
+            except owner.LifecycleError as exc:
+                if exc.failure_id != "WI-CATEGORY-STATUS-MISSING":
+                    raise
+            else:
+                status_bytes = status.data
+                inputs.bind_selection(status_path, status_bytes, snapshot=status)
         status_text = status_bytes.decode("utf-8", errors="strict") if status_bytes is not None else ""
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError, owner.LifecycleError) as exc:
         fail(errors, f"WI-LEDGER-CUSTODY-STALE-TARGET: transfer/status input is unreadable: {exc}")
         if ledger_acquisition_complete_out is not None:
             ledger_acquisition_complete_out.append(False)

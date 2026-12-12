@@ -134,6 +134,61 @@ def test_partial_uninstall_reports_preserved_state_and_unattempted_clients(insta
     assert len(calls)==1
 
 
+@pytest.mark.parametrize(("next_status", "expected_calls"), [
+    (0, ("codex", "claude", "antigravity")),
+    (7, ("codex", "claude")),
+    (130, ("codex", "claude")),
+])
+def test_partial_install_has_distinct_status_and_only_true_failure_stops_next_client(
+    installer, monkeypatch, capsys, next_status, expected_calls
+):
+    from _module_loading_support import load_module
+    backend = load_module(ROOT / "scripts/production_installer.py", "partial_install_result")
+    module, calls = installer
+
+    def run(name, args):
+        calls.append((name, list(args)))
+        if name == "codex":
+            # Use the real result producer; no provider start, write or install.
+            return backend._finish_install_result(
+                name, "isolated", False, True, None, None,
+                held_documents=(".codex/AGENTS.md",))
+        return next_status if name == "claude" else 0
+
+    monkeypatch.setattr(module, "_run_production", run)
+    result = module.main(["--clients", "codex", "claude", "antigravity", "--global"])
+    assert result == (next_status or module.INSTALL_PARTIAL_EXIT)
+    assert calls == [(name, ["--global"]) for name in expected_calls]
+    output = capsys.readouterr().out
+    assert "RESULT: PARTIAL" in output and ".codex/AGENTS.md" in output
+    assert f"codex: PARTIAL ({module.INSTALL_PARTIAL_EXIT})" in output
+    assert "codex: COMPLETE" not in output
+    if next_status:
+        assert f"claude: STOPPED ({next_status})" in output
+        assert "antigravity: NOT ATTEMPTED" in output
+    else:
+        assert "claude: COMPLETE (0)" in output and "antigravity: COMPLETE (0)" in output
+
+
+def test_preview_of_held_documents_can_still_offer_independent_apply(installer, monkeypatch, capsys):
+    from _module_loading_support import load_module
+    backend = load_module(ROOT / "scripts/production_installer.py", "partial_preview_result")
+    module, calls = installer
+
+    def run(name, args):
+        calls.append((name, list(args)))
+        return backend._finish_install_result(
+            name, "isolated", True, False, None, None, held_documents=(".codex/AGENTS.md",))
+
+    answer(monkeypatch, "1", "n")
+    monkeypatch.setattr(module, "_run_production", run)
+    assert module.main(["--global"]) == 0
+    assert calls == [("codex", ["--global", "--dry-run"])]
+    output = capsys.readouterr().out
+    assert "instruction documents held: .codex/AGENTS.md" in output
+    assert "codex: PREVIEW COMPLETE (0)" in output
+
+
 def test_successful_preview_is_not_reported_as_applied(installer, capsys):
     module, calls=installer
     assert module.main(['--clients','codex','--global','--dry-run'])==0

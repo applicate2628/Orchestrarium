@@ -34,6 +34,32 @@ def _linux_child_subreaper_state():
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process-owner cancellation")
 class TestPublicationSafetyPosixCancellation(unittest.TestCase):
+    def test_direct_exit_observed_before_transport_disconnection(self):
+        async def run():
+            scanner = _load_canonical_scanner("publication_direct_exit")
+            disconnected = asyncio.Event()
+
+            class Process:
+                returncode = None
+
+                async def wait(self):
+                    await disconnected.wait()
+                    return self.returncode
+
+            process = Process()
+            observation = scanner._AsyncioDirectProcessObservation(process)
+            await asyncio.sleep(0)
+            process.returncode = 0
+            try:
+                self.assertEqual(await asyncio.wait_for(asyncio.shield(observation.task), 0.25), 0)
+                self.assertEqual(observation.poll(), 0)
+                self.assertFalse(disconnected.is_set())
+            finally:
+                disconnected.set()
+                await asyncio.wait_for(observation.task, 1)
+
+        asyncio.run(run())
+
     async def _cancel_if_requested(self, task, count):
         for attempt in range(count):
             task.cancel(f"cancel-{attempt}")
@@ -411,6 +437,43 @@ class TestPublicationSafetyPosixCancellation(unittest.TestCase):
                     asyncio.run(exercise())
                 finally:
                     self.assertEqual(_linux_child_subreaper_state(), prior)
+
+    def test_reader_stops_child_without_waiting_for_stdin_completion(self):
+        module = _load_canonical_scanner("_scanner_reader_parallel_close")
+        prior = _linux_child_subreaper_state()
+
+        async def run():
+            reader = module.ObjectReaderSession(
+                argv=(sys.executable, "-c", "import time; time.sleep(20)"),
+                settle_timeout=2.0,
+            )
+            self.assertIsNone(await reader.start())
+            process = reader.process
+            input_waiting, release_input = asyncio.Event(), asyncio.Event()
+            wait_closed = process.stdin.wait_closed
+
+            async def finish_when_released():
+                input_waiting.set()
+                await release_input.wait()
+                return await wait_closed()
+
+            with mock.patch.object(process.stdin, "wait_closed", finish_when_released):
+                task = asyncio.create_task(reader.finalize())
+                try:
+                    await asyncio.wait_for(input_waiting.wait(), 1.0)
+                    await asyncio.wait_for(asyncio.shield(reader._direct_observation.task), 1.0)
+                    self.assertIsNotNone(process.returncode)
+                    self.assertFalse(task.done())
+                    self.assertIsNone(reader.reap_certificate)
+                finally:
+                    release_input.set()
+                    await asyncio.wait_for(task, 3.0)
+                self.assertTrue(reader.reap_certificate.complete)
+
+        try:
+            asyncio.run(run())
+        finally:
+            self.assertEqual(_linux_child_subreaper_state(), prior)
 
     def test_reader_finalization_keeps_ownership_until_the_reap_certificate(self):
         module = _load_canonical_scanner("_scanner_reader_finalize_cancellation")

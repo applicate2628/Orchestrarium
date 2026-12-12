@@ -99,9 +99,13 @@ moves the SDK design, not the earlier manual-trust documentation/test repair in 
   identity to provider adapters and receives results/evidence. It is not a parallel
   schema registry or universal scheduler. Keep protocol/vendor types at adapters.
 - Adapters own transport and provider-specific evidence/capabilities. Codex and
-  Claude use direct official SDKs; Kimi/Grok use ACP stdio. The optional shared ACP
-  client is an implementation dependency of those two adapters only, not a core
-  protocol, mandatory prerequisite for other adapters or a proxy service.
+  Claude use direct official SDKs.
+  Kimi uses explicit-only ACP stdio with fixed `kimi-code/k3` for policy-admitted read-only work.
+  Scoped engineering follows the existing `external-worker` contract.
+  Kimi results remain independently verified and nonauthorizing; Kimi stays outside `auto`.
+  Grok is unavailable for execution; its ACP stdio design grants no launch or probe.
+  The optional shared ACP client is limited to those two adapters; it is not a
+  core protocol, a prerequisite for other adapters, or a proxy service.
 - Existing deterministic operations and project-state writers retain their contracts
   and sole ownership. They remain Python today; later Rust replacements from PR21
   are consumed through those boundaries, not prerequisites for SDK integration.
@@ -228,9 +232,10 @@ human authority. Cancel acknowledgement is not rollback or descendant settlement
   deliberately; never copy permissive example settings. Qualify instruction loading
   and resume behavior against the selected CLI version so revised rules are not
   assumed to replace a saved prompt automatically.
-- Kimi/Grok approval requests use existing authority; no always-approve/yolo mode
-  merely because an upstream automation example uses it. Local stdio avoids new
-  ports/server credentials but still needs bounded capture and owned process cleanup.
+- Approval requests on admitted routes use existing authority. Grok remains unavailable.
+  Never copy an always-approve mode from an upstream example. Local stdio avoids
+  new ports or server credentials but still requires bounded capture and
+  owned process cleanup.
 
 PR19 implements the SDK-owned provenance extension across parser, ledger,
 schema, validator and receiving instead of labelling SDK work as direct CLI.
