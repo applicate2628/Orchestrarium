@@ -21,20 +21,22 @@ def _make_directory_junction(link: Path, target: Path) -> None:
     if os.name != "nt":
         pytest.skip("Windows junction coverage")
     link.parent.mkdir(parents=True, exist_ok=True)
+    # Windows PowerShell joins the tokens after -Command as script text.
+    # Keep fixture paths as data rather than interpolating them into that text.
     result = subprocess.run(
         [
             "powershell",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "New-Item",
-            "-ItemType",
-            "Junction",
-            "-Path",
-            str(link),
-            "-Target",
-            str(target),
+            "New-Item -ItemType Junction -Path $env:ORCHE_TEST_JUNCTION_LINK "
+            "-Target $env:ORCHE_TEST_JUNCTION_TARGET -ErrorAction Stop",
         ],
+        env={
+            **os.environ,
+            "ORCHE_TEST_JUNCTION_LINK": str(link),
+            "ORCHE_TEST_JUNCTION_TARGET": str(target),
+        },
         capture_output=True,
         text=True,
         timeout=30,

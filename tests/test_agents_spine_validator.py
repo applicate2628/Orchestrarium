@@ -57,6 +57,30 @@ def test_spine_validator_fails_on_tiny_size_cap() -> None:
     assert "FAIL: spine size" in p.stdout, p.stdout
 
 
+def test_remote_execution_is_shared_before_role_selection() -> None:
+    shared = REPO_ROOT / "shared"
+    spine = (shared / "AGENTS.shared.md").read_text(encoding="utf-8")
+    heading = "## Remote execution\n"
+    assert spine.count(heading) == 1
+    intro, roles, _ = spine.partition("## Role index\n")
+    assert roles and heading in intro
+    rule = intro.partition(heading)[2].partition("\n## ")[0]
+    for step in (
+        "The transport provides access",
+        "open a terminal there",
+        "verify the host name, session, shell, execution environment, working directory and authorized scope",
+        "before queuing or dispatching task work",
+        "run commands in the target shell, resolving paths and tools there",
+        "reconnect and reopen the target terminal",
+        "Repeat the checks before resuming",
+        "Check actual effects before retrying",
+    ):
+        _, found, rule = rule.partition(step)
+        assert found, step
+    guide = (shared / "references/subagent-operating-model.md").read_text(encoding="utf-8")
+    assert "(../AGENTS.shared.md#remote-execution)" in guide
+
+
 def test_material_invariant_has_one_owner_and_reaches_external_workers():
     title = "- **Responsibility-Driven Engineering:"
     spine = (REPO_ROOT / "shared/AGENTS.shared.md").read_text(encoding="utf-8")

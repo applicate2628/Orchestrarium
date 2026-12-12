@@ -57,6 +57,7 @@ def test_startup_install_update_hook_and_uninstall_preserve_neighbors(tmp_path, 
         env=environment,capture_output=True,text=True,encoding="utf-8")
     assert output.returncode==0,output.stderr
     injected=json.loads(output.stdout)["injectSteps"]
+    assert (managed / "AGENTS.shared.md").read_bytes() == (ROOT / "shared/AGENTS.shared.md").read_bytes()
     expected="\n\n".join((managed/name).read_text(encoding="utf-8") for name in ("AGENTS.shared.md","AGENTS.antigravity.md"))
     assert injected==[{"systemMessage":{"systemMessage":expected}}]
     assert not Path(payload["transcriptPath"]).exists()

@@ -1530,7 +1530,7 @@ def _host_report_values(values: object) -> bool:
 
 
 def _merge_codex_model_page(
-    result: object, report: dict[str, list[str]], seen: set[str],
+    result: object, report: dict[str, list[str]], seen: set[str], *, require_visibility: bool = False,
 ) -> str | None:
     if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
             or "nextCursor" not in result):
@@ -1543,6 +1543,9 @@ def _merge_codex_model_page(
     for item in result["data"]:
         if not isinstance(item, dict):
             raise ValueError("invalid model/list row")
+        # Reduced page imports can omit the flag; typed captures must prove visibility.
+        if (require_visibility or "hidden" in item) and item.get("hidden") is not False:
+            raise ValueError("invalid model/list picker visibility")
         model, options = item.get("model"), item.get("supportedReasoningEfforts")
         if (not isinstance(model, str) or not model.strip() or model in report
                 or not isinstance(options, list) or any(not isinstance(option, dict) for option in options)):
@@ -1583,9 +1586,7 @@ def capture_codex_model_list(
             result = response.model_dump(mode="json", by_alias=True, exclude_unset=True)
         except Exception:
             raise ValueError("model/list request or typed response failed") from None
-        next_cursor = _merge_codex_model_page(result, report, seen)
-        if any(row.get("hidden") is not False for row in result["data"]):
-            raise ValueError("invalid model/list picker visibility")
+        next_cursor = _merge_codex_model_page(result, report, seen, require_visibility=True)
         pages.append({"requestCursor": cursor, "result": result})
         if next_cursor is None:
             return {"pages": pages}
