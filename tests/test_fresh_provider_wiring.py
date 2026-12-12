@@ -275,13 +275,32 @@ class FreshProviderWiringTests(unittest.TestCase):
              "create_only", "ownership_before", "config_before", "docs_target",
              "mode_target", "registration", "installed_hook_root", "hooks_enabled"],
         )
+        self.assertEqual(len(final.keywords), 6)
         self.assertEqual(
             {kw.arg: ast.unparse(kw.value) for kw in final.keywords},
             {"canonical_plan": "canonical_plan", "canonical_target": "canonical_skills_target",
              "selected_updates": "selected_updates", "reclaimed": "reclaimed",
-             "payload_owners": "payload_owners"},
+             "payload_owners": "payload_owners", "hook_control": "hook_control"},
         )
+        bindings = sorted(
+            (n for n in ast.walk(install) if isinstance(n, ast.Assign)
+             and any(ast.unparse(t) == "hook_control" for t in n.targets)),
+            key=lambda n: n.lineno,
+        )
+        self.assertEqual([ast.unparse(n) for n in bindings], [
+            "hook_control = None",
+            "hook_control = _install_hooks(root, provider, registration, installed_hook_root, "
+            "mode, codex_hook_inventory, transaction=transaction, mutable_owner=create_only, "
+            "prior_installed_root=prior_installed_hook_root)",
+        ])
+        self.assertLess(bindings[0].lineno, transaction.lineno)
+        enabled = next(n for n in ast.walk(scope) if isinstance(n, ast.If)
+                       and bindings[1] in n.body)
+        self.assertEqual(shape(enabled.test), shape(expression("hooks_enabled")))
+        codex = next(n for n in ast.walk(scope) if isinstance(n, ast.If) and enabled in n.body)
+        self.assertEqual(shape(codex.test), shape(expression("provider == 'codex'")))
         lead_final = self.one_call(scope, "_finalize_canonical_lead_receipt")
+        self.assertLess(bindings[1].lineno, lead_final.lineno)
         self.assertLess(lead_final.lineno, final.lineno)
         self.assertIs(scope.body[-2].value, final)
         self.assertEqual(ast.unparse(scope.body[-1]), "transaction.commit()")

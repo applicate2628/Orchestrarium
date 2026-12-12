@@ -54,4 +54,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    status = main()
+    # The support module is already loaded if the advisory was available.
+    # Its CLI flush helper is optional for compatibility with older copies.
+    finish = getattr(sys.modules.get("hook_common"), "finish_advisory_cli_stdout", None)
+    if finish is not None:
+        finish(sys.stdout)
+    sys.exit(status)

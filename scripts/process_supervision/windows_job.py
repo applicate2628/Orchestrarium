@@ -20,6 +20,8 @@ from typing import Callable, Literal, Mapping, Sequence
 
 WINDOWS_JOB_MODULE_CONTRACT_V1 = "orchestrarium.windows-job.module.v1"
 
+_SETTLEMENT_GRACE_SECONDS = 5.0
+
 
 class WindowsJobError(RuntimeError):
     def __init__(self, failure_id: str, stage: str) -> None:
@@ -264,6 +266,9 @@ class WindowsJobClosureV1:
     job_terminated: bool
     handles_closed: bool
     issues: tuple[str, ...]
+    stop_termination_failed: bool = False
+    primary_thread_closed: bool = False
+    job_handle_closed: bool = False
 
     @property
     def complete(self) -> bool:
@@ -287,18 +292,38 @@ class WindowsJobProcessV1:
         self._job_terminated = False
         self._issues: list[str] = []
         self._closure: WindowsJobClosureV1 | None = None
+        self._unconfirmed_handle_closes: set[str] = set()
 
     @property
     def pid(self) -> int:
         return self._pid
 
-    def _close_handle(self, name: str) -> None:
+    def _adopt_created_process(self, info: PROCESS_INFORMATION) -> None:
+        self._handles["process"] = info.hProcess
+        self._handles["thread"] = info.hThread
+        self._pid = info.dwProcessId
+
+    def handle_closed(self, name: str) -> bool:
+        return self._handles[name] is None and name not in self._unconfirmed_handle_closes
+
+    def _close_handle(self, name: str) -> bool:
         handle = self._handles[name]
-        if handle is None:
-            return
-        if not self._api.close(handle):
-            self._issues.append("WJOB-HANDLE-CLOSE")
+        if handle is None or name in self._unconfirmed_handle_closes:
+            return self.handle_closed(name)
+        # Withdraw the handle before crossing the native boundary. An interrupted
+        # call is not confirmation, and its numeric value must never be retried.
+        self._unconfirmed_handle_closes.add(name)
         self._handles[name] = None
+        try:
+            closed = self._api.close(handle)
+        except BaseException:
+            self._issues.append("WJOB-HANDLE-CLOSE")
+            raise
+        if closed:
+            self._unconfirmed_handle_closes.discard(name)
+        else:
+            self._issues.append("WJOB-HANDLE-CLOSE")
+        return self.handle_closed(name)
 
     def _take_fd(self, name: str) -> int | None:
         fd = self._fds[name]
@@ -327,6 +352,8 @@ class WindowsJobProcessV1:
         return int(accounting.ActiveProcesses)
 
     def poll(self) -> int | None:
+        if self._exit_code is not None:
+            return self._exit_code
         handle = self._handles["process"]
         if handle is None:
             return self._exit_code
@@ -341,8 +368,8 @@ class WindowsJobProcessV1:
         self._exit_code = ctypes.c_int32(code.value).value
         return self._exit_code
 
-    def wait(self, deadline: float) -> int | None:
-        if not math.isfinite(deadline):
+    def wait(self, deadline: float | None) -> int | None:
+        if deadline is not None and not math.isfinite(deadline):
             raise WindowsJobError("WJOB-DEADLINE", "execution")
         if self._handles["process"] is None:
             return self._exit_code
@@ -350,14 +377,15 @@ class WindowsJobProcessV1:
             code = self.poll()
             if code is not None:
                 return code
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 return None
             handle = self._handles["process"]
             assert handle is not None
-            result = self._api.k32.WaitForSingleObject(
-                handle, max(1, min(0xFFFFFFFE, int(remaining * 1000)))
-            )
+            # An open-ended interactive wait still returns to Python to handle
+            # cancellation. A slice is not a deadline for the owned process.
+            wait_ms = 250 if remaining is None else max(1, min(0xFFFFFFFE, int(remaining * 1000)))
+            result = self._api.k32.WaitForSingleObject(handle, wait_ms)
             if result not in (self._api.WAIT_OBJECT_0, self._api.WAIT_TIMEOUT):
                 raise WindowsJobError("WJOB-DIRECT-WAIT", "execution")
 
@@ -371,7 +399,13 @@ class WindowsJobProcessV1:
             self._issues.append("WJOB-JOB-TERMINATE")
         return terminated
 
-    def settle(self, deadline: float, *, terminate: bool = False) -> WindowsJobClosureV1:
+    def settle(
+        self,
+        deadline: float,
+        *,
+        terminate: bool = False,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> WindowsJobClosureV1:
         if self._closure is not None:
             return self._closure
         if not math.isfinite(deadline):
@@ -379,14 +413,23 @@ class WindowsJobProcessV1:
         if terminate:
             self.terminate_job()
         active_zero = self._handles["job"] is None and self._pid == 0
+        stop_termination_failed = False
         try:
             while self._handles["job"] is not None:
                 if self._active_processes() == 0:
                     active_zero = True
                     break
                 now = time.monotonic()
-                if not self._job_terminated and now >= deadline - 0.25:
-                    self.terminate_job()
+                if not self._job_terminated:
+                    stop = stop_requested is not None and stop_requested()
+                    if stop:
+                        stop_requested = None
+                        if not self.terminate_job():
+                            stop_termination_failed = True
+                            self._close_handle("job")
+                            break
+                    elif now >= deadline - 0.25:
+                        self.terminate_job()
                 if now >= deadline:
                     self._issues.append("WJOB-JOB-NONEMPTY")
                     break
@@ -418,13 +461,28 @@ class WindowsJobProcessV1:
         self._close_handle("job")
         self._closure = WindowsJobClosureV1(
             self._exit_code, self._exit_code is not None or self._pid == 0, active_zero,
-            self._job_terminated, not any(self._handles.values()) and not any(self._fds.values()),
-            tuple(self._issues),
+            self._job_terminated,
+            all(self.handle_closed(name) for name in self._handles) and not any(self._fds.values()),
+            tuple(self._issues), stop_termination_failed=stop_termination_failed,
+            primary_thread_closed=self.handle_closed("thread"),
+            job_handle_closed=self.handle_closed("job"),
         )
         return self._closure
 
+    def finish(self) -> WindowsJobClosureV1:
+        """Wait for the direct result, then settle any remaining owned children."""
+        self.wait(None)
+        return self.settle(time.monotonic() + _SETTLEMENT_GRACE_SECONDS)
+
     def close(self) -> WindowsJobClosureV1:
-        return self.settle(time.monotonic() + 5.0, terminate=True)
+        return self.settle(time.monotonic() + _SETTLEMENT_GRACE_SECONDS, terminate=True)
+
+
+@dataclass
+class WindowsJobLaunchCustodyV1:
+    """A fresh caller-owned slot; the marked caller settles the exact owner."""
+
+    owner: WindowsJobProcessV1 | None = None
 
 
 class WindowsJobOwnerV1:
@@ -436,11 +494,12 @@ class WindowsJobOwnerV1:
         argv: Sequence[str],
         cwd: str | None,
         environment: Mapping[str, str] | None,
-        stdin: Literal["pipe", "null"] = "pipe",
-        stdout: Literal["pipe", "null"] = "pipe",
-        stderr: Literal["pipe", "null"] = "pipe",
+        stdin: Literal["pipe", "null", "inherit"] = "pipe",
+        stdout: Literal["pipe", "null", "inherit"] = "pipe",
+        stderr: Literal["pipe", "null", "inherit"] = "pipe",
         create_gate: Callable[[Callable[[], bool]], bool] | None = None,
         before_resume: Callable[[], None] | None = None,
+        custody: WindowsJobLaunchCustodyV1 | None = None,
         coordinator: WindowsInheritanceCoordinatorV1 | None = None,
         api: WindowsKernelV1 | None = None,
         job_memory_limit_bytes: int | None = None,
@@ -450,7 +509,11 @@ class WindowsJobOwnerV1:
         import msvcrt
         if not os.path.isabs(executable) or not argv or argv[0] != executable:
             raise WindowsJobError("WJOB-REQUEST", "launch")
-        if any(mode not in ("pipe", "null") for mode in (stdin, stdout, stderr)):
+        modes = (stdin, stdout, stderr)
+        inherit_stdio = modes == ("inherit", "inherit", "inherit")
+        if not inherit_stdio and any(mode not in ("pipe", "null") for mode in modes):
+            raise WindowsJobError("WJOB-REQUEST", "launch")
+        if custody is not None and custody.owner is not None:
             raise WindowsJobError("WJOB-REQUEST", "launch")
         validate_job_memory_limit(job_memory_limit_bytes)
         if coordinator is None:
@@ -462,8 +525,11 @@ class WindowsJobOwnerV1:
         h = process._handles
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, False)
         attr_pointer: ctypes.c_void_p | None = None
+        pending_creation: PROCESS_INFORMATION | None = None
         try:
             for name, mode in (("stdin", stdin), ("stdout", stdout), ("stderr", stderr)):
+                if mode == "inherit":
+                    continue
                 if mode == "null":
                     access = process._api.GENERIC_READ if name == "stdin" else process._api.GENERIC_WRITE
                     child = k.CreateFileW(
@@ -489,12 +555,13 @@ class WindowsJobOwnerV1:
             h["job"] = int(job)
             _set_job_limits(process._api, job, job_memory_limit_bytes)
             size = SIZE_T()
-            k.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+            attribute_count = 1 if inherit_stdio else 2
+            k.InitializeProcThreadAttributeList(None, attribute_count, 0, ctypes.byref(size))
             if not size.value:
                 raise WindowsJobError("WJOB-ATTRIBUTE", "handle-preparation")
             process._attribute_buffer = ctypes.create_string_buffer(size.value)
             attr_pointer = ctypes.cast(process._attribute_buffer, ctypes.c_void_p)
-            if not k.InitializeProcThreadAttributeList(attr_pointer, 2, 0, ctypes.byref(size)):
+            if not k.InitializeProcThreadAttributeList(attr_pointer, attribute_count, 0, ctypes.byref(size)):
                 raise WindowsJobError("WJOB-ATTRIBUTE", "handle-preparation")
             process._attribute_initialized = True
             job_value = wintypes.HANDLE(job)
@@ -503,22 +570,22 @@ class WindowsJobOwnerV1:
                 ctypes.byref(job_value), ctypes.sizeof(job_value), None, None,
             ):
                 raise WindowsJobError("WJOB-ATTRIBUTE", "handle-preparation")
-            child_handles = (wintypes.HANDLE * 3)(
-                h["stdin_child"], h["stdout_child"], h["stderr_child"]
-            )
-            if not k.UpdateProcThreadAttribute(
-                attr_pointer, 0, process._api.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                child_handles, ctypes.sizeof(child_handles), None, None,
-            ):
-                raise WindowsJobError("WJOB-ATTRIBUTE", "handle-preparation")
             startup = STARTUPINFOEXW()
             startup.StartupInfo.cb = ctypes.sizeof(startup)
-            startup.StartupInfo.dwFlags = process._api.STARTF_USESTDHANDLES
-            startup.StartupInfo.hStdInput = h["stdin_child"]
-            startup.StartupInfo.hStdOutput = h["stdout_child"]
-            startup.StartupInfo.hStdError = h["stderr_child"]
+            if not inherit_stdio:
+                child_handles = (wintypes.HANDLE * 3)(
+                    h["stdin_child"], h["stdout_child"], h["stderr_child"]
+                )
+                if not k.UpdateProcThreadAttribute(
+                    attr_pointer, 0, process._api.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                    child_handles, ctypes.sizeof(child_handles), None, None,
+                ):
+                    raise WindowsJobError("WJOB-ATTRIBUTE", "handle-preparation")
+                startup.StartupInfo.dwFlags = process._api.STARTF_USESTDHANDLES
+                startup.StartupInfo.hStdInput = h["stdin_child"]
+                startup.StartupInfo.hStdOutput = h["stdout_child"]
+                startup.StartupInfo.hStdError = h["stderr_child"]
             startup.lpAttributeList = attr_pointer
-            info = PROCESS_INFORMATION()
             command = ctypes.create_unicode_buffer(subprocess.list2cmdline(tuple(argv)))
             env_block = None
             if environment is not None:
@@ -526,11 +593,12 @@ class WindowsJobOwnerV1:
                     tuple(environment.items())
                 )
                 env_block = ctypes.create_unicode_buffer(block_text)
-            child_names = ("stdin_child", "stdout_child", "stderr_child")
+            child_names = () if inherit_stdio else ("stdin_child", "stdout_child", "stderr_child")
             with coordinator.lock:
                 if coordinator.poisoned:
                     raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
                 enabled: list[str] = []
+                launch_failed = False
                 try:
                     for name in child_names:
                         if not k.SetHandleInformation(
@@ -542,25 +610,29 @@ class WindowsJobOwnerV1:
                     created_once = False
 
                     def create_once() -> bool:
-                        nonlocal created_once
+                        nonlocal created_once, pending_creation
                         if created_once:
                             raise WindowsJobError("WJOB-CREATE-REENTRY", "process-create")
                         created_once = True
+                        pending_creation = PROCESS_INFORMATION()
                         created = bool(k.CreateProcessW(
-                            executable, command, None, None, True,
+                            executable, command, None, None, not inherit_stdio,
                             process._api.CREATE_SUSPENDED
                             | process._api.CREATE_UNICODE_ENVIRONMENT
                             | process._api.EXTENDED_STARTUPINFO_PRESENT,
-                            env_block, cwd, ctypes.byref(startup.StartupInfo), ctypes.byref(info),
+                            env_block, cwd, ctypes.byref(startup.StartupInfo), ctypes.byref(pending_creation),
                         ))
                         if created:
-                            h["process"], h["thread"] = int(info.hProcess), int(info.hThread)
-                            process._pid = int(info.dwProcessId)
+                            process._adopt_created_process(pending_creation)
+                        pending_creation = None
                         return created
 
                     created = create_once() if create_gate is None else create_gate(create_once)
                     if not created_once or not created:
                         raise WindowsJobError("WJOB-PROCESS-CREATE", "process-create")
+                except BaseException:
+                    launch_failed = True
+                    raise
                 finally:
                     restored = True
                     for name in enabled:
@@ -568,17 +640,15 @@ class WindowsJobOwnerV1:
                             restored = False
                     if not restored:
                         coordinator.poison()
-                        raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
+                        process._issues.append("WJOB-INHERITANCE-POISONED")
+                        if not launch_failed:
+                            raise WindowsJobError("WJOB-INHERITANCE-POISONED", "handle-preparation")
             for name in child_names:
                 process._close_handle(name)
             in_job = wintypes.BOOL()
             if not k.IsProcessInJob(h["process"], h["job"], ctypes.byref(in_job)) or not in_job.value:
                 raise WindowsJobError("WJOB-MEMBERSHIP", "tree-verification")
-            if before_resume is not None:
-                before_resume()
-            if k.ResumeThread(h["thread"]) != 1:
-                raise WindowsJobError("WJOB-RESUME", "process-resume")
-            process._close_handle("thread")
+            # The launcher owns pipe preparation until the target can execute.
             for name, flags in (("stdin", os.O_WRONLY), ("stdout", os.O_RDONLY), ("stderr", os.O_RDONLY)):
                 handle = h[f"{name}_parent"]
                 if handle is None:
@@ -588,13 +658,45 @@ class WindowsJobOwnerV1:
                     h[f"{name}_parent"] = None
                 except OSError as exc:
                     raise WindowsJobError("WJOB-FD-TRANSFER", "handle-preparation") from exc
+            if before_resume is not None:
+                before_resume()
+            if custody is not None:
+                # Transfer cleanup responsibility before the target can run.
+                custody.owner = process
+            if k.ResumeThread(h["thread"]) != 1:
+                raise WindowsJobError("WJOB-RESUME", "process-resume")
+            process._close_handle("thread")
             if process._issues:
                 raise WindowsJobError(process._issues[0], "handle-preparation")
             return process
         except BaseException as exc:
-            closure = process.close()
+            if custody is not None and custody.owner is process:
+                # The caller already has the owner even if no result was returned.
+                raise
+            # Win32 can fill this output before Python observes the return or finishes
+            # recording it. No returned handle is released while handoff is pending.
+            if (
+                pending_creation is not None
+                and pending_creation.hProcess and pending_creation.hThread
+                and pending_creation.dwProcessId and pending_creation.dwThreadId
+            ):
+                process._adopt_created_process(pending_creation)
+            closure = None
             try:
-                exc.windows_job_closure = closure
+                closure = process.close()
+            except BaseException as cleanup:
+                # Keep the original launch exception; no further close is safe
+                # when the first settlement attempt did not report its outcome.
+                try:
+                    exc.windows_job_cleanup_error = cleanup
+                except (AttributeError, TypeError):
+                    pass
+            try:
+                if closure is not None:
+                    exc.windows_job_closure = closure
+                if closure is None or not closure.complete:
+                    # Transfer the original owner, never rediscover it from a PID.
+                    exc.windows_job_pending_owner = process
             except (AttributeError, TypeError):
                 pass
             raise
@@ -606,5 +708,6 @@ def windows_job_module_contract_v1() -> tuple[str, type[WindowsJobOwnerV1], type
 
 __all__ = (
     "WindowsJobClosureV1", "WindowsJobError", "WindowsJobOwnerV1",
-    "WindowsJobProcessV1", "WindowsInheritanceCoordinatorV1", "WindowsKernelV1",
+    "WindowsJobProcessV1", "WindowsJobLaunchCustodyV1",
+    "WindowsInheritanceCoordinatorV1", "WindowsKernelV1",
 )

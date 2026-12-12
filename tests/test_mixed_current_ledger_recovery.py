@@ -10,6 +10,7 @@ import sys
 import os
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 
 from tests.test_invalid_current_suffix_disposition import disposition
@@ -876,6 +877,38 @@ def _history_cli(item: Path, request: dict, *, apply: bool = True):
         capture_output=True, text=True,
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
     )
+
+
+def test_finalized_history_receipt_serializes_once_and_reconstructs_exact_bytes(tmp_path, monkeypatch):
+    owner = load_script(LIFECYCLE, "mixed_final_receipt_test_owner")
+    item = tmp_path / "work-items" / "active" / "history-receipt"
+    original, request = _history_fixture(item)
+    request_bytes = _line(request)
+    serialized = []
+
+    def count_receipt_dumps(value, *args, **kwargs):
+        if isinstance(value, dict) and value.get("operationId") == request["operationId"] and "historySha256" in value:
+            serialized.append(copy.deepcopy(value))
+        return json.dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(owner, "json", SimpleNamespace(**{**vars(json), "dumps": count_receipt_dumps}))
+    first = owner.recover_mixed_current_ledger(tmp_path, request_bytes, apply_admitted=True)
+    assert first["applied"] and not first["replay"]
+    assert first["unresolvedHistory"]
+    receipt = item / f"agent-runs.mixed.{request['operationId']}.receipt.json"
+    committed_receipt = receipt.read_bytes()
+    expected = json.loads(committed_receipt)
+    assert serialized == [expected]
+    assert expected["unresolvedHistory"] == first["unresolvedHistory"]
+    assert expected["historySha256"] == _sha(original)
+    assert committed_receipt == (json.dumps(expected, ensure_ascii=False, sort_keys=True,
+                                             separators=(",", ":")).encode("utf-8") + b"\n")
+    receipt.unlink()
+    serialized.clear()
+    replay = owner.recover_mixed_current_ledger(tmp_path, request_bytes, apply_admitted=True)
+    assert replay["applied"] and replay["replay"]
+    assert serialized == [expected]
+    assert receipt.read_bytes() == committed_receipt
 
 
 @pytest.mark.parametrize("slug,extra", [("general-history", False), ("renamed-evidence", True)])

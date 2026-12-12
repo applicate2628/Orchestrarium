@@ -193,6 +193,11 @@ def _load_manifest(path: Path, *, predecessor_only: bool = False) -> dict[str, A
         raise _fail("manifest cannot be read from its bound handle") from exc
     finally:
         bound.close()
+    return _decode_manifest(raw, predecessor_only=predecessor_only)
+
+
+def _decode_manifest(raw: bytes, *, predecessor_only: bool = False) -> dict[str, Any]:
+    """Validate the schema independently of how the ordinary file was bound."""
     try:
         manifest = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:

@@ -314,7 +314,7 @@ def test_record_consumes_managed_member_image_without_expanding_mutation_paths(t
         INSTALL._CanonicalSkillPlan("demo", source, INSTALL._tree_sha256(source),
             INSTALL._tree_sha256(installed), None, True), installed, managed_before, None)
     plan = SimpleNamespace(skills=(member,), nonlead_expected=(("demo", member.managed_after),),
-        lead_receipt=None, member_selection=None)
+        stage=None, lead_receipt=None, member_selection=None)
     receipt = target / CODEC.RECEIPT_NAME
     paths = [receipt, *INSTALL._canonical_skill_snapshot_paths(skills, plan)]
     assert all(path != unchanged and path not in unchanged.parents for path in paths)
@@ -349,3 +349,124 @@ def test_record_consumes_managed_member_image_without_expanding_mutation_paths(t
             assert extra.relative_to(tmp_path).as_posix() not in received["files"]
         assert extra.read_bytes() == b"protected operator content\n"
         transaction.commit()
+
+
+@pytest.mark.parametrize("case", ("unchanged", "edited", "absent-leaf", "absent-parent", "unreadable",
+                                  "unsettled-read", "unsettled-identity", "save-after-hash",
+                                  "save-preserving-length-and-mtime", "non-file"))
+def test_prior_receipt_carries_only_observed_ordinary_payload(tmp_path, monkeypatch, case):
+    import hashlib
+
+    home = tmp_path / "profile"
+    target = home / ".claude"
+    payload = target / "skills"
+    prior_leaf = payload / "previous" / "SKILL.md"
+    generated = payload / "new.md"
+    payload.mkdir(parents=True)
+    old = b"recorded payload\n"
+    if case != "absent-parent":
+        prior_leaf.parent.mkdir()
+    if case == "non-file":
+        prior_leaf.mkdir()
+    elif case not in {"absent-leaf", "absent-parent"}:
+        prior_leaf.write_bytes(b"changed by operator\n" if case == "edited" else old)
+    prior_key = prior_leaf.relative_to(home).as_posix()
+    receipt = target / CODEC.RECEIPT_NAME
+    before = CODEC.encode_record({prior_key: hashlib.sha256(old).hexdigest()}, "claude", "global", configs={})
+    receipt.write_bytes(before)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(INSTALL.tempfile, "tempdir", str(temp))
+
+    documents = [home / path for path in INSTALL.get_client("claude")["documents"]["global"]]
+    def operation():
+        with INSTALL._InstallTransaction([receipt, generated, *documents], enabled=True) as tx:
+            owner = INSTALL._CreateOnlyMutablePath(home, tx, dry_run=False)
+            if not generated.is_file():
+                owner.create_file(generated.relative_to(home), b"independent update\n")
+            assert all(root != prior_leaf and root not in prior_leaf.parents for root in tx.paths)
+            INSTALL._record_provider_install(
+                ROOT, "claude", "global", target, home, tx, owner,
+                receipt.read_text(encoding="utf-8"), {}, target / "CLAUDE.md", None,
+                target / "settings.json", target / "agents", False)
+            tx.commit()
+
+    if case in {"save-after-hash", "save-preserving-length-and-mtime"}:
+        # Perform an actual operator save on the same file after its name and
+        # identity have been checked; do not substitute a fake match result.
+        actual_match = INSTALL._InstallTransaction._node_metadata_matches
+        saved = old.upper() if case == "save-preserving-length-and-mtime" else b"edited in place\n"
+        observations = []
+        def save_after_match(path, witness):
+            result = actual_match(path, witness)
+            if path == prior_leaf and not observations:
+                assert result and witness is not None
+                assert prior_leaf.read_bytes() == old
+                before_save = path.stat()
+                with path.open("r+b") as out:
+                    out.seek(0)
+                    out.write(saved)
+                    out.truncate()
+                if case == "save-preserving-length-and-mtime":
+                    INSTALL.os.utime(path, ns=(before_save.st_atime_ns, before_save.st_mtime_ns))
+                    assert path.stat().st_mtime_ns == before_save.st_mtime_ns
+                assert INSTALL.os.path.samestat(before_save, path.stat())
+                observations.append(path)
+            return result
+        monkeypatch.setattr(INSTALL._InstallTransaction, "_node_metadata_matches", staticmethod(save_after_match))
+        with pytest.raises(INSTALL._InstallFailure, match="E_PROVIDER_RECEIPT_DRIFT"):
+            operation()
+        assert observations == [prior_leaf]
+        assert prior_leaf.read_bytes() == saved
+        assert receipt.read_bytes() == before
+        assert not generated.exists()
+        return
+
+    if case in {"unsettled-identity", "non-file"}:
+        actual_match = INSTALL._InstallTransaction._node_metadata_matches
+        def unresolved(path, witness):
+            if case == "unsettled-identity" and path == prior_leaf:
+                return False
+            return actual_match(path, witness)
+        monkeypatch.setattr(INSTALL._InstallTransaction, "_node_metadata_matches", staticmethod(unresolved))
+        with pytest.raises((OSError, INSTALL._InstallFailure)):
+            operation()
+        assert receipt.read_bytes() == before
+        assert not generated.exists()
+        return
+
+    if case in {"unreadable", "unsettled-read"}:
+        error = PermissionError if case == "unreadable" else FileNotFoundError
+        actual_path_read = Path.read_bytes
+        actual_os_open = INSTALL.os.open
+        def fail_read(path):
+            if path == prior_leaf:
+                raise error("injected observer failure")
+            return actual_path_read(path)
+        def fail_open(path, *args, **kwargs):
+            if Path(path) == prior_leaf:
+                raise error("injected observer failure")
+            return actual_os_open(path, *args, **kwargs)
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "read_bytes", fail_read)
+            mp.setattr(INSTALL.os, "open", fail_open)
+            with pytest.raises((OSError, INSTALL._InstallFailure)):
+                operation()
+        assert receipt.read_bytes() == before
+        assert not generated.exists()
+        assert prior_leaf.read_bytes() == old
+        return
+
+    operation()
+    after = receipt.read_bytes()
+    files = CODEC.decode_record(after, "claude", "global")["files"]
+    expected = {generated.relative_to(home).as_posix(): hashlib.sha256(b"independent update\n").hexdigest()}
+    if case == "unchanged":
+        expected[prior_key] = hashlib.sha256(old).hexdigest()
+    assert files == expected
+    if case == "edited":
+        assert prior_leaf.read_bytes() == b"changed by operator\n"
+    elif case != "unchanged":
+        assert not prior_leaf.exists()
+    operation()
+    assert receipt.read_bytes() == after

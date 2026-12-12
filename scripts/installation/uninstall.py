@@ -43,7 +43,30 @@ def _remove_hooks(backend, root, data, spec, provider, scope, anchor, codec):
     return helper.encode_hook_config(data)
 
 
-def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
+def _linked_claude_payloads(backend, root, provider, mode, target, anchor, paths):
+    """Bind only declared subroots actually needed by logical receipt paths."""
+    bindings = {}
+    if provider == "claude":
+        declared = tuple(anchor / path for path in paths)
+        for name in sorted(backend._CLAUDE_LINKED_SUBROOT_NAMES):
+            logical = target / name
+            if any(path.is_relative_to(logical) for path in declared):
+                resolved, authority = backend._resolve_global_claude_linked_subroot(
+                    root, target, mode, name)
+                if authority is not None:
+                    bindings[logical] = (resolved, authority)
+    return bindings
+
+
+def _payload_location(anchor, bindings, relative):
+    logical = anchor / relative
+    for prefix, (resolved, authority) in bindings.items():
+        if logical.is_relative_to(prefix):
+            return resolved / logical.relative_to(prefix), authority
+    return logical, None
+
+
+def _run_owned_copies(backend, root: Path, provider: str, args, writer_check) -> int:
     mode, target, project = backend._target(provider, args)
     backend._require_provider_copy_isolation(root, provider, mode, target, project, removing=True)
     scope = "global" if mode == "global" else "project"
@@ -69,15 +92,25 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
     if "configs" not in record:
         raise ValueError("Legacy receipt lacks configuration ownership; migration required")
     apply = bool(args.apply and not args.dry_run)
-    paths = [receipt_path, *(anchor / path for path in record["files"]),
-             *(anchor / path for path in record["configs"]),
-             *(anchor / path for path in record.get("directories", []))]
+    payload_paths = tuple(record["files"]) + tuple(record.get("directories", []))
+    if _linked_claude_payloads(backend, root, provider, mode, target, anchor, payload_paths):
+        # A logical claim does not prove historical physical ownership,
+        # even if today's linked target has the same content and file ID.
+        raise backend._InstallFailure("E_PROVIDER_RECEIPT_INVALID", "verify")
+
+    # Validate parents before snapshotting. A changed leaf link is a
+    # preserved object, not authority to snapshot its unrelated referent.
+    active_payloads = tuple(reader.destination(Path(path), allow_leaf_reparse=True)
+                            for path in payload_paths)
+    controls = [reader.destination(Path(path)) for path in record["configs"]]
+    paths = [receipt_path, *active_payloads, *controls]
     # One snapshot per enclosing root, not one repeated tree snapshot per member.
     minimal_paths = []
     for path in sorted(set(paths), key=lambda value: len(value.parts)):
         if not any(base == path or base in path.parents for base in minimal_paths):
             minimal_paths.append(path)
-    with backend._InstallTransaction(minimal_paths, enabled=apply) as transaction:
+    with backend._InstallTransaction(minimal_paths, enabled=apply,
+            link_object_paths=active_payloads) as transaction:
         owner = backend._CreateOnlyMutablePath(anchor, transaction, dry_run=not apply)
         current_receipt = backend._read_owned_text(receipt_path, owner, preserve_newlines=True)
         if current_receipt is None or current_receipt.encode("utf-8") != before:
@@ -142,6 +175,7 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
         if not apply:
             print("RESULT: uninstall preview only; pass --apply to remove owned content")
             return 0
+        writer_check()
         def assert_config_state():
             for relative, expected in current_configs.items():
                 path = owner.destination(Path(relative))
@@ -203,11 +237,13 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
         remaining = {path: record["files"][path] for path in sorted(preserve)}
         payload = codec.encode_record(remaining, provider, scope, configs=residual_configs, directories=sorted(remaining_directories))
         assert_config_state()
-        owner.replace_file_atomic(receipt_path.relative_to(anchor), payload, fsync="required")
+        if payload != before:
+            owner.replace_file_atomic(receipt_path.relative_to(anchor), payload, fsync="required")
         current_receipt = backend._read_owned_text(receipt_path, owner, preserve_newlines=True)
         if current_receipt is None or current_receipt.encode("utf-8") != payload:
             raise ValueError("Uninstall record readback failed")
         assert_config_state()
+        writer_check()
         transaction.commit()
     if preserve or residual_configs:
         print("RESULT: partial uninstall; modified content preserved")
@@ -216,7 +252,7 @@ def _run_owned_copies(backend, root: Path, provider: str, args) -> int:
     return 0
 
 
-def _run_selected_current(backend, root: Path, provider: str, args) -> int:
+def _run_selected_current(backend, root: Path, provider: str, args, writer_check) -> int:
     mode, target, project = backend._target(provider, args)
     scope = "global" if mode == "global" else "project"
     anchor = backend._resolve_global_home() if project is None else project
@@ -239,20 +275,9 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
     configuration = backend._load_module_from_path("orche_uninstall_configuration", root / "scripts/installation/configuration.py")
     controls = codec.fresh_control_paths(provider, scope)
     document_paths = codec.get_client(provider)["documents"][scope]
-    bindings = {}
-    for name in sorted(backend._CLAUDE_LINKED_SUBROOT_NAMES):
-        logical = target / name
-        if any((anchor / p).is_relative_to(logical) for p in record["files"]):
-            resolved, authority = backend._resolve_global_claude_linked_subroot(
-                root, target, mode, name)
-            if authority is not None:
-                bindings[logical] = (resolved, authority)
+    bindings = _linked_claude_payloads(backend, root, provider, mode, target, anchor, record["files"])
     def location(relative):
-        logical = anchor / relative
-        for prefix, (resolved, authority) in bindings.items():
-            if logical.is_relative_to(prefix):
-                return resolved / logical.relative_to(prefix), authority
-        return logical, None
+        return _payload_location(anchor, bindings, relative)
     paths = [receipt, *(location(p)[0] for p in record["files"]),
              *(anchor / p for p in controls)]
     if len(set(paths)) != len(paths):
@@ -263,7 +288,7 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
         for logical, (_, authority) in bindings.items()]
     apply = bool(args.apply and not args.dry_run)
     for _, authority in bindings.values():
-        authority.assert_current()
+        backend._assert_global_claude_linked_subroot_authority(root, authority)
     with backend._InstallTransaction(paths, enabled=apply) as transaction:
         owner = backend._CreateOnlyMutablePath(anchor, transaction, dry_run=not apply)
         current_receipt = backend._read_owned_text(receipt, owner, preserve_newlines=True)
@@ -359,6 +384,7 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
             transaction.commit()  # Settled no-op; all content is preserved.
             print("RESULT: preserved installation; control ownership is incomplete")
             return 2 if record["files"] or configs else 0
+        writer_check()
         current_documents = {key: value[0] for key, value in documents.items()}
         def assert_control_state():
             for key, expected in current_documents.items():
@@ -396,7 +422,7 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
             selected, suffix = destination(relative)
             selected.remove_exact_file(suffix, record["files"][relative])
         for _, authority in bindings.values():
-            authority.assert_current()
+            backend._assert_global_claude_linked_subroot_authority(root, authority)
         assert_control_state()
         residual = dict(record)
         residual["files"] = {p: record["files"][p] for p in preserve}
@@ -409,8 +435,9 @@ def _run_selected_current(backend, root: Path, provider: str, args) -> int:
         if current_receipt is None or current_receipt.encode("utf-8") != payload:
             raise ValueError("E_UNINSTALL_RECEIPT_READBACK")
         for _, authority in bindings.values():
-            authority.assert_current()
+            backend._assert_global_claude_linked_subroot_authority(root, authority)
         assert_control_state()
+        writer_check()
         transaction.commit()
     print("RESULT: selected current content removed; unrecorded data retained")
     return 2 if preserve else 0
@@ -436,7 +463,31 @@ def run(backend, root: Path, provider: str, args) -> int:
     if record.get("layout") == codec.LAYOUT:
         if getattr(args, "uninstall_selection", None) is not None:
             raise ValueError("Current-selection token does not authorize copy-layout uninstall")
-        return _run_owned_copies(backend, root, provider, args)
-    if provider != "claude":
+        backend._require_provider_copy_isolation(root, provider, mode, target, project, removing=True)
+        remove = _run_owned_copies
+    elif provider == "claude":
+        remove = _run_selected_current
+    else:
         raise ValueError("Selected-current uninstall is qualified only for Claude")
-    return _run_selected_current(backend, root, provider, args)
+    if not args.apply or args.dry_run:
+        return remove(backend, root, provider, args, lambda: None)
+
+    # Same physical receipt slots as ordinary installation and selected updates.
+    # The first decode only chooses a receiver; bind and reread before acting.
+    if provider == "codex":
+        logical = (anchor / ".agents")
+        agents, authority = backend._canonical_agents_binding(root, logical, mode)
+        skills = agents / "skills"
+    else:
+        skills, authority = backend._resolve_global_claude_linked_subroot(root, target, mode, "skills")
+    canonical = skills / backend._NONLEAD_RECEIPT_NAME
+    with backend._install_receipt_writers(root, (canonical, receipt), dry_run=False,
+                                         fresh_allowed=True) as check:
+        def writer_check():
+            check()
+            if authority is not None:
+                authority.assert_current()
+        writer_check()
+        if backend._read_owned_text(receipt, reader, preserve_newlines=True) != raw:
+            raise ValueError("E_UNINSTALL_RECEIPT_DRIFT")
+        return remove(backend, root, provider, args, writer_check)

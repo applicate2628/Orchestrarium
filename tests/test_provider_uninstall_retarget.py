@@ -24,7 +24,7 @@ def link(path, target):
         path.symlink_to(target, target_is_directory=True)
 
 
-@pytest.mark.parametrize("kind", ["agents", "commands"])
+@pytest.mark.parametrize("kind", ["agents", "skills", "commands"])
 @pytest.mark.parametrize("apply", [False, True])
 @pytest.mark.parametrize("layout", ["ordinary", "linked-unchanged", "linked-retargeted"])
 def test_logical_receipt_preserves_linked_instruction_roots(tmp_path, monkeypatch, kind, apply, layout, capsys):
@@ -61,6 +61,14 @@ def test_logical_receipt_preserves_linked_instruction_roots(tmp_path, monkeypatc
         else:
             logical.unlink()
         link(logical, second)
+    transactions = []
+    transaction_init = backend._InstallTransaction.__init__
+
+    def record_transaction(self, paths, *args, **kwargs):
+        transactions.append(kwargs.get("enabled", True))
+        return transaction_init(self, paths, *args, **kwargs)
+
+    monkeypatch.setattr(backend._InstallTransaction, "__init__", record_transaction)
     arguments = ["--global", "--uninstall"] + (["--apply"] if apply else [])
     result = backend.install("claude", arguments)
     captured = capsys.readouterr()
@@ -75,6 +83,7 @@ def test_logical_receipt_preserves_linked_instruction_roots(tmp_path, monkeypatc
         return
     assert result == 1
     assert "uninstall preserved unverified state" in output
+    assert transactions and not any(transactions)  # No snapshot or enabled mutation.
     assert receipt.read_bytes() == receipt_before
     assert {path: path.read_bytes() for path in before} == before
     assert set(first.iterdir()) | set(second.iterdir()) == set(before)

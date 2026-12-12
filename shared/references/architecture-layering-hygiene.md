@@ -8,6 +8,8 @@ Synthesized from a layer-library architecture rule (a numerical-solver repo) and
 domain specifics (FEM/MoM, CMake, strict-FP byte-gate); only the generalizable core remains. The
 laws state DEFAULTS with named exceptions — apply them as pressure tests, not absolutes (an
 over-absolute reading produces false findings).
+For concise review questions behind SOLID and related principles, see the
+[design and review glossary](spine/governance-glossary.md#design-and-review-principles).
 
 ## The principle
 

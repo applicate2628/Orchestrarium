@@ -1,0 +1,559 @@
+{
+  "schemaVersion": 1,
+  "modelReference": {
+    "benchmarkSnapshot": {
+      "publisher": "Artificial Analysis",
+      "methodology": "Intelligence Index v5.0.1",
+      "observedDate": "2026-11-22",
+      "models": {
+        "codex": {
+          "gpt-6.2-astra": {
+            "sourceUrl": "https://artificialanalysis.ai/models/comparisons/gpt-6-2-astra-vs-gpt-6-2-sol",
+            "efforts": {
+              "medium": {
+                "intelligenceIndex": 57,
+                "costUsdPerTask": 1.62,
+                "minutesPerTask": 5.0
+              },
+              "high": {
+                "intelligenceIndex": 60,
+                "costUsdPerTask": 2.07,
+                "minutesPerTask": 6.7
+              },
+              "xhigh": {
+                "intelligenceIndex": 62,
+                "costUsdPerTask": 2.52,
+                "minutesPerTask": 8.1
+              },
+              "max": {
+                "intelligenceIndex": 62,
+                "costUsdPerTask": 4.0,
+                "minutesPerTask": 14.9
+              }
+            }
+          },
+          "gpt-6.2-sol": {
+            "sourceUrl": "https://artificialanalysis.ai/models/comparisons/gpt-6-2-sol-vs-gpt-6-luna",
+            "efforts": {
+              "medium": {
+                "intelligenceIndex": 53,
+                "costUsdPerTask": 0.41,
+                "minutesPerTask": 3.6
+              },
+              "high": {
+                "intelligenceIndex": 55,
+                "costUsdPerTask": 0.56,
+                "minutesPerTask": 5.2
+              },
+              "xhigh": {
+                "intelligenceIndex": 56,
+                "costUsdPerTask": 0.65,
+                "minutesPerTask": 6.2
+              },
+              "max": {
+                "intelligenceIndex": 57,
+                "costUsdPerTask": 1.01,
+                "minutesPerTask": 10.1
+              }
+            }
+          },
+          "gpt-6.1-terra": {
+            "sourceUrl": "https://artificialanalysis.ai/models/comparisons/gpt-6-2-astra-vs-gpt-6-1-terra",
+            "efforts": {
+              "medium": {
+                "intelligenceIndex": 38,
+                "costUsdPerTask": 0.17,
+                "minutesPerTask": 2.9
+              },
+              "high": {
+                "intelligenceIndex": 42,
+                "costUsdPerTask": 0.26,
+                "minutesPerTask": 4.3
+              },
+              "xhigh": {
+                "intelligenceIndex": 45,
+                "costUsdPerTask": 0.4,
+                "minutesPerTask": 6.8
+              },
+              "max": {
+                "intelligenceIndex": 51,
+                "costUsdPerTask": 0.96,
+                "minutesPerTask": 15.1
+              }
+            }
+          },
+          "gpt-6-luna": {
+            "sourceUrl": "https://artificialanalysis.ai/models/comparisons/gpt-6-2-sol-vs-gpt-6-luna",
+            "efforts": {
+              "medium": {
+                "intelligenceIndex": 18,
+                "costUsdPerTask": 0.0422,
+                "minutesPerTask": 3.5
+              },
+              "high": {
+                "intelligenceIndex": 21,
+                "costUsdPerTask": 0.0729,
+                "minutesPerTask": 5.7
+              },
+              "xhigh": {
+                "intelligenceIndex": 23,
+                "costUsdPerTask": 0.1,
+                "minutesPerTask": 7.2
+              },
+              "max": {
+                "intelligenceIndex": 28,
+                "costUsdPerTask": 0.15,
+                "minutesPerTask": 11.8
+              }
+            }
+          }
+        }
+      },
+      "costBaseline": {
+        "provider": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "high"
+      }
+    },
+    "capabilitySources": {
+      "codex": "https://developers.openai.com/api/docs/guides/model-selection"
+    },
+    "models": {
+      "codex": {
+        "gpt-6.3-astra": {
+          "strength": "Preferred Astra generation for admitted tasks when the host reports the exact effort.",
+          "tradeoff": "Verify the selected host and scope. Earlier Astra measurements do not apply."
+        },
+        "gpt-6.2-astra": {
+          "strength": "Compatibility Astra choice for existing controls or hosts without the preferred pair.",
+          "tradeoff": "Higher token rates; reserve for tasks where a reasoning error or missed finding is expensive."
+        },
+        "gpt-6.2-sol": {
+          "strength": "Strong general coding, multi-step work and most engineering reviews.",
+          "tradeoff": "For difficult scientific formulation or fragile evidence, prefer the stronger qualified candidate."
+        },
+        "gpt-6.1-terra": {
+          "strength": "Fast visual and computer-use work, repository comprehension and bounded fixes.",
+          "tradeoff": "Use an independent check for subtle scientific judgments and broad design changes."
+        },
+        "gpt-6-luna": {
+          "strength": "Efficient for high-volume, bounded work with clear acceptance checks.",
+          "tradeoff": "Not a substitute for critical review, ambiguous design or final acceptance."
+        }
+      }
+    }
+  },
+  "codexModelUpgrades": {
+    "gpt-6.2-astra": "gpt-6.3-astra"
+  },
+  "codexUnobservedPreferences": {
+    "astra-high": "gpt-6.3-astra",
+    "astra-xhigh": "gpt-6.3-astra"
+  },
+  "modelTierOrder": [
+    "mechanical",
+    "balanced",
+    "frontier",
+    "apex"
+  ],
+  "effortOrder": [
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "finalAuthorizingRoles": [
+    "architecture-reviewer",
+    "security-reviewer"
+  ],
+  "profiles": {
+    "luna-high": {
+      "modelTier": "mechanical",
+      "effort": "high",
+      "codexModel": "gpt-6-luna",
+      "useCriteria": "Explicit lower-effort choice for fully specified bounded work; Extra high is the factory default. Named mechanical roles retain their exact caller contracts and no decision authority."
+    },
+    "luna-xhigh": {
+      "modelTier": "mechanical",
+      "effort": "xhigh",
+      "codexModel": "gpt-6-luna",
+      "useCriteria": "Default for exact mechanical work and a candidate for supervised bounded work with an objective oracle. No task-selection or acceptance authority; no mandatory cheaper-model trial."
+    },
+    "frontier-medium": {
+      "modelTier": "frontier",
+      "effort": "medium",
+      "codexModel": "gpt-6.2-sol",
+      "useCriteria": "Explicit bounded work with an accepted, directly testable contract; not critical review, security, or recovery."
+    },
+    "frontier-high": {
+      "modelTier": "frontier",
+      "effort": "high",
+      "codexModel": "gpt-6.2-sol",
+      "useCriteria": "Primary ordinary coding and implementation candidate. Compare total cost of a verified result, including rework, rather than token price alone."
+    },
+    "frontier-xhigh": {
+      "modelTier": "frontier",
+      "effort": "xhigh",
+      "codexModel": "gpt-6.2-sol",
+      "useCriteria": "Demanding work with caller-justified additional reasoning."
+    },
+    "apex-max": {
+      "modelTier": "apex",
+      "effort": "max",
+      "codexModel": "gpt-6.2-sol",
+      "useCriteria": "Explicit Sol Max choice with separate exact-launch user agreement. Not an automatic substitute for Astra or a prerequisite before choosing Astra."
+    },
+    "astra-medium": {
+      "modelTier": "apex",
+      "effort": "medium",
+      "codexModel": "gpt-6.2-astra",
+      "useCriteria": "Explicit exception for difficult unknown-model research, conflicting assumptions, or costly latent error; direct selection allowed without an automatic ladder."
+    },
+    "astra-high": {
+      "modelTier": "apex",
+      "effort": "high",
+      "codexModel": "gpt-6.2-astra",
+      "useCriteria": "Preferred scientific formulation candidate and eligible for complex substantive audits, architecture and security when the authorized task warrants it. Scoped task authorization may cover retries; provider, spending and Max approvals remain separate."
+    },
+    "astra-xhigh": {
+      "modelTier": "apex",
+      "effort": "xhigh",
+      "codexModel": "gpt-6.2-astra",
+      "useCriteria": "Select when scientific formulation, complex audit, architecture or security needs additional reasoning. Same scoped task authorization boundary as Astra High; no automatic promotion or unbounded spending grant."
+    },
+    "astra-max": {
+      "modelTier": "apex",
+      "effort": "max",
+      "codexModel": "gpt-6.2-astra",
+      "useCriteria": "Maximum Astra effort only with explicit user approval."
+    },
+    "terra-6.1-medium": {
+      "modelTier": "balanced",
+      "effort": "medium",
+      "codexModel": "gpt-6.1-terra",
+      "useCriteria": "Explicit legacy lower-effort choice, not the factory recommendation. Compare against Terra High and Sol on the actual task."
+    },
+    "terra-6.1-high": {
+      "modelTier": "balanced",
+      "effort": "high",
+      "codexModel": "gpt-6.1-terra",
+      "useCriteria": "Task-specific candidate for bounded verifiable work, repository comprehension, visual tasks and selected physics checks. Not a mandatory first rung or a general science/coding superiority claim."
+    },
+    "terra-6.1-xhigh": {
+      "modelTier": "balanced",
+      "effort": "xhigh",
+      "codexModel": "gpt-6.1-terra",
+      "useCriteria": "Demanding ordinary work when actual task fit justifies Extra high."
+    },
+    "terra-6.1-max": {
+      "modelTier": "balanced",
+      "effort": "max",
+      "codexModel": "gpt-6.1-terra",
+      "useCriteria": "Individually agreed supplemental Max choice when task evidence justifies it; preserve independent scientific acceptance. No automatic alternative to Astra."
+    },
+    "luna-max": {
+      "modelTier": "mechanical",
+      "effort": "max",
+      "codexModel": "gpt-6-luna",
+      "useCriteria": "Individually agreed supervised exploration/engineering producer; not named mechanical or critical/final authority."
+    }
+  },
+  "taskClasses": {
+    "micro": {
+      "requiredModelTier": "mechanical",
+      "requiredEffort": "high",
+      "mutationClass": "read-only"
+    },
+    "mechanical-read": {
+      "requiredModelTier": "mechanical",
+      "requiredEffort": "medium",
+      "mutationClass": "read-only"
+    },
+    "mechanical": {
+      "requiredModelTier": "mechanical",
+      "requiredEffort": "medium",
+      "mutationClass": "bounded-write"
+    },
+    "exploration": {
+      "requiredModelTier": "balanced",
+      "requiredEffort": "high",
+      "mutationClass": "read-only",
+      "admissibleProfiles": ["luna-high", "luna-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "luna-max", "terra-6.1-max"]
+    },
+    "engineering": {
+      "requiredModelTier": "balanced",
+      "requiredEffort": "high",
+      "mutationClass": "bounded-write",
+      "admissibleProfiles": ["luna-high", "luna-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "luna-max", "terra-6.1-max"]
+    },
+    "planning": {
+      "requiredModelTier": "balanced",
+      "requiredEffort": "high",
+      "mutationClass": "read-only",
+      "admissibleProfiles": ["frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-high", "terra-6.1-xhigh", "terra-6.1-max"]
+    },
+    "review": {
+      "requiredModelTier": "balanced",
+      "requiredEffort": "high",
+      "mutationClass": "read-only",
+      "admissibleProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-high", "terra-6.1-xhigh", "terra-6.1-max"]
+    },
+    "critical-design": {
+      "requiredModelTier": "frontier",
+      "requiredEffort": "xhigh",
+      "mutationClass": "read-only",
+      "admissibleProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "critical-security": {
+      "requiredModelTier": "frontier",
+      "requiredEffort": "xhigh",
+      "mutationClass": "read-only",
+      "admissibleProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "recovery": {
+      "requiredModelTier": "frontier",
+      "requiredEffort": "high",
+      "mutationClass": "bounded-write",
+      "admissibleProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "terra-6.1-max"]
+    }
+  },
+  "roles": {
+    "mechanical-scout": {
+      "defaultProfile": "luna-xhigh",
+      "allowedProfiles": ["luna-high", "luna-xhigh"]
+    },
+    "mechanical-worker": {
+      "defaultProfile": "luna-xhigh",
+      "allowedProfiles": ["luna-high", "luna-xhigh"]
+    },
+    "default": {
+      "defaultProfile": "frontier-xhigh",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "explorer": {
+      "defaultProfile": "terra-6.1-high",
+      "previousFactoryProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "luna-max", "terra-6.1-max"]
+    },
+    "worker": {
+      "defaultProfile": "frontier-high",
+      "previousFactoryProfile": "frontier-high",
+      "taskDefaultProfiles": {"recovery": "frontier-high"},
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "analyst": {
+      "defaultProfile": "terra-6.1-high",
+      "previousFactoryProfile": "frontier-high",
+      "taskDefaultProfiles": {"exploration": "terra-6.1-high"},
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "planner": {
+      "defaultProfile": "terra-6.1-high",
+      "previousFactoryProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "architect": {
+      "defaultProfile": "frontier-xhigh",
+      "allowedProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "architecture-reviewer": {
+      "defaultProfile": "frontier-xhigh",
+      "allowedProfiles": ["frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "algorithm-scientist": {
+      "defaultProfile": "astra-high",
+      "allowedProfiles": ["frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "computational-scientist": {
+      "defaultProfile": "astra-high",
+      "allowedProfiles": ["frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "security-engineer": {
+      "defaultProfile": "frontier-xhigh",
+      "allowedProfiles": ["frontier-high", "frontier-xhigh", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "security-reviewer": {
+      "defaultProfile": "frontier-xhigh",
+      "allowedProfiles": ["frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "backend-engineer": {
+      "defaultProfile": "frontier-high",
+      "previousFactoryProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "platform-engineer": {
+      "defaultProfile": "frontier-high",
+      "previousFactoryProfile": "frontier-high",
+      "taskDefaultProfiles": {"recovery": "frontier-high"},
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "qa-engineer": {
+      "defaultProfile": "terra-6.1-high",
+      "previousFactoryProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "knowledge-archivist": {
+      "defaultProfile": "terra-6.1-high",
+      "previousFactoryProfile": "frontier-medium",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "luna-max", "terra-6.1-max"]
+    },
+    "scientific-software-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    }
+  },
+  "skillOnlyRoles": {
+    "consultant": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "product-manager": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "product-analyst": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "astra-medium", "astra-high", "astra-xhigh", "luna-max", "terra-6.1-max"]
+    },
+    "ux-designer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "performance-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "reliability-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["frontier-high", "frontier-xhigh", "apex-max", "astra-high", "astra-xhigh", "astra-max"]
+    },
+    "frontend-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "qt-ui-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "model-view-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "data-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "toolchain-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "geometry-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "graphics-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "visualization-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["luna-high", "luna-xhigh", "terra-6.1-medium", "terra-6.1-high", "terra-6.1-xhigh", "frontier-medium", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "luna-max", "terra-6.1-max"]
+    },
+    "performance-reviewer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "accessibility-reviewer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "ux-reviewer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    },
+    "ui-test-engineer": {
+      "defaultProfile": "frontier-high",
+      "allowedProfiles": ["terra-6.1-high", "terra-6.1-xhigh", "frontier-high", "frontier-xhigh", "apex-max", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "terra-6.1-max"]
+    }
+  },
+  "mechanicalExecutionContract": {
+    "schemaVersion": 1,
+    "requiresFullySpecifiedTask": true,
+    "decisionAuthority": "none",
+    "ambiguity": "abort",
+    "fallback": "none",
+    "objectiveOracle": "caller-required",
+    "defaultEffort": "xhigh",
+    "allowedCallerEfforts": ["high", "xhigh", "max"],
+    "scout": {
+      "status": "native-required-when-feature-enabled",
+      "planContract": "LunaExecutionContractV1",
+      "outputContract": "ScoutFactsV1",
+      "readProbeOrder": "caller-specified-exact-order",
+      "targetBinding": "required-exact-git-root",
+      "allowedTools": "caller-supplied-exact-runtime-ids",
+      "allowedOperations": [
+        "path-kind",
+        "file-size",
+        "sha256",
+        "read-lines",
+        "list-directory",
+        "literal-equals"
+      ],
+      "toolAttestation": "caller-required-exact-equality",
+      "factsOnly": true,
+      "forbiddenOutputs": ["diagnosis", "design", "selection", "recommendation", "risk", "gate"]
+    },
+    "worker": {
+      "status": "native-required-when-feature-enabled",
+      "planContract": "LunaExecutionContractV1",
+      "sandboxMode": "workspace-write",
+      "targetBinding": "required-exact-git-root",
+      "allowedTools": "caller-supplied-exact-runtime-ids",
+      "allowedOperations": ["apply-exact-patch"],
+      "precondition": "caller-specified-exact-pre-image-sha256",
+      "postcondition": "caller-verifies-exact-post-image-sha256",
+      "forbiddenOperations": ["shell", "delete", "rename", "path-choice"],
+      "directCodeOrPatchAuthoring": false
+    }
+  },
+  "taskRoleEligibility": {
+    "micro": ["mechanical-scout"],
+    "mechanical-read": ["mechanical-scout"],
+    "mechanical": ["mechanical-worker"],
+    "exploration": ["explorer", "analyst", "product-analyst"],
+    "engineering": ["worker", "backend-engineer", "platform-engineer", "scientific-software-engineer", "knowledge-archivist", "frontend-engineer", "qt-ui-engineer", "model-view-engineer", "data-engineer", "toolchain-engineer", "geometry-engineer", "graphics-engineer", "visualization-engineer"],
+    "planning": ["analyst", "planner", "architect", "ux-designer", "consultant", "product-manager"],
+    "review": ["qa-engineer", "architecture-reviewer", "security-reviewer", "performance-reviewer", "accessibility-reviewer", "ux-reviewer", "ui-test-engineer", "consultant"],
+    "critical-design": ["architect", "architecture-reviewer", "algorithm-scientist", "computational-scientist", "performance-engineer", "reliability-engineer", "consultant"],
+    "critical-security": ["security-engineer", "security-reviewer"],
+    "recovery": ["default", "worker", "platform-engineer"]
+  },
+  "providerRealizations": {
+    "codex": {
+      "modelTier": "native",
+      "effort": "native"
+    },
+    "kimi": {
+      "modelTier": "model-only",
+      "effort": "high",
+      "allowedTaskClasses": ["exploration", "engineering", "planning", "review"],
+      "advisoryTaskClasses": ["planning"],
+      "requiredMutationClass": ["read-only", "bounded-write"],
+      "independentVerification": true,
+      "executionDisposition": "explicit-wrapper",
+      "availability": "available",
+      "effortMappingLoss": "none"
+    },
+    "grok": {
+      "modelTier": "model-only",
+      "effort": "high",
+      "allowedTaskClasses": ["exploration", "planning", "review"],
+      "requiredMutationClass": "read-only",
+      "independentVerification": true,
+      "executionDisposition": "classifier-only",
+      "availability": "unavailable",
+      "effortMappingLoss": "none"
+    }
+  }
+}

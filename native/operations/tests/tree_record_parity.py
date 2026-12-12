@@ -1,6 +1,7 @@
 """Compare borrowed Rust records with the pinned receiving Python parser."""
 
 import argparse
+import ast
 import hashlib
 from pathlib import Path
 import random
@@ -17,8 +18,10 @@ class Refusal:
 
 
 def receiving_parser(source):
-    start = source.index("def _parse_tree(")
-    end = source.index("\n\ndef _line_limit_refusal", start)
+    parser = [node for node in ast.parse(source).body
+              if isinstance(node, ast.FunctionDef) and node.name == "_parse_tree"]
+    if len(parser) != 1:
+        raise ValueError("expected exactly one receiving tree parser")
     region = dict(
         GitObjectFormat=SimpleNamespace,
         _SHA1_OBJECT_FORMAT=SimpleNamespace(raw_length=20),
@@ -28,7 +31,7 @@ def receiving_parser(source):
             kind=kind, name=name, oid=bytes.fromhex(oid), mode=mode
         ),
     )
-    exec(source[start:end], region)
+    exec(compile(ast.Module(body=parser, type_ignores=[]), "<receiving tree parser>", "exec"), region)
     return region["_parse_tree"]
 
 

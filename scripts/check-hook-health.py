@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from os.path import isfile, realpath
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -486,14 +487,25 @@ def resolve_codex_command(value: str | None = None) -> list[str]:
     # Codex executable. An explicit operator selection still takes precedence.
     resolved = shutil.which("codex.exe") if value is None and os.name == "nt" else None
     resolved = resolved or shutil.which(value or "codex")
-    if not resolved:
-        candidate = Path(value).expanduser() if value else None
-        if candidate is None or not candidate.is_file():
-            raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
-        resolved = str(candidate.resolve())
-    path = Path(resolved).resolve()
-    if not path.is_file():
-        raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
+    selected = resolved
+    if not selected and value:
+        # An unresolved ~user is a lookup miss, not an installer error.
+        expanded = os.path.expanduser(value)
+        if not expanded.startswith("~"):
+            selected = expanded
+    unavailable = "FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable"
+    # Preserve OS lookup of the supplied path, including missing parents and loops.
+    if not selected or not isfile(selected):
+        raise ValueError(unavailable)
+    try:
+        path = Path(realpath(selected, strict=True))
+    except OSError as exc:
+        raise ValueError(unavailable) from exc
+    if not isfile(path) or (
+        not resolved and os.name == "posix" and path.suffix.casefold() != ".py"
+        and not os.access(path, os.X_OK)
+    ):
+        raise ValueError(unavailable)
     if path.suffix.casefold() == ".py":
         return [str(Path(sys.executable).resolve()), "-B", str(path)]
     if os.name == "nt" and path.suffix.casefold() in {".cmd", ".bat"}:
@@ -1145,7 +1157,7 @@ def _load_codex_inventory(
             command = payload.get("command")
             if not isinstance(command, str):
                 raise ValueError("Codex hook inventory command is malformed")
-            invoked, _ = _invoked_script(command.split("\0"))
+            invoked, _ = _invoked_script(command.split("\0"), windows_inventory_key=host_os == "windows")
             if invoked is None:
                 raise ValueError("Codex hook inventory target is malformed")
             stems.add(stem)
@@ -1282,12 +1294,23 @@ class HookInvocation:
     target: str | None = None
 
 
-def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
-    """Locate a literal interpreter operand; never search non-target arguments."""
+def _invoked_script(
+    argv: list[str], *, windows_inventory_key: bool = False,
+) -> tuple[str | None, bool]:
+    """Parse literal argv or the historical case-folded Windows storage key.
+
+    Storage normalization is for receipt comparison only. Actual registry and
+    execution inspection always use the strict interpreter argv grammar.
+    """
     if not argv:
         return None, False
     executable = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", executable):
+        simple = {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"}
+        with_value = ("-W", "-X")
+        if windows_inventory_key:
+            simple = {value.casefold() for value in simple}
+            with_value = tuple(value.casefold() for value in with_value)
         index = 1
         while index < len(argv) and argv[index].startswith("-"):
             option = argv[index]
@@ -1296,9 +1319,9 @@ def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
                 break
             if option in {"-c", "-m"}:
                 return None, False
-            if option in {"-W", "-X"}:
+            if option in with_value:
                 index += 2
-            elif option in {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"} or option.startswith(("-W", "-X")):
+            elif option in simple or option.startswith(with_value):
                 index += 1
             else:
                 return None, False
@@ -1546,7 +1569,7 @@ def verify_config(
         data = _load(target)
         expected = _manifest_stems(repo_root, platform)
     if installed_root is None:
-        installed_root = _installed_root_for_target(target, platform)
+        installed_root = _implicit_installed_root(target, platform, repo_root, authority)
     if installed_root is None:
         raise ValueError("managed hook package is not bound to this target; provide --installed-root")
     manifest = _hook_manifest(repo_root)
@@ -1695,12 +1718,25 @@ def verify_config(
     return messages
 
 
-def _default_checks(repo_root: Path) -> list[tuple[Path, str, Path]]:
+def _default_checks(repo_root: Path) -> list[tuple[Path, str, Path | None]]:
     home = Path.home()
     return [
         (home / ".claude" / "settings.json", "claude", home / ".claude" / "agents"),
-        (home / ".codex" / "hooks.json", "codex", home / ".agents" / "skills" / "lead"),
+        (home / ".codex" / "hooks.json", "codex", None),
     ]
+
+
+def _implicit_installed_root(
+    target: Path, platform: str, repo_root: Path, authority: _InventoryAuthority | None
+) -> Path | None:
+    if (platform == "codex" and authority is not None and authority.link_chain
+            and (repo_root.parent / "bundle.json").is_file()):
+        # Use the same retained-package qualification as the installer. Do not
+        # derive executable paths from hooks.json or inventory data.
+        from production_installer import _retained_codex_hook_root
+
+        return _retained_codex_hook_root(repo_root, target)
+    return _installed_root_for_target(target, platform)
 
 
 def _installed_root_for_target(target: Path, platform: str) -> Path | None:
@@ -1803,13 +1839,16 @@ def main() -> int:
             checks = _default_checks(repo_root)
         for target, platform, installed_root in checks:
             inventory_path = Path(args.inventory).expanduser() if args.inventory else None
-            if platform == "codex" and args.codex_trust_mode and inventory_path is None:
-                inventory_path = _codex_inventory_sidecar(target)
-                if not inventory_path.is_file():
+            if (platform == "codex" and inventory_path is None
+                    and (args.codex_trust_mode or (repo_root.parent / "bundle.json").is_file())):
+                sibling = _codex_inventory_sidecar(target)
+                if sibling.is_file():
+                    inventory_path = sibling
+                elif args.codex_trust_mode:
                     raise _HookHealthFailure(
                         "E_HOOK_INVENTORY_TARGET_INVALID",
                         "inventory",
-                        f"installed Codex hook inventory is missing: {inventory_path}",
+                        f"installed Codex hook inventory is missing: {sibling}",
                     )
             for message in verify_config(
                 target=target,

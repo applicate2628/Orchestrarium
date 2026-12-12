@@ -96,6 +96,139 @@ class ExplicitSelectionTests(unittest.TestCase):
         self.assertEqual(self.select(ordinary, "gpt-6.1-terra", "high",
                                     preference_deviation_reason=CHOICE_REASON)["status"], "resolved")
 
+    def test_exact_host_astra_preference_is_effort_specific_not_a_new_grant(self):
+        old, new = "gpt-6.2-astra", "gpt-6.3-astra"
+        host = {**HOST, "reportedModelEfforts": {new: ["high", "max"], old: ["high", "xhigh"]}}
+        desc = self.describe("computational-scientist", "critical-design", host)
+        self.assertEqual(desc["defaultModel"], new)
+        self.assertEqual(desc["defaultInvocation"]["model"], new)
+        self.assertEqual([(o["model"], o["effort"]) for o in desc["options"]],
+                         [(new, "high"), (old, "xhigh"), (new, "max")])
+        self.assertNotIn("benchmarkByProfile", next(row for row in desc["modelCatalog"] if row["model"] == new))
+        grant = {"taskClass": "critical-design", "scope": "verify mesh", "approvalReference": "user-task"}
+        self.assertEqual(self.select(desc)["status"], "denied")
+        rejected = self.select(desc, astra_task_authorization=grant)
+        self.assertEqual(rejected["status"], "denied")
+        self.assertNotIn("invocation", rejected)
+        matching_grant = dict(grant, model=new)
+        admitted = self.select(desc, astra_task_authorization=matching_grant)
+        self.assertEqual(admitted["resolvedModel"], new)
+        self.assertEqual(admitted["astraTaskAuthorization"], matching_grant)
+        self.assertEqual(self.select(desc, user_approved_launch=True)["resolvedModel"], new)
+        reason = {"preference_deviation_reason": CHOICE_REASON}
+        self.assertEqual(self.select(desc, old, "xhigh", astra_task_authorization=grant, **reason)["resolvedModel"], old)
+        self.assertEqual(self.select(desc, old, "xhigh", astra_task_authorization=matching_grant, **reason)["status"], "denied")
+        kwargs = dict(astra_task_authorization=matching_grant, **reason)
+        self.assertEqual(self.select(desc, new, "max", **kwargs)["status"], "denied")
+        self.assertEqual(self.select(desc, new, "xhigh", user_approved_launch=True, **kwargs)["status"], "denied")
+        decision = self.select(desc, new, "max", user_approved_max=True, **kwargs)
+        self.assertEqual((decision["resolvedModel"], decision["resolvedEffort"]), (new, "max"))
+        self.assertEqual(decision["invocation"]["model"], new)
+
+    def test_astra_compatibility_is_not_a_silent_alias_or_flattened_promotion(self):
+        old, new = "gpt-6.2-astra", "gpt-6.3-astra"
+        for inventory in ({}, {"reportedModels": [old, new], "reportedEfforts": ["high", "max"]}):
+            desc = self.describe("computational-scientist", "critical-design", {**HOST, **inventory})
+            default = self.select(desc, user_approved_launch=True)
+            self.assertEqual((default["resolvedModel"], default["hostCapability"]), (new, "capability-unknown"))
+            self.assertEqual(self.select(desc, old, "high", user_approved_launch=True)["status"], "denied")
+        desc = self.describe("computational-scientist", "critical-design",
+                             {**HOST, "reportedModelEfforts": {old: ["high", "max"]}})
+        self.assertEqual(self.select(desc, user_approved_launch=True)["resolvedModel"], old)
+        self.assertEqual(self.select(desc, new, "high", user_approved_launch=True)["status"], "denied")
+        only_max = self.describe("computational-scientist", "critical-design",
+                                 {**HOST, "reportedModelEfforts": {new: ["max"]}})
+        self.assertIsNone(only_max["defaultInvocation"])
+        self.assertEqual(self.select(only_max, user_approved_launch=True)["status"], "denied")
+        self.assertEqual(self.select(only_max, new, "max", user_approved_max=True,
+                                     preference_deviation_reason=CHOICE_REASON)["resolvedModel"], new)
+
+    def test_explicit_compatibility_model_needs_the_reported_pair_and_approval(self):
+        old, new = "gpt-6.2-astra", "gpt-6.3-astra"
+        host = {**HOST, "reportedModelEfforts": {old: ["high"], new: ["high", "max"]}}
+        desc = self.describe("algorithm-scientist", "critical-design", host)
+        self.assertEqual(self.select(desc, user_approved_launch=True)["resolvedModel"], new)
+        self.assertEqual(self.select(desc, old, "high", preference_deviation_reason=CHOICE_REASON)["status"], "denied")
+        chosen = self.select(desc, old, "high", user_approved_launch=True, preference_deviation_reason=CHOICE_REASON)
+        self.assertEqual(chosen["resolvedModel"], old)
+        self.assertEqual(chosen["invocation"]["model"], old)
+        self.assertEqual(chosen["preferenceDeviation"]["preferredModel"], new)
+        self.assertEqual(self.select(desc, old, "max", user_approved_max=True,
+                                     preference_deviation_reason=CHOICE_REASON)["status"], "denied")
+
+    def test_unavailable_host_preference_still_requires_deviation_reason(self):
+        for model, effort in (("gpt-6.2-sol", "xhigh"), ("gpt-6.3-astra", "max")):
+            host = {**HOST, "reportedModelEfforts": {model: [effort]}}
+            desc = self.describe("algorithm-scientist", "critical-design", host)
+            self.assertIsNone(desc["defaultInvocation"])
+            held = self.select(desc, model, effort, user_approved_max=True)
+            self.assertEqual(held["stableId"], "E_ORDINARY_NATIVE_PREFERENCE_DEVIATION_REASON_REQUIRED")
+            self.assertNotIn("invocation", held)
+            selected = self.select(desc, model, effort, user_approved_max=True, preference_deviation_reason=CHOICE_REASON)
+            self.assertEqual(selected["resolvedModel"], model)
+            self.assertEqual(selected["preferenceDeviation"]["reason"], CHOICE_REASON)
+
+    def test_astra_upgrade_does_not_admit_an_unrecognized_family_alias(self):
+        policy = json.loads((ROOT / "shared/role-routing-policy.v1.json").read_bytes())
+        for alternate in ("gpt-6.2-sol", "unlisted-astra"):
+            policy["codexModelUpgrades"]["gpt-6.2-astra"] = alternate
+            with self.assertRaisesRegex(ValueError, "E_ROLE_POLICY_INVALID"):
+                resolver.load_role_policy(ROOT, source_bytes=json.dumps(policy).encode())
+
+    def test_configured_astra_generation_stays_pinned_or_reports_a_conflict(self):
+        old, new = "gpt-6.2-astra", "gpt-6.3-astra"
+        role = "computational-scientist"
+        with tempfile.TemporaryDirectory() as temporary:
+            roles = Path(temporary) / "agents"
+            shutil.copytree(ROOT / "src.codex/agents", roles)
+            path = roles / (role + ".toml")
+            factory = path.read_bytes()
+
+            def discover(models):
+                observed = {m: ["high"] for m in models}
+                observed["gpt-6.2-sol"] = ["xhigh"]
+                return resolver._describe_ordinary_native_role_options_in_layout(
+                    role, "critical-design", {**HOST, "reportedModelEfforts": observed},
+                    repo_root=ROOT, manifest_path=roles / "orchestrarium-role-manifest.json", role_root=roles)
+
+            for pinned, other in ((old, new), (new, old)):
+                with self.subTest(pinned=pinned):
+                    configured = factory.replace(f'model = "{new}"'.encode(), f'model = "{pinned}"'.encode())
+                    configured += b"\n# Keep the configured model.\n"
+                    path.write_bytes(configured)
+                    both = discover([old, new])
+                    self.assertEqual(self.select(both, user_approved_launch=True)["resolvedModel"], pinned)
+                    override = self.select(both, "gpt-6.2-sol", "xhigh", preference_deviation_reason=CHOICE_REASON)
+                    self.assertEqual(override["status"], "denied", override)
+                    self.assertEqual(override["configurationDiagnostic"]["reason"], "requested-tuple-overridden")
+                    unavailable = self.select(discover([other]), user_approved_launch=True)
+                    self.assertEqual(unavailable["status"], "denied")
+                    self.assertNotIn("invocation", unavailable)
+                    self.assertEqual(path.read_bytes(), configured)
+
+    def test_legacy_host_lists_do_not_confirm_cross_product(self):
+        described = self.describe(host={**HOST,
+            "reportedModels": ["gpt-6.1-terra", "gpt-6.2-sol"], "reportedEfforts": ["high", "xhigh"]})
+        options = {(row["model"], row["effort"]): row["hostCapability"] for row in described["options"]}
+        self.assertEqual(options["gpt-6.1-terra", "xhigh"], "capability-unknown")
+
+    def test_host_exact_pairs_filter_absence_without_authorizing_a_launch(self):
+        described = self.describe(host={**HOST, "reportedModelEfforts": {
+            "gpt-6.1-terra": ["high"], "gpt-6.2-sol": ["xhigh"], "gpt-6.2-astra": ["high"],
+        }})
+        options = {(row["model"], row["effort"]): row["hostCapability"] for row in described["options"]}
+        self.assertEqual(options["gpt-6.1-terra", "high"], "reported")
+        self.assertEqual(options["gpt-6.2-sol", "xhigh"], "reported")
+        self.assertNotIn(("gpt-6.1-terra", "xhigh"), options)
+        self.assertEqual(self.select(described, "gpt-6.1-terra", "xhigh",
+                                     preference_deviation_reason=CHOICE_REASON)["status"], "denied")
+        self.assertEqual(options["gpt-6.2-astra", "high"], "reported")
+        denied = self.select(described, "gpt-6.2-astra", "high",
+                             preference_deviation_reason=CHOICE_REASON)
+        self.assertEqual(denied["status"], "denied")
+        self.assertEqual(denied["configurationDiagnostic"],
+                         {"stage": "model-launch-policy", "reason": "individual-launch-approval-required"})
+
     def test_omitted_choice_uses_recommendation_and_partial_pair_is_denied(self):
         desc = self.describe()
         for rationale in ("routine", "complex, select extra high"):
@@ -125,7 +258,7 @@ class ExplicitSelectionTests(unittest.TestCase):
         self.assertEqual(self.select(no_controls, "gpt-6.1-terra", "high")["stableId"], "E_ORDINARY_NATIVE_CONTROLS_UNAVAILABLE")
         filtered = self.describe(host={**HOST, "reportedModels": ["gpt-6.2-sol"], "reportedEfforts": ["high"]})
         self.assertEqual(self.select(filtered, "gpt-6.1-terra", "high")["status"], "denied")
-        for model, effort in (("gpt-6.2-astra", "high"), ("gpt-6.1-terra", "max")):
+        for model, effort in (("gpt-6.3-astra", "high"), ("gpt-6.1-terra", "max")):
             denied = self.select(desc, model, effort, preference_deviation_reason=CHOICE_REASON)
             self.assertEqual(denied["status"], "denied")
             self.assertEqual(denied["configurationDiagnostic"]["reason"], "individual-launch-approval-required")

@@ -23,7 +23,7 @@ description: "Tests, coverage, regressions, bugs, phase verdicts."
 
 ## Gate
 
-- Every acceptance criterion is mapped to evidence or an explicit gap.
+- Every acceptance criterion is mapped to evidence or an explicit gap. Use the shared General-case over local symptoms rule to distinguish the required transition evidence from a result seen only after recovery.
 - For a high-risk regression with a suspicious green suite, demonstrate a discriminating oracle: observe a known-bad prior result or an inert, non-equivalent synthetic behavior mutation fail and the valid control pass. Reuse immutable existing evidence where adequate; do not mutate admitted source to create evidence in a read-only role.
 - Before any run, challenge each acceptance criterion with a falsifying case and its required property; if the criterion admits the known failure or a degenerate result, return `REVISE` with that evidence to the acceptance owner instead of rewriting accepted success semantics.
 - Apply S1 Result restriction receiving before treating a rejection as expected behavior. For an introduced compatibility restriction in this slice, use a variation that preserves the admitted preconditions and a negative case that violates an actual required precondition; derive both expected results from the accepted contract, not the implementation. If a required case cannot be checked, report its evidence gap. Do not require support outside the admission or expand this slice.

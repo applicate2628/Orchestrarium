@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1107,6 +1108,46 @@ def _recovery_record(
     return data
 
 
+def _loop_lock_path(state: Path, reviews: Path) -> Path:
+    # The artifact namespace belongs to the loop directory, not a state basename.
+    lock = state.parent / "state.json.lock"
+    if (state.parent.parent != reviews or not PORTABLE_ID.fullmatch(state.parent.name)
+            or state == lock or state == state.parent / "artifacts"):
+        raise StateError("RLSTATE_PATH_ESCAPE", "state must be a nonreserved file in a loop directory")
+    return lock
+
+
+@contextmanager
+def _lock_loop_state(state: Path, root: Path, reviews: Path):
+    common = _loop_lock_path(state, reviews)
+    previous = state.with_name(state.name + ".lock")
+    with _Lock(common, root, reviews):
+        if previous == common:
+            yield
+        else:
+            # Older helpers can still hold the basename lock. Keep it for the
+            # whole operation while also serializing the shared artifacts.
+            with _Lock(previous, root, reviews):
+                yield
+
+
+def _require_unambiguous_loop_owner(
+    state: Path, reviews: Path, pending: list[Path], backup: Path,
+) -> None:
+    lock = _loop_lock_path(state, reviews)
+    known = {state, lock, state.with_name(state.name + ".lock"), backup, *pending}
+    try:
+        for peer in state.parent.iterdir():
+            if peer in known or (peer.is_dir() and not _is_reparse(peer)):
+                continue
+            raise StateError(
+                "RLSTATE_RECOVERY_REQUIRED",
+                "ambiguous state ownership in review-loop directory; preserve all candidates",
+            )
+    except OSError as exc:
+        raise StateError("RLSTATE_RECOVERY_REQUIRED", "cannot verify review-loop ownership") from exc
+
+
 def _recover_owned_resources(
     state: Path,
     root: Path,
@@ -1121,6 +1162,8 @@ def _recover_owned_resources(
         reviews,
         allow_absent=allow_absent,
     )
+    if data and data.get("schema_version") == 2 and state.parent != reviews / data["loop_id"]:
+        raise StateError("RLSTATE_RECOVERY_REQUIRED", "state loop identity does not match its directory")
     try:
         referenced = _referenced_owned_paths(data, root, reviews) if data else set()
     except StateError as exc:
@@ -1132,8 +1175,10 @@ def _recover_owned_resources(
     state_parent = _require_local_path(state.parent, root, reviews)
     artifact_dir = _require_local_path(state_parent / "artifacts", root, reviews)
     backup = _require_local_path(state.with_name(state.name + ".v1-backup"), root, reviews)
+    pending = list(state_parent.glob(f".{state.name}.*.tmp"))
+    _require_unambiguous_loop_owner(state, reviews, pending, backup)
     candidates: dict[str, list[Path]] = {
-        "pending": list(state_parent.glob(f".{state.name}.*.tmp")),
+        "pending": pending,
         "snapshots": (
             list(artifact_dir.glob(".round-*.tmp"))
             + list(artifact_dir.glob("round-*-*.snapshot"))
@@ -1142,52 +1187,20 @@ def _recover_owned_resources(
         ),
         "backups": [backup],
     }
-    recovered = {kind: 0 for kind in candidates}
+    retained = {kind: 0 for kind in candidates}
     for kind, paths in candidates.items():
         for candidate in paths:
             candidate = _require_local_path(candidate, root, reviews)
-            absolute = candidate.absolute()
-            if absolute in referenced or not (candidate.is_file() or candidate.is_symlink()):
-                continue
-            try:
-                candidate = _require_local_path(candidate, root, reviews)
-                candidate.unlink()
-            except OSError as exc:
-                raise StateError(
-                    "RLSTATE_RECOVERY_REQUIRED", "owned transient cleanup failed"
-                ) from exc
-            recovered[kind] += 1
-    if sum(recovered.values()):
+            if candidate.absolute() not in referenced and candidate.is_file():
+                retained[kind] += 1
+    if sum(retained.values()):
         print(
-            "RLSTATE_RECOVERED: "
-            + " ".join(f"{kind}={recovered[kind]}" for kind in ("pending", "snapshots", "backups")),
+            "RLSTATE_RECOVERY_RETAINED: "
+            + " ".join(f"{kind}={retained[kind]}" for kind in ("pending", "snapshots", "backups"))
+            + "; previous-run ownership is unproven",
             file=sys.stderr,
         )
-    return recovered
-
-
-def _cleanup_if_unreferenced(state: Path, root: Path, reviews: Path, path: Path) -> None:
-    path = _require_local_path(path, root, reviews)
-    if not path.exists():
-        return
-    state = _require_local_path(state, root, reviews)
-    if not state.exists():
-        path = _require_local_path(path, root, reviews)
-        path.unlink(missing_ok=True)
-        return
-    data, error = load_ledger(state)
-    if error or not isinstance(data, dict):
-        return
-    errors, _is_v2 = validate_record(data)
-    if errors:
-        return
-    try:
-        referenced = _referenced_owned_paths(data, root, reviews)
-    except StateError:
-        return
-    if path.absolute() not in referenced:
-        path = _require_local_path(path, root, reviews)
-        path.unlink(missing_ok=True)
+    return retained
 
 
 def _atomic_write(
@@ -1265,7 +1278,7 @@ def _commit_operation(
     return receipt
 
 
-def _freeze_snapshot(source_arg: str | Path, root: Path, reviews: Path, loop_id: str, round_number: int) -> tuple[dict[str, Any], Path | None]:
+def _freeze_snapshot(source_arg: str | Path, root: Path, reviews: Path, loop_id: str, round_number: int) -> dict[str, Any]:
     source_raw = Path(source_arg)
     source = source_raw if source_raw.is_absolute() else root / source_raw
     source = _require_local_path(source, root, root)
@@ -1276,7 +1289,7 @@ def _freeze_snapshot(source_arg: str | Path, root: Path, reviews: Path, loop_id:
     artifact_dir = _require_local_path(artifact_dir, root, reviews)
     handle, temp_name = tempfile.mkstemp(prefix=f".round-{round_number}.", suffix=".tmp", dir=artifact_dir)
     temp = Path(temp_name)
-    created: Path | None = None
+    created_info = os.fstat(handle)
     try:
         temp = _require_open_identity(temp, handle, root, reviews)
         outgoing = os.fdopen(handle, "wb")
@@ -1291,32 +1304,48 @@ def _freeze_snapshot(source_arg: str | Path, root: Path, reviews: Path, loop_id:
             root,
             reviews,
         )
-        if destination.exists():
-            if _sha256(destination) != digest:
-                raise StateError("RLSTATE_INVALID", "snapshot destination collision")
-        else:
-            temp = _require_local_path(temp, root, reviews)
+        # Publish only to a vacant name. Never replace an immutable artifact,
+        # even when a different writer succeeds after this operation staged it.
+        temp = _require_local_path(temp, root, reviews)
+        try:
+            if os.name == "nt":
+                # Windows rename refuses an existing destination; unlike POSIX
+                # it does not require hard-link support for no-replace publish.
+                os.rename(temp, destination)
+            else:
+                os.link(temp, destination)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise StateError(
+                "RLSTATE_IMMUTABLE_PUBLICATION",
+                "snapshot could not be published without replacement; original input retained",
+            ) from exc
+        try:
             destination = _require_local_path(destination, root, reviews)
-            os.replace(temp, destination)
-            created = destination
-            _fsync_directory(artifact_dir)
-        return ({
+            with destination.open("rb") as incumbent:
+                _require_open_identity(destination, incumbent.fileno(), root, reviews)
+                exact = hashlib.file_digest(incumbent, "sha256").hexdigest() == digest
+                _require_open_identity(destination, incumbent.fileno(), root, reviews)
+        except OSError as exc:
+            raise StateError("RLSTATE_IMMUTABLE_PUBLICATION", "snapshot read-back unavailable") from exc
+        if not exact:
+            raise StateError("RLSTATE_INVALID", "snapshot destination collision; incumbent retained")
+        _fsync_directory(artifact_dir)
+        return {
             "kind": "snapshot",
             "revision": f"sha256:{digest}",
             "snapshot": _relative(destination, root),
             "source": _relative(source, root),
-        }, created)
-    except BaseException:
-        if created is not None:
-            created = _require_local_path(created, root, reviews)
-            created.unlink(missing_ok=True)
-        raise
+        }
     finally:
         if handle >= 0:
             os.close(handle)
         try:
             temp = _require_local_path(temp, root, reviews)
-            temp.unlink()
+            current = temp.stat(follow_symlinks=False)
+            if (current.st_dev, current.st_ino) == (created_info.st_dev, created_info.st_ino):
+                temp.unlink()
         except FileNotFoundError:
             pass
 
@@ -1404,7 +1433,7 @@ def _mutate(args: argparse.Namespace, command: str, payload: dict[str, Any], tra
     _require_local_path(state.parent, root, reviews)
     state.parent.mkdir(parents=True, exist_ok=True)
     state = _require_local_path(state, root, reviews)
-    with _Lock(state.with_name(state.name + ".lock"), root, reviews):
+    with _lock_loop_state(state, root, reviews):
         _recover_owned_resources(state, root, reviews, allow_absent=False)
         data = _load_v2(state, root, reviews)
         fingerprint = _fingerprint(command, payload)
@@ -1447,8 +1476,7 @@ def command_begin(args: argparse.Namespace) -> dict[str, Any]:
     _require_local_path(state.parent, root, reviews)
     state.parent.mkdir(parents=True, exist_ok=True)
     state = _require_local_path(state, root, reviews)
-    created_snapshot: Path | None = None
-    with _Lock(state.with_name(state.name + ".lock"), root, reviews):
+    with _lock_loop_state(state, root, reviews):
         _recover_owned_resources(state, root, reviews, allow_absent=True)
         if state.exists():
             data = _load_v2(state, root, reviews)
@@ -1456,39 +1484,33 @@ def command_begin(args: argparse.Namespace) -> dict[str, Any]:
             if replay is not None:
                 return replay
             raise StateError("RLSTATE_OPERATION_CONFLICT", "state already exists")
-        try:
-            if args.artifact_file:
-                artifact, created_snapshot = _freeze_snapshot(args.artifact_file, root, reviews, args.loop_id, 1)
-            else:
-                artifact = _freeze_git(args.git_revision, root)
-            rnd = _new_round(1, anchors.pop("diff"), artifact)
-            data = {
-                "schema_version": 2,
-                "loop_id": args.loop_id,
-                **anchors,
-                "status": "running",
-                "operations": [],
-                "rounds": [rnd],
-            }
-            receipt = _receipt(
-                "begin", root, state, data, rnd,
-                attempts={lane: rnd[lane]["attempt_id"] for lane in LANES},
-            )
-            return _commit_operation(
-                state,
-                root,
-                reviews,
-                data,
-                args.operation_id,
-                fingerprint,
-                receipt,
-            )
-        except BaseException:
-            if created_snapshot is not None:
-                _cleanup_if_unreferenced(
-                    state, root, reviews, created_snapshot
-                )
-            raise
+        if args.artifact_file:
+            artifact = _freeze_snapshot(args.artifact_file, root, reviews, args.loop_id, 1)
+        else:
+            artifact = _freeze_git(args.git_revision, root)
+        rnd = _new_round(1, anchors.pop("diff"), artifact)
+        data = {
+            "schema_version": 2,
+            "loop_id": args.loop_id,
+            **anchors,
+            "status": "running",
+            "operations": [],
+            "rounds": [rnd],
+        }
+        receipt = _receipt(
+            "begin", root, state, data, rnd,
+            attempts={lane: rnd[lane]["attempt_id"] for lane in LANES},
+        )
+        return _commit_operation(
+            state,
+            root,
+            reviews,
+            data,
+            args.operation_id,
+            fingerprint,
+            receipt,
+        )
+
 
 
 def command_mark_running(args: argparse.Namespace) -> dict[str, Any]:
@@ -1606,7 +1628,6 @@ def command_complete_round(args: argparse.Namespace) -> dict[str, Any]:
 
 def command_next_round(args: argparse.Namespace) -> dict[str, Any]:
     diff = _read_input(args.diff_file, "diff")
-    root, reviews, state = _state_context(args.state)
     requested = tuple(lane for lane in LANES if lane in args.affected_lane)
     if len(args.affected_lane) != len(requested) or len(requested) == len(LANES):
         raise StateError("RLSTATE_INVALID", "affected lanes must be a unique non-empty strict subset")
@@ -1614,9 +1635,8 @@ def command_next_round(args: argparse.Namespace) -> dict[str, Any]:
     payload = {"diff": diff, **source_identity}
     if requested:
         payload["affected_lanes"] = list(requested)
-    created: Path | None = None
+
     def transition(data: dict[str, Any], root: Path, reviews: Path, state: Path) -> dict[str, Any]:
-        nonlocal created
         prior = data["rounds"][-1]
         if prior["phase"] != "complete":
             raise StateError("RLSTATE_INVALID", "next round requires a complete round")
@@ -1624,7 +1644,7 @@ def command_next_round(args: argparse.Namespace) -> dict[str, Any]:
         if number > REVIEW_LOOP_ROUND_CAP:
             raise StateError("RLSTATE_INVALID", "round cap exceeded")
         if args.artifact_file:
-            artifact, created = _freeze_snapshot(args.artifact_file, root, reviews, data["loop_id"], number)
+            artifact = _freeze_snapshot(args.artifact_file, root, reviews, data["loop_id"], number)
         else:
             artifact = _freeze_git(args.git_revision, root)
         if artifact["revision"] == prior["artifact"]["revision"]:
@@ -1641,12 +1661,8 @@ def command_next_round(args: argparse.Namespace) -> dict[str, Any]:
         if "coverage" in rnd:
             extra["coverage"] = rnd["coverage"]
         return _receipt("next-round", root, state, data, rnd, **extra)
-    try:
-        return _mutate(args, "next-round", payload, transition)
-    except BaseException:
-        if created is not None:
-            _cleanup_if_unreferenced(state, root, reviews, created)
-        raise
+    return _mutate(args, "next-round", payload, transition)
+
 
 
 def command_close(args: argparse.Namespace) -> dict[str, Any]:
@@ -2024,12 +2040,41 @@ def command_validate(args: argparse.Namespace) -> dict[str, Any]:
     return receipt
 
 
+def _write_migration_backup(backup: Path, original: bytes, root: Path, reviews: Path) -> None:
+    # The final file is immutable. Failure (including unsuccessful exclusive
+    # creation) must not authorize cleanup of this pathname.
+    if backup.exists():
+        raise StateError("RLSTATE_OPERATION_CONFLICT", "migration backup already exists")
+    backup = _require_local_path(backup, root, reviews)
+    try:
+        descriptor = os.open(
+            backup,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError as exc:
+        _require_local_path(backup, root, reviews)
+        raise StateError(
+            "RLSTATE_OPERATION_CONFLICT", "migration backup already exists"
+        ) from exc
+    try:
+        backup = _require_open_identity(backup, descriptor, root, reviews)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(original)
+        stream.flush()
+        os.fsync(stream.fileno())
+    _fsync_directory(backup.parent)
+
+
 def command_migrate_v1(args: argparse.Namespace) -> dict[str, Any]:
     root, reviews, state = _state_context(args.state)
     _require_local_path(state.parent, root, reviews)
     state.parent.mkdir(parents=True, exist_ok=True)
     state = _require_local_path(state, root, reviews)
-    with _Lock(state.with_name(state.name + ".lock"), root, reviews):
+    with _lock_loop_state(state, root, reviews):
         _recover_owned_resources(state, root, reviews, allow_absent=False)
         state = _require_local_path(state, root, reviews)
         original = state.read_bytes()
@@ -2072,92 +2117,65 @@ def command_migrate_v1(args: argparse.Namespace) -> dict[str, Any]:
             root,
             reviews,
         )
-        if backup.exists():
-            raise StateError("RLSTATE_OPERATION_CONFLICT", "migration backup already exists")
-        try:
-            backup = _require_local_path(backup, root, reviews)
-            try:
-                descriptor = os.open(
-                    backup,
-                    os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
-                    0o600,
-                )
-            except FileExistsError as exc:
-                _require_local_path(backup, root, reviews)
-                raise StateError(
-                    "RLSTATE_OPERATION_CONFLICT", "migration backup already exists"
-                ) from exc
-            try:
-                backup = _require_open_identity(backup, descriptor, root, reviews)
-            except BaseException:
-                os.close(descriptor)
-                raise
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(original)
-                stream.flush()
-                os.fsync(stream.fileno())
-            _fsync_directory(backup.parent)
-            operations: list[dict[str, Any]] = []
-            rounds: list[dict[str, Any]] = []
-            for number, old in enumerate(data["rounds"], 1):
-                revision = revisions[number]
-                if not GIT_REVISION.fullmatch(revision):
-                    raise StateError("RLSTATE_INVALID", "migration currently requires authoritative git:<full-object-id> revisions")
-                _freeze_git(revision.removeprefix("git:"), root)
-                artifact = {"kind": "git-commit", "revision": revision}
-                rnd = _new_round(number, old["diff"], artifact)
-                for lane in LANES:
-                    old_block = old[lane]
-                    migrated_block: dict[str, Any] = {
-                        "attempt_id": old_block["attempt_id"],
-                        "artifact_revision": revision,
-                        "state": "complete",
-                    }
-                    if lane in VERDICT_LANES:
-                        migrated_block["verdict"] = old_block["verdict"].upper()
-                        if _nonempty(old_block.get("rationale")):
-                            migrated_block["rationale"] = old_block["rationale"]
-                        if isinstance(old_block.get("blockers"), list):
-                            migrated_block["blockers"] = old_block["blockers"]
-                        for key in (
-                            "root_proven",
-                            "scope_unchanged",
-                            "verification_adequate",
-                        ):
-                            value = old_block.get(key)
-                            migrated_block[key] = (
-                                value if _nonempty(value) else "legacy-v1-not-recorded"
-                            )
-                    else:
-                        migrated_block["findings"] = old_block["findings"]
-                        reconciliation = old_block.get("reconciliation")
-                        migrated_block["reconciliation"] = (
-                            reconciliation if isinstance(reconciliation, list) else []
+        operations: list[dict[str, Any]] = []
+        rounds: list[dict[str, Any]] = []
+        for number, old in enumerate(data["rounds"], 1):
+            revision = revisions[number]
+            if not GIT_REVISION.fullmatch(revision):
+                raise StateError("RLSTATE_INVALID", "migration currently requires authoritative git:<full-object-id> revisions")
+            _freeze_git(revision.removeprefix("git:"), root)
+            artifact = {"kind": "git-commit", "revision": revision}
+            rnd = _new_round(number, old["diff"], artifact)
+            for lane in LANES:
+                old_block = old[lane]
+                migrated_block: dict[str, Any] = {
+                    "attempt_id": old_block["attempt_id"],
+                    "artifact_revision": revision,
+                    "state": "complete",
+                }
+                if lane in VERDICT_LANES:
+                    migrated_block["verdict"] = old_block["verdict"].upper()
+                    if _nonempty(old_block.get("rationale")):
+                        migrated_block["rationale"] = old_block["rationale"]
+                    if isinstance(old_block.get("blockers"), list):
+                        migrated_block["blockers"] = old_block["blockers"]
+                    for key in (
+                        "root_proven",
+                        "scope_unchanged",
+                        "verification_adequate",
+                    ):
+                        value = old_block.get(key)
+                        migrated_block[key] = (
+                            value if _nonempty(value) else "legacy-v1-not-recorded"
                         )
-                    rnd[lane] = migrated_block
-                rnd["lane_failures"] = [{**entry, "artifact_revision": revision} for entry in old["lane_failures"]]
-                rnd["evidence"] = old.get("evidence", [])
-                rnd["phase"] = "complete"
-                rounds.append(rnd)
-            migrated = {
-                "schema_version": 2, "loop_id": state.parent.name,
-                "objective": data["objective"], "scope": data["scope"],
-                "runtime_root": data["runtime_root"], "status": "running",
-                "operations": operations, "rounds": rounds,
-            }
-            fingerprint = _fingerprint("migrate-v1", {"round_revision": args.round_revision})
-            receipt = _receipt("migrate-v1", root, state, migrated, rounds[-1], backup=_relative(backup, root))
-            operations.append({"id": args.operation_id, "fingerprint": fingerprint, "receipt": receipt})
-            _atomic_write(state, root, reviews, migrated)
-        except BaseException:
-            _cleanup_if_unreferenced(state, root, reviews, backup)
-            raise
+                else:
+                    migrated_block["findings"] = old_block["findings"]
+                    reconciliation = old_block.get("reconciliation")
+                    migrated_block["reconciliation"] = (
+                        reconciliation if isinstance(reconciliation, list) else []
+                    )
+                rnd[lane] = migrated_block
+            rnd["lane_failures"] = [{**entry, "artifact_revision": revision} for entry in old["lane_failures"]]
+            rnd["evidence"] = old.get("evidence", [])
+            rnd["phase"] = "complete"
+            rounds.append(rnd)
+        migrated = {
+            "schema_version": 2, "loop_id": state.parent.name,
+            "objective": data["objective"], "scope": data["scope"],
+            "runtime_root": data["runtime_root"], "status": "running",
+            "operations": operations, "rounds": rounds,
+        }
+        fingerprint = _fingerprint("migrate-v1", {"round_revision": args.round_revision})
+        receipt = _receipt("migrate-v1", root, state, migrated, rounds[-1], backup=_relative(backup, root))
+        operations.append({"id": args.operation_id, "fingerprint": fingerprint, "receipt": receipt})
+        _write_migration_backup(backup, original, root, reviews)
+        _atomic_write(state, root, reviews, migrated)
         return receipt
 
 
 def command_rollback_migration(args: argparse.Namespace) -> dict[str, Any]:
     root, reviews, state = _state_context(args.state)
-    with _Lock(state.with_name(state.name + ".lock"), root, reviews):
+    with _lock_loop_state(state, root, reviews):
         _recover_owned_resources(state, root, reviews, allow_absent=False)
         data = _load_v2(state, root, reviews)
         if len(data["operations"]) != 1 or data["operations"][0]["receipt"].get("command") != "migrate-v1":

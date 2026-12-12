@@ -688,7 +688,7 @@ def test_policy_route_is_current_before_captured_payload_executes(tmp_path, monk
             "scientific-software-engineer", "engineering",
             {"explicitModelControl": True, "explicitReasoningEffortControl": True}, repo_root=ROOT)
         assert description["status"] == "available"
-        inputs = dict(requested_model="gpt-6.2-astra", requested_effort="high",
+        inputs = dict(requested_model="gpt-6.3-astra", requested_effort="high",
             caller_rationale="Synthetic selected-route/currentness probe; no actual model launch.",
             preference_deviation_reason="Exercise an admitted nondefault profile at the selected policy boundary.",
             approved_execution_scope={"scope": "owned fixture only"})

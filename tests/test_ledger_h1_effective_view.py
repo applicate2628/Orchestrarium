@@ -2745,6 +2745,56 @@ def test_admitted_preimage_keeps_raw_truth_and_requires_actual_admission(tmp_pat
         raw_owner.admission_preimage(original)
 
 
+def test_admitted_preimage_hashes_each_prefix_once_per_invocation(tmp_path):
+    from tests.test_mixed_current_ledger_recovery import _history_cli, _history_fixture
+
+    module = load_validator()
+    inputs = []
+    for name in ("prefix-count-a", "prefix-count-b"):
+        item = tmp_path / name / "work-items" / "active" / name
+        raw, request = _history_fixture(item, extra=True)
+        physical = raw.splitlines(keepends=True)
+        short_target = request["targets"][1]
+        short = b"".join(physical[:short_target["rawLineOrdinal"]])
+        short_target.update(sourcePrefixSha256=digest(short), sourcePrefixBytes=len(short))
+
+        applied = _history_cli(item, request)
+        assert applied.returncode == 0, applied.stdout + applied.stderr
+        assert json.loads(applied.stdout)["applied"] is True
+        states, axes = [], []
+        assert module.validate_work_item(
+            item, strict_revise=False, validate_status_file=False,
+            obligation_state_out=states, authority_state_out=axes,
+        ) == []
+        owner = module._context_evaluation(states[0]._current_result.context)
+        lengths = [hold.source_prefix_bytes for hold in owner.result.context.history_custody]
+        assert lengths[:3] == [len(raw), len(short), len(raw)]
+
+        prefixes = {short, raw}
+        observed = []
+        preimage_code = owner.admission_preimage.__func__.__code__
+
+        def record_hash(value=b"", **kwargs):
+            # Count only exact prefix hashes at this owner, not receiving checks.
+            if sys._getframe(1).f_code is preimage_code and type(value) is bytes and value in prefixes:
+                observed.append(value)
+            return hashlib.sha256(value, **kwargs)
+
+        observing_hashlib = mock.Mock(wraps=hashlib)
+        observing_hashlib.sha256 = record_hash
+        with mock.patch.object(module, "hashlib", observing_hashlib):
+            for _ in range(2):
+                observed.clear()
+                preimage = owner.admission_preimage(raw)
+                assert len(observed) == 2 and set(observed) == prefixes, [len(value) for value in observed]
+                assert len(preimage) == len(physical)
+                assert all(entry.authority == axes[0][ordinal] for ordinal, entry in enumerate(preimage, 1))
+        inputs.append(prefixes)
+
+    assert {len(value) for value in inputs[0]} == {len(value) for value in inputs[1]}
+    assert inputs[0].isdisjoint(inputs[1])
+
+
 @pytest.mark.parametrize(("terminal_status", "operation"), [
     ("completed", "append"), ("cancelled", "append"),
     ("completed", "settle-launch"), ("cancelled", "settle-launch"),
@@ -3001,3 +3051,33 @@ def test_accounted_known_pair_retains_audit_and_allows_current_close(tmp_path, m
     assert remaining.view is not None and remaining.observation.activation_state == "active"
     remaining_errors = module.validate_work_item(other, strict_revise=False)
     assert not any("WI-LEDGER-COMPAT-ACTIVATION-INCOMPLETE" in value for value in remaining_errors)
+
+
+def test_original_admission_rows_associate_exact_ordinal_and_body_in_one_pass():
+    module = load_validator()
+    physical = [b"same\r\n", b"same\n", b"different\n"] * 30
+
+    def row(ordinal, line):
+        digest = hashlib.sha256(line.rstrip(b"\r\n")).hexdigest()
+        return module.RuntimeLedgerRowV1({}, ordinal, digest, digest, digest,
+                                        "raw", module._NO_LEDGER_AUTHORITY)
+
+    expected = [row(i, line) for i, line in enumerate(physical, 1)]
+    unrelated = row(2, b"unmatched")
+    supplied = [*reversed(expected), unrelated]
+
+    class OnePass:
+        def __init__(self):
+            self.started = False
+
+        def __iter__(self):
+            assert not self.started, "history rows were scanned again"
+            self.started = True
+            return iter(supplied)
+
+    actual = module._associate_admission_preimage_rows(physical, OnePass())
+    assert len(actual) == len(expected)
+    assert all(a is b for a, b in zip(actual, expected, strict=True))
+    for invalid in (expected[1:], [*expected, expected[0]]):
+        with pytest.raises(ValueError, match="WI-LEDGER-HISTORY-BINDING"):
+            module._associate_admission_preimage_rows(physical, invalid)
