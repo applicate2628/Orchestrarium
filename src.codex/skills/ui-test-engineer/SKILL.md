@@ -36,7 +36,7 @@ description: "Qt UI interactions/regressions: high-DPI, theme, rendering, focus.
 - Check the admitted Qt surface, including required same-owner sibling transitions; mark unavailable observations UNVERIFIED instead of expanding to the whole application.
 - Exercise and report the scale-factor x theme x window-state matrix, marking unexercised cells `UNVERIFIED`. Layout or pixmap work includes fractional 150%. Record the measured window device pixel ratio, native display scale, platform backend, and any injected scale separately: `QT_SCALE_FACTOR` multiplies native scale and `QT_ENABLE_HIGHDPI_SCALING=0` cannot disable native high DPI on every backend. Injected scale or offscreen output does not prove native per-monitor behavior. Compare visual baselines only with matched platform, renderer, fonts, locale, theme and measured scale.
 - Escalate broad usability or accessibility concerns to `$ux-reviewer` or `$accessibility-reviewer` instead of expanding scope.
-- Use native capture for the selected host, with `$windows-gui-manual-testing` for Windows and `$analyzing-video-bugs` whenever video is involved. An unavailable native probe remains `UNVERIFIED`, not a pass from another backend.
+- For a native display check, use native capture on the selected host, with `$windows-gui-manual-testing` for Windows and `$analyzing-video-bugs` whenever video is involved. An unavailable native probe remains `UNVERIFIED`, not a pass from another backend.
 
 ## Bug registry
 

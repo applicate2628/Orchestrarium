@@ -77,11 +77,11 @@ the bundle.
 
 Use an output path outside the source repository and runtime. Windows and
 macOS archive checks reject pathname aliases before extraction, including
-canonical Unicode aliases on macOS. For a separate archive, run
-`build.py archive-source REPOSITORY FULL_COMMIT_ID NEW_TAR_PATH` with an absent
-output on ordinary local storage supporting hard links. Git resolves the
-repository containing the supplied path. Omit `--source-commit` only for
-directory-based development assembly.
+canonical Unicode aliases on macOS. With `--source-commit`, [the builder](build.py)
+creates a temporary source archive on the output volume. Use ordinary local
+storage that supports hard links. `--output` names the new bundle directory,
+not an archive. Git resolves the repository containing the `--source` path.
+Omit `--source-commit` only for directory-based development assembly.
 
 Launch the bundle with its generated shell or PowerShell entry. The launcher
 checks bundle-relative identity and evidence consistency before passing arguments

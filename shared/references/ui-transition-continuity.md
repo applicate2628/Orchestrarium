@@ -172,6 +172,12 @@ The canonical contract alone owns the scenario matrix, dimension schema,
 verdict meanings, and failure identifiers. Platform executors bind observations
 and run it; they do not copy or redefine it.
 
+Reuse matching evidence within the authorized scope. Use offscreen or headless
+probes by default. Use an isolated native display only for a property that
+depends on it, such as a transition between monitors. Keep the user's desktop
+and settings unchanged. If the required native conditions cannot be reproduced
+in isolation, mark only that property `UNVERIFIED` and keep independent results.
+
 | Platform | Implementation seam | Independent executor |
 | --- | --- | --- |
 | Qt Widgets and Qt Quick/QML | The Qt implementation owner supplies the canonical update path and a proven settled adapter. | `$ui-test-engineer` executes the portable oracle through the repository's Qt harness. This role remains Qt-only. |
