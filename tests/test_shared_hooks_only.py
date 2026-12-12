@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
 
 from _filesystem_fixture_support import _make_file_symlink
+from _module_loading_support import load_module
 from test_hook_runtime_installers import HELPER, PRODUCTION_INSTALLER as PI, ROOT
 
 
@@ -101,6 +103,44 @@ def test_scoped_preview_and_apply_preserve_foreign_profile_and_link(shared_prior
     published = {p: (p.read_bytes(), p.stat().st_ino) for p in (s.common, s.sidecar)}
     assert PI.install("codex", args) == 0
     assert all((p.read_bytes(), p.stat().st_ino) == before for p, before in published.items())
+
+
+def test_registered_shared_route_refusal_names_supported_full_preview(shared_prior, monkeypatch, capsys):
+    s = shared_prior
+    # Ordinary schema-1 inventory is not classified as a retained shared profile.
+    # Stop at the next real planning boundary, not an installation target.
+    planning = []
+    def stop_at_ordinary_plan(*args):
+        planning.append(args)
+        raise ValueError("stop at the isolated ordinary planning boundary")
+    monkeypatch.setattr(PI, "_source_codex_role_manifest", stop_at_ordinary_plan)
+    assert PI.install("codex", ["--global", "--dry-run"]) == 1
+    assert len(planning) == 1
+    assert "retained-shared-profile" not in capsys.readouterr().err
+
+    s.health.write_codex_inventory(target=s.alias, specs=s.specs,
+                                   inventory_path=s.sidecar, host_os=s.host, portable=True)
+    before = {path: path.read_bytes() for path in s.before}
+    assert PI.install("codex", ["--global", "--dry-run"]) == 1
+    diagnostic = capsys.readouterr().err
+    assert "E_SHARED_HOOK_RUNTIME | context=route-selection | cause=retained-shared-profile" in diagnostic
+    assert "verified retained bundle" in diagnostic
+    assert "launch.py" in diagnostic and "preview only" in diagnostic
+    advertised = re.search(r"--permanent-runtime --global --shared-hook-runtime --dry-run", diagnostic)
+    assert advertised is not None
+    flags = advertised.group().split()
+    launcher = load_module(ROOT / "scripts/distribution/launch.py", "supplier_route_preview_launch")
+    python, install = Path("python"), Path("install.py")
+    monkeypatch.setattr(launcher, "resolve_launch", lambda *_args: (python, install))
+    dispatch = []
+    monkeypatch.setattr(launcher, "_exec_child", lambda *args: dispatch.append(args) or 0)
+    assert launcher.main(flags[1:]) == 2  # Installer-only flags are insufficient at launch.
+    assert not dispatch
+    assert launcher.main(flags) == 0
+    assert dispatch[0][1] == [str(python), "-I", "-B", str(install), *flags[1:]]
+    assert len(planning) == 1
+    assert not s.calls
+    assert {path: path.read_bytes() for path in before} == before
 
 
 def test_failed_postpublish_health_restores_both_files(shared_prior, monkeypatch):

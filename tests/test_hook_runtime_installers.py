@@ -549,6 +549,44 @@ def _write_health_program(
     return program
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows hook-health execution ownership")
+@pytest.mark.parametrize("child_failure", (False, True), ids=("success", "failure"))
+def test_windows_hook_health_child_uses_owned_ephemeral_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_failure: bool,
+) -> None:
+    package = tmp_path / "retained-package"
+    package.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(PRODUCTION_INSTALLER.tempfile, "tempdir", str(scratch))
+    helper = package / "check-hook-health.py"
+    observation = tmp_path / "actual-child-cwd.txt"
+    helper.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(pathlib.Path.cwd()), encoding='utf-8')\n"
+        + (
+            "sys.stderr.buffer.write(" + repr(_health_envelope(
+                "E_HOOK_HEALTH_FAILED", context="health", cause="fixture failure"
+            )) + ")\nraise SystemExit(11)\n"
+            if child_failure else "print('healthy')\n"
+        ),
+        encoding="utf-8",
+    )
+    argv = [str(helper), str(observation)]
+    if child_failure:
+        with pytest.raises(PRODUCTION_INSTALLER._InstallFailure) as failure:
+            PRODUCTION_INSTALLER._run_hook_health_bounded(argv, package, helper)
+        assert failure.value.stable_id == "E_HOOK_HEALTH_FAILED"
+        assert str(failure.value.cause) == "fixture failure"
+    else:
+        assert PRODUCTION_INSTALLER._run_hook_health_bounded(argv, package, helper).returncode == 0
+    observed = Path(observation.read_text(encoding="utf-8"))
+    assert observed.parent == scratch.resolve()
+    assert observed != package.resolve()
+    assert not observed.exists()
+    assert list(scratch.iterdir()) == []
+
+
 def test_hook_health_parent_exit_reaps_descendant_with_inherited_pipes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -652,6 +690,9 @@ def test_hook_health_preserves_interruption_after_runner_cleanup(
     cleanup_types: list[type[BaseException] | None] = []
 
     class FakeCapture:
+        def defer_hook_health_disposal(self, _disposer) -> bool:
+            return False
+
         def bytes_for(self, _stream: str) -> bytes:
             return b""
 
@@ -1079,3 +1120,299 @@ def test_posix_hook_health_accepts_already_exited_descendants(tmp_path: Path) ->
     )
     assert completed.returncode == 0
     assert not Path('/proc', marker.read_text()).exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows spool custody")
+@pytest.mark.parametrize("blocked_operation", ["write", "flush", "none"])
+def test_hook_health_pending_file_is_disposed_only_after_operation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_operation: str,
+) -> None:
+    import concurrent.futures
+    import threading
+
+    helper = tmp_path / "check-hook-health.py"
+    helper.write_text(
+        "import time\nprint('controlled', flush=True)\n"
+        + ("time.sleep(5)\n" if blocked_operation == "write" else ""),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(PRODUCTION_INSTALLER, "_HOOK_HEALTH_DEADLINE_SECONDS", 3.0)
+    monkeypatch.setattr(PRODUCTION_INSTALLER, "_HOOK_HEALTH_SETTLEMENT_RESERVE_SECONDS", 0.6)
+    real_spool = PRODUCTION_INSTALLER.tempfile.NamedTemporaryFile
+    entered, release, closed = (threading.Event() for _ in range(3))
+    paths, closes, flushes = [], [], []
+
+    class ControlledSpool:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def _stall(self, operation):
+            if operation == blocked_operation:
+                entered.set()
+                if not release.wait(7):
+                    raise RuntimeError("fixture release guard")
+
+        def write(self, data):
+            self._stall("write")
+            return self.raw.write(data)
+
+        def flush(self):
+            flushes.append(threading.current_thread())
+            self._stall("flush")
+            return self.raw.flush()
+
+        def close(self):
+            closes.append(threading.current_thread())
+            try:
+                return self.raw.close()
+            finally:
+                closed.set()
+
+        def __getattr__(self, name):
+            return getattr(self.raw, name)
+
+    def open_spool(*args, **kwargs):
+        raw = real_spool(*args, **{**kwargs, "dir": tmp_path})
+        paths.append(Path(raw.name))
+        return ControlledSpool(raw)
+
+    monkeypatch.setattr(PRODUCTION_INSTALLER.tempfile, "NamedTemporaryFile", open_spool)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as execution:
+        future = execution.submit(
+            PRODUCTION_INSTALLER._run_hook_health_bounded, [str(helper)], tmp_path, helper,
+        )
+        if blocked_operation == "none":
+            assert future.result(timeout=5).returncode == 0
+            assert len(flushes) == 1
+            assert len(closes) == 1 and paths and not paths[0].exists()
+            return
+        try:
+            assert entered.wait(2), "the installer did not reach the controlled file operation"
+            with pytest.raises(PRODUCTION_INSTALLER._InstallFailure) as failure:
+                future.result(timeout=3.8)
+            assert failure.value.stable_id == "E_HOOK_HEALTH_FAILED"
+            assert "PSV1-DEADLINE" in str(failure.value.cause)
+            assert not closed.is_set() and paths[0].is_file()
+        finally:
+            release.set()
+        assert closed.wait(2.0), "the late owner did not release the output file"
+    until = time.monotonic() + 2.0
+    while paths[0].exists() and time.monotonic() < until:
+        time.sleep(0.01)
+    assert not paths[0].exists()
+    assert len(closes) == 1
+
+
+
+@pytest.mark.parametrize("binary", (False, True))
+@pytest.mark.parametrize("progress", (1, 0))
+def test_hook_health_parent_stdout_requires_complete_replay(monkeypatch, binary, progress):
+    received = []
+    class Sink:
+        def write(self, value):
+            received.append(value[:progress])
+            return progress
+        def flush(self):
+            pass
+    destination = Sink()
+    if binary:
+        destination.buffer = destination
+    monkeypatch.setattr(PRODUCTION_INSTALLER.sys, "stdout", destination)
+    if progress:
+        PRODUCTION_INSTALLER._write_parent_stdout("\u00e9!".encode())
+        assert received == ([b"\xc3", b"\xa9", b"!"] if binary else ["\u00e9", "!"])
+    else:
+        with pytest.raises(OSError, match="replay"):
+            PRODUCTION_INSTALLER._write_parent_stdout(b"hello")
+
+
+@pytest.mark.parametrize("value", ("\u00e9", "\u20ac", "\U0001f680"))
+def test_hook_health_text_stdout_decodes_split_utf8(tmp_path, monkeypatch, value):
+    import io
+    i = PRODUCTION_INSTALLER
+    program = _write_health_program(tmp_path, stdout=("A" + value + "Z").encode())
+    out = io.StringIO()
+    monkeypatch.setattr(i.sys, "stdout", out)
+    monkeypatch.setattr(i, "_HOOK_HEALTH_CHUNK_BYTES", 1)
+    result = i._run_hook_health_bounded([str(program)], tmp_path, program)
+    assert result.returncode == 0
+    assert out.getvalue() == "A" + value + "Z"
+
+
+def test_hook_health_text_stdout_rejects_incomplete_final_utf8(tmp_path, monkeypatch):
+    import io
+    i = PRODUCTION_INSTALLER
+    program = _write_health_program(tmp_path, stdout=b"A\xf0\x9f\x9a")
+    out = io.StringIO()
+    monkeypatch.setattr(i.sys, "stdout", out)
+    monkeypatch.setattr(i, "_HOOK_HEALTH_CHUNK_BYTES", 1)
+    with pytest.raises(i._InstallFailure) as failure:
+        i._run_hook_health_bounded([str(program)], tmp_path, program)
+    assert isinstance(failure.value.__cause__, UnicodeDecodeError)
+    assert failure.value.__cause__.object == b"\xf0\x9f\x9a"
+    assert out.getvalue() == "A"
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_posix_hook_health_keeps_primary_and_closes_stderr(tmp_path, monkeypatch, close_fails):
+    from types import SimpleNamespace
+    i = PRODUCTION_INSTALLER
+    program = tmp_path / "owned.py"
+    program.write_text("pass", encoding="utf-8")
+    primary = i._hook_health_failure("primary test failure")
+    closed = []
+    def bind(_pid):
+        raise primary
+    def close():
+        closed.append(True)
+        if close_fails:
+            raise OSError("DO_NOT_RENDER_RAW_PATH")
+    proc = SimpleNamespace(pid=1, stderr=SimpleNamespace(close=close))
+    owner = SimpleNamespace(popen_kwargs={}, bind_process_group=bind,
+                            settle=lambda *a, **kw: SimpleNamespace(complete=False))
+    monkeypatch.setattr(i.PosixProcessGroupOwnerV1, "acquire", lambda: owner)
+    monkeypatch.setattr(i.subprocess, "Popen", lambda *a, **kw: proc)
+    with (tmp_path / "spool").open("w+b") as spool:
+        with pytest.raises(i._InstallFailure) as exc:
+            i._run_posix_hook_health_child([str(program)], tmp_path, program, {}, spool, time.monotonic() + 10)
+    assert closed == [True]
+    assert exc.value is primary
+    exc.value.add_note("DO_NOT_RENDER_RAW_NOTE")
+    message = i._installer_failure_text(exc.value)
+    assert message.startswith("E_HOOK_HEALTH_FAILED | context=health |")
+    expected = "process-group-unsettled"
+    if close_fails:
+        expected += ",stderr-close-failed"
+    assert message.split(" | ").count("hook-health-cleanup=" + expected) == 1
+    assert "DO_NOT_RENDER_RAW_PATH" not in message
+    assert "DO_NOT_RENDER_RAW_NOTE" not in message
+    assert "primary test failure" not in message
+
+
+def test_hook_health_formatter_ignores_untyped_cleanup_and_renders_typed_wrapped_cause():
+    i = PRODUCTION_INSTALLER
+    cause = OSError("DO_NOT_RENDER_RAW_PATH")
+    error = i._hook_health_failure(cause)
+    cause._posix_hook_health_cleanup = "DO_NOT_RENDER_UNTYPED"
+    error.add_note("DO_NOT_RENDER_RAW_NOTE")
+    bare = i._installer_failure_text(error)
+    assert "hook-health-cleanup=" not in bare
+    assert "DO_NOT_RENDER" not in bare
+    cause._posix_hook_health_cleanup = i._PosixHookHealthCleanup(False, True)
+    message = i._installer_failure_text(error)
+    assert message.startswith("E_HOOK_HEALTH_FAILED | context=health |")
+    assert "hook-health-cleanup=stderr-close-failed" in message.split(" | ")
+    assert "DO_NOT_RENDER" not in message
+
+
+@pytest.mark.parametrize("scope", ["repo", "global"])
+@pytest.mark.parametrize("mode", [
+    "preview", "apply", "no-hooks", "ready-preview", "vanished-apply",
+    "unknown-home-preview", "unknown-home-apply",
+    *[pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX execute permission"))
+      for case in ("not-executable-preview", "not-executable-apply", "executable-preview",
+                   "invalid-parent-preview", "invalid-parent-apply")],
+])
+def test_ordinary_codex_install_checks_hook_prerequisite_before_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, scope: str, mode: str
+) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    monkeypatch.delenv("ORCHESTRARIUM_NO_HYPOTHESIS_HOOK", raising=False)
+    command = tmp_path / "private-codex-executable.py"
+    ran = tmp_path / "provider-was-launched"
+    if mode in {"ready-preview", "vanished-apply"}:
+        command.write_text(f"from pathlib import Path\nPath({str(ran)!r}).touch()\n", encoding="utf-8")
+    if mode.startswith("unknown-home-"):
+        # os.path.expanduser leaves an unknown home unchanged on POSIX and Windows.
+        token = "~private-codex-executable-no-home"
+        command = Path(token) / "codex"
+        expanduser = os.path.expanduser
+        monkeypatch.setattr(os.path, "expanduser", lambda p: p if str(p).startswith(token) else expanduser(p))
+    if mode.startswith(("not-executable-", "executable-")):
+        command = tmp_path / "private-codex-executable"
+        command.write_text(f"#!/bin/sh\ntouch '{ran}'\n", encoding="utf-8")
+        command.chmod(0o700 if mode == "executable-preview" else 0o600)
+    if mode.startswith("invalid-parent-"):
+        # A missing path component must not disappear during canonicalization.
+        command.write_text(f"from pathlib import Path\nPath({str(ran)!r}).touch()\n", encoding="utf-8")
+        command = tmp_path / "absent" / ".." / command.name
+        assert not os.path.isfile(command)
+    monkeypatch.setenv("CODEX_BIN", str(command))
+    watched = home if scope == "global" else repo
+    if scope == "repo":
+        target = watched / ".codex"
+        target.mkdir()
+        (target / "independent.txt").write_text("preserve", encoding="utf-8")
+
+    def snapshot():
+        return {p.relative_to(watched).as_posix(): p.read_bytes() if p.is_file() else None
+                for p in watched.rglob("*") if ".git" not in p.relative_to(watched).parts}
+
+    before = snapshot()
+    transactions = []
+    original_enter = PRODUCTION_INSTALLER._InstallTransaction.__enter__
+    def observe_enter(transaction):
+        transactions.append(transaction.enabled)
+        if transaction.enabled and mode == "vanished-apply":
+            monkeypatch.setenv("CODEX_BIN", str(tmp_path / "private-codex-executable-vanished.py"))
+        return original_enter(transaction)
+    monkeypatch.setattr(PRODUCTION_INSTALLER._InstallTransaction, "__enter__", observe_enter)
+    args = ["--global"] if scope == "global" else []
+    if not mode.endswith("apply"):
+        args.append("--dry-run")
+    if mode == "no-hooks":
+        args.append("--no-hypothesis-hook")
+    result = PRODUCTION_INSTALLER.install("codex", args)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert snapshot() == before
+    assert "private-codex-executable" not in output
+    assert not ran.exists()
+    if mode.endswith("apply"):
+        assert result == 1 and "context=health-client-resolution" in output, output
+        assert (True in transactions) == (mode == "vanished-apply"), transactions
+    else:
+        assert result == 0 and "DRY-RUN" in output, output
+        assert True not in transactions
+        expected_warning = mode in {"preview", "unknown-home-preview", "not-executable-preview", "invalid-parent-preview"}
+        assert ("Codex hook prerequisite not met" in output) == expected_warning, output
+        if expected_warning:
+            assert "context=health-client-resolution" in output, output
+
+def test_ordinary_hook_command_does_not_mask_unrelated_resolution_failure(monkeypatch):
+    health = PRODUCTION_INSTALLER._hook_health_module(ROOT)
+
+    def broken_lookup(_):
+        raise RuntimeError("unexpected lookup regression")
+
+    monkeypatch.setattr(health.shutil, "which", broken_lookup)
+    with pytest.raises(RuntimeError, match="unexpected lookup regression"):
+        PRODUCTION_INSTALLER._resolve_codex_hook_client(health)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX path component traversal")
+@pytest.mark.parametrize("selector", [
+    "absent/../client.PY", "regular/../client.PY", "client.PY/", "client.PY/.", "cycle", "cycle/../client.PY",
+])
+def test_codex_hook_command_preserves_operator_selected_path(tmp_path, selector):
+    health = PRODUCTION_INSTALLER._hook_health_module(ROOT)
+    client = tmp_path / "client.PY"
+    client.write_bytes(b"# inert Python fixture")
+    (tmp_path / "regular").write_bytes(b"not a directory")
+    (tmp_path / "cycle").symlink_to("cycle")
+    # Keep the supplied spelling, including trailing slashes and dots.
+    raw = str(tmp_path) + "/" + selector
+    assert not os.path.isfile(raw)
+    with pytest.raises(ValueError, match="^FAIL CODEX_HOOK_LIST_UNAVAILABLE:"):
+        health.resolve_codex_command(raw)
+    (tmp_path / "exists").mkdir()
+    assert health.resolve_codex_command(str(tmp_path / "exists" / ".." / client.name)) == [
+        str(Path(sys.executable).resolve()), "-B", str(client.resolve())
+    ]

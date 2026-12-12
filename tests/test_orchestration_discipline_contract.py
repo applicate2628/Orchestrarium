@@ -658,7 +658,10 @@ def native_route_duties(text: str) -> dict[str, bool]:
         ),
         "task-profile-membership": "Ordinary admission requires an eligible task-role pair and exact task/role profile membership, followed by host filtering",
         "conscious-selection": "The caller evaluates task scope, uncertainty, expected cost and rework, then consciously selects and supplies both model and effort when deciding by task, including when choosing the suggestion",
-        "omitted-explicit-default": "An omitted pair remains compatible and resolves to an explicit default pair",
+        "omitted-explicit-default": (
+            "Without an active unobserved preference, an omitted pair remains compatible "
+            "and resolves to the default pair."
+        ),
         "tuple-validation": "Resolution checks the resulting tuple against task, role, host and configured controls",
         "generic-explicit-route": 'Each admitted ordinary invocation uses a generic spawn with fork_turns="none" and no agent_type and carries the selected profession instructions',
         "bare-default-inheritance": "A direct bare agent_type=default call without a tuple instead inherits provider subagent defaults or parent settings",
@@ -709,10 +712,14 @@ def native_consumer_duties(text: str, section: str, marker: str, *, referral_onl
                 if reference else
                 "Lead evaluates task scope, uncertainty, expected cost and rework and consciously selects and supplies both model and effort when deciding by task, including when choosing the suggestion"
             ),
-            "omitted-explicit-default": "An omitted pair remains compatible and resolves to an explicit default pair",
+            "omitted-explicit-default": (
+                "When discovery returns unobservedPreference, the selector rejects an omitted pair. "
+                "Otherwise, an omitted pair resolves to an explicit default pair only if the default is admissible."
+            ),
             "bare-default-inheritance": "Direct bare default calls inherit provider/parent settings instead; policy-requiring callers use the selector",
             "authoritative-referral": "the installed Native Astra task-dependent route owns explicit-tuple and custom-pin conflict semantics",
         }))
+        duties["preference-identifier"] = identifier_present(unit, "unobservedPreference")
     duties["actual-metadata-identifier"] = identifier_present(unit, "unspecified by runtime")
     duties["no-contrary-route"] = not _native_contradiction(unit)
     return duties
@@ -1098,7 +1105,8 @@ class TestOrchestrationDisciplineContract(unittest.TestCase):
             ("ordinary-selectors", "describe_ordinary_native_role_options", "guess_role_options"),
             ("task-profile-membership", "exact task/role profile membership", "a role label alone"),
             ("conscious-selection", "consciously selects and supplies both model and effort", "implicitly inherits model and effort"),
-            ("omitted-explicit-default", "resolves to an explicit default pair", "inherits an unspecified pair"),
+            ("omitted-explicit-default", "Without an active unobserved preference, an omitted pair", "An omitted pair"),
+            ("omitted-explicit-default", "resolves to the default pair", "inherits an unspecified pair"),
             ("tuple-validation", "against task, role, host and configured controls", "against task and role alone"),
             ("generic-explicit-route", "no `agent_type`", "a fixed `agent_type`"),
             ("generic-explicit-route", '`fork_turns="none"` and no', '`fork_turns="all"` and no'),
@@ -1113,6 +1121,7 @@ class TestOrchestrationDisciplineContract(unittest.TestCase):
             ("full-host-discovery", "never a desired-model pre-filter that hides alternatives", "using a desired-model pre-filter that hides alternatives"),
             ("generic-capability-unknown", "generic ordinary invocations name no required agent type", "ordinary invocations require a fixed named agent type"),
             ("selector-nonexecution", "The selector launches nothing", "The selector launches the worker"),
+            ("requested-vs-actual", "with the returned exact pair", "with the unobserved preference"),
             ("requested-vs-actual", "requested and resolved controls separately from actual runtime metadata", "requested and resolved controls as actual runtime metadata"),
             ("missing-actual", "treats missing actual metadata as `unspecified by runtime`", "treats missing actual metadata as the requested profile"),
             ("drift-refusal", "drift as nonauthorizing with no fallback", "drift as authorizing with a fallback"),
@@ -1158,7 +1167,10 @@ class TestOrchestrationDisciplineContract(unittest.TestCase):
                 ("profile-policy-owner", ownership, "selected effort settings"),
                 ("ordinary-discovery", "admissible choices and a default suggestion", "an obligatory fixed native role"),
                 ("conscious-selection", "consciously selects and supplies both model and effort", "inherits a model and effort"),
+                ("preference-identifier", "unobservedPreference", "unobservedpreference"),
+                ("omitted-explicit-default", "the selector rejects an omitted pair", "the selector accepts an omitted pair"),
                 ("omitted-explicit-default", "resolves to an explicit default pair", "inherits an unspecified pair"),
+                ("omitted-explicit-default", " only if the default is admissible", ""),
                 ("bare-default-inheritance", "Direct bare `default` calls inherit provider/parent settings instead", "Direct bare `default` calls guarantee the policy tuple instead"),
                 ("authoritative-referral", "installed `Native Astra task-dependent route` owns explicit-tuple and custom-pin conflict semantics", "the local default profile owns all route semantics"),
                 ("actual-override-evidence", "returned actual runtime metadata confirms", "the requested profile confirms"),
@@ -1170,7 +1182,7 @@ class TestOrchestrationDisciplineContract(unittest.TestCase):
 
     def test_native_scope_and_identifiers_allow_only_bounded_formatting(self) -> None:
         text = self._read("src.codex/skills/lead/operating-model.md")
-        formatted = text.replace("An omitted pair", "**AN**   OMITTED PAIR").replace("Claim an override", "CLAIM an override").replace(
+        formatted = text.replace("an omitted pair", "**AN**   OMITTED PAIR").replace("Claim an override", "CLAIM an override").replace(
             "For ordinary native and skill-only roles", "**FOR** ordinary native and skill-only   roles"
         )
         self.assertTrue(all(native_route_duties(formatted).values()))

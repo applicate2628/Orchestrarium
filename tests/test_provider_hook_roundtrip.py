@@ -1,9 +1,12 @@
 """Actual temporary hook registration/removal, with no model execution."""
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
 import pytest
+
+from tests.fixtures.runtime_capabilities import codex_hook_host_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -12,10 +15,23 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_hook_enabled_install_and_uninstall_keep_foreign_settings(tmp_path, client):
     project = tmp_path / 'project'
     project.mkdir()
+    # A project target does not make global policy lookups project-local.
+    home = tmp_path / 'home'
+    home.mkdir()
+    environment = dict(
+        os.environ,
+        HOME=str(home),
+        USERPROFILE=str(home),
+        CODEX_HOME=str(home / '.codex'),
+        CLAUDE_CONFIG_DIR=str(home / '.claude'),
+    )
+    if client == 'codex':
+        environment = codex_hook_host_env(environment, ROOT)
+
     def run(*args):
         result = subprocess.run([sys.executable, str(ROOT / 'install.py'), '--clients', client,
             '--target', str(project), '--allow-unsafe-target', *args], cwd=ROOT,
-            capture_output=True, text=True, encoding='utf-8', timeout=420)
+            capture_output=True, text=True, encoding='utf-8', timeout=420, env=environment)
         assert result.returncode == 0, result.stdout + result.stderr
         return result
     run()

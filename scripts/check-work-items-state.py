@@ -235,16 +235,12 @@ def blocked_by_notes(
     lifecycle: Any,
     is_valid_slug: Any,
     *, root_input_role: str = "caller-root", original_root: Path | None = None, binding_evidence: tuple = (), ledger_resource_budget=None,
-    transition_resource_budget=None,
+    transition_resource_budget=None, status_reader=None,
 ) -> list[str]:
     """Informational: open Depends-on blockers + dangling targets for an active
     item. A blocked item is EXPECTED state, NOT a failure (so this never flips the
     exit code) — it mirrors the /agents-status governance derivation in a script."""
-    status = item / "status.md"
-    try:
-        text = status.read_text(encoding="utf-8", errors="replace") if status.is_file() else ""
-    except OSError:
-        return []
+    text = _read_status_text(item, status_reader)
     match = DEPENDS_ON_RE.search(text)
     if not match:
         return []
@@ -296,12 +292,20 @@ def blocked_by_notes(
     return notes
 
 
-def _read_status_text(item: Path) -> str:
-    status = item / "status.md"
-    try:
-        return status.read_text(encoding="utf-8", errors="replace") if status.is_file() else ""
-    except OSError:
-        return ""
+def _status_reader(lifecycle):
+    def read(item: Path) -> tuple[str, str | None]:
+        try:
+            text = lifecycle.capture_board_status(item).data.decode("utf-8", errors="replace")
+            return text.replace("\r\n", "\n").replace("\r", "\n"), None
+        except lifecycle.LifecycleError as exc:
+            marker = "(no status.md)" if exc.failure_id == "WI-CATEGORY-STATUS-MISSING" else "(status.md unreadable)"
+            return "", marker
+
+    return read
+
+
+def _read_status_text(item: Path, status_reader=None) -> str:
+    return (status_reader or _status_reader(load_lifecycle_owner()))(item)[0]
 
 
 def epic_link_notes(
@@ -309,6 +313,7 @@ def epic_link_notes(
     active_dir: Path,
     resolve_epic_locations: Any,
     is_valid_slug: Any,
+    *, status_reader=None,
 ) -> list[str]:
     """Validate a child's Epic link through the sentinel-owned resolver.
 
@@ -316,7 +321,7 @@ def epic_link_notes(
     never selects one ambiguous copy. These diagnostics are document validity
     failures in ``command_check`` rather than adoption-only hints.
     """
-    text = _read_status_text(item)
+    text = _read_status_text(item, status_reader)
     match = EPIC_RE.search(text)
     if not match:
         return []
@@ -347,7 +352,7 @@ def epic_link_notes(
     return []
 
 
-def epic_adoption_notes(items: list[Path], active_dir: Path) -> list[str]:
+def epic_adoption_notes(items: list[Path], active_dir: Path, *, status_reader=None) -> list[str]:
     """Informational: nudge multi-item initiatives toward an epic or rationale."""
     if len(items) < 2:
         return []
@@ -356,7 +361,7 @@ def epic_adoption_notes(items: list[Path], active_dir: Path) -> list[str]:
         return []
     saw_epic_or_rationale = False
     for item in items:
-        text = _read_status_text(item)
+        text = _read_status_text(item, status_reader)
         if EPIC_RE.search(text) or NO_EPIC_RE.search(text):
             saw_epic_or_rationale = True
             break
@@ -374,7 +379,7 @@ def iter_work_items(active_dir: Path) -> list[Path]:
     return sorted(path for path in active_dir.iterdir() if path.is_dir())
 
 
-def next_action_line(item: Path, validator=None) -> str:
+def next_action_line(item: Path, validator=None, *, status_reader=None) -> str:
     """First non-empty content line under the '## Next action' section of status.md,
     for the still-open enumeration. Returns a loud marker (never silence) on a missing
     file/section — open work must stay visible. The heading match is EXACT so
@@ -382,13 +387,9 @@ def next_action_line(item: Path, validator=None) -> str:
     the section is skipped rather than mistaken for the action; long content is
     ellipsis-truncated. Output-encoding safety (non-ASCII content on a non-UTF-8 console)
     is owned at the stream level in main(), not here."""
-    status = item / "status.md"
-    if not status.is_file():
-        return "(no status.md)"
-    try:
-        text = status.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return "(status.md unreadable)"
+    text, marker = (status_reader or _status_reader(load_lifecycle_owner()))(item)
+    if marker is not None:
+        return marker
     staged_fields = validator.staged_status_fields(text) if validator is not None else None
     if staged_fields is not None:
         content = staged_fields.get("next action", "").strip()
@@ -412,7 +413,7 @@ def next_action_line(item: Path, validator=None) -> str:
     return "(no ## Next action content)"
 
 
-def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, transition_resource_budget=None) -> int:
+def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, transition_resource_budget=None) -> tuple[int, str | None]:
     root = args.root.resolve()
     active_dir = (root / args.active_dir).resolve()
     items = iter_work_items(active_dir)
@@ -447,7 +448,8 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
             for error in transfer_errors:
                 print(f"  - {error}")
 
-    global_notes = epic_adoption_notes(items, active_dir)
+    status_reader = _status_reader(lifecycle)
+    global_notes = epic_adoption_notes(items, active_dir, status_reader=status_reader)
     sentinel_dependency = load_required_sentinels()
     if not sentinel_dependency.available:
         failed += 1
@@ -465,11 +467,11 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
         errors.extend(stale_running_errors(item, now, stale_after, validator, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget))
         resolver = sentinel_dependency.resolve_epic_locations
         if callable(resolver):
-            errors.extend(epic_link_notes(item, active_dir, resolver, is_valid_slug))
+            errors.extend(epic_link_notes(item, active_dir, resolver, is_valid_slug, status_reader=status_reader))
         notes = item_aging_notes(item, today, args.max_age_days)
         if base_root is not None:
             notes.extend(blocked_by_notes(item, base_root, lifecycle, is_valid_slug,
-                root_input_role="repository-root", original_root=args.root, binding_evidence=base_evidence, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget))
+                root_input_role="repository-root", original_root=args.root, binding_evidence=base_evidence, ledger_resource_budget=ledger_resource_budget, transition_resource_budget=transition_resource_budget, status_reader=status_reader))
         label = item.name
         if errors:
             failed += 1
@@ -503,6 +505,7 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
         else:
             try:
                 sentinel_ctx = build_context(str(root))
+                sentinel_ctx["read_active_status"] = lambda item: _read_status_text(item, status_reader)
                 for finding in evaluate_all(sentinel_ctx):
                     first_line = finding.message.splitlines()[0] if finding.message else ""
                     print(f"info: sentinel {finding.id} ({finding.severity}): {first_line}")
@@ -512,7 +515,8 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
                     f"{type(exc).__name__}: {exc}"
                 )
 
-    if not args.no_strict_revise and not args.active_only:
+    scan_archive_obligations = not (args.no_strict_revise or args.active_only)
+    if scan_archive_obligations:
         try:
             acquire = getattr(lifecycle, "archive_entity_inventory", None)
             if not callable(acquire):
@@ -527,11 +531,11 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
                 ledger = item / "agent-runs.jsonl"
                 if not lifecycle._ledger_location_lexically_exists(ledger):
                     continue
-                arch_errors, open_revise, _open_launches = validator.validate_archived_ledger_obligations(
+                arch_errors, open_revise, open_launches = validator.validate_archived_ledger_obligations(
                     item, telemetry=telemetry, ledger_resource_budget=ledger_resource_budget,
                     transition_resource_budget=transition_resource_budget,
                 )
-                if open_revise or arch_errors:
+                if open_revise or open_launches or arch_errors:
                     failed += 1
                     print(f"FAIL {item.name} (ARCHIVED):")
                     for error in arch_errors:
@@ -540,6 +544,11 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
                         print(
                             f"  - open REVISE obligation survived archival: {event.get('runId')} "
                             f"(lane={event.get('lane')!r}) — archival does not discharge a review verdict"
+                        )
+                    for event in open_launches:
+                        print(
+                            f"  - open launch obligation survived archival: {event.get('runId')} "
+                            f"(lane={event.get('lane')!r}); archival does not settle an execution"
                         )
             inventory.verify()
         except (lifecycle.LifecycleError, OSError, AttributeError, IndexError, RuntimeError) as exc:
@@ -553,29 +562,33 @@ def command_check(args: argparse.Namespace, *, ledger_resource_budget=None, tran
     if items:
         print("STILL OPEN - these active work-items are NOT closed (a check result is state, not completion):")
         for item in items:
-            print(f"  - {item.name} -- Next action: {next_action_line(item, validator)}")
+            print(f"  - {item.name} -- Next action: {next_action_line(item, validator, status_reader=status_reader)}")
 
     if failed:
-        scope = "in active-only audit" if args.active_only else "across active+archived work-items"
+        if args.active_only:
+            scope = "in active-only audit"
+        elif scan_archive_obligations:
+            scope = "across active+archived work-items"
+        else:
+            scope = "with archive obligation scan skipped"
         print(f"RESULT: FAIL ({failed} failures {scope})")
-        return 1
+        return 1, None
 
     if not items:
-        if args.active_only:
-            print(
+        if not scan_archive_obligations:
+            return 0, (
                 f"RESULT: PASS (no active work-items: {active_dir}; "
                 "archive obligation scan skipped)"
             )
-            return 0
-        print(f"RESULT: PASS (no active work-items: {active_dir}; archive scan clean)")
-        return 0
+        return 0, f"RESULT: PASS (no active work-items: {active_dir}; archive scan clean)"
     if args.active_only:
-        print("info: publication scope active-only; archive obligation scan skipped")
-    print(
+        print("info: active-only audit; archive obligation scan skipped")
+    elif not scan_archive_obligations:
+        print("info: archive obligation scan skipped (--no-strict-revise)")
+    return 0, (
         f"RESULT: PASS - valid state only, NOT completion: {len(items)} active work-item(s) "
         f"STILL OPEN (see 'STILL OPEN' list above; a done-claim must reconcile each one's Next action)"
     )
-    return 0
 
 
 class GoalInputError(ValueError):
@@ -1251,7 +1264,7 @@ def evaluate_goal_completion(coordinator_root: Path, goal_record: Path, *, phase
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Check all active Orchestrarium work-item ledgers.")
+    parser = argparse.ArgumentParser(description="Audit active work-items and archived ledger obligations.")
     parser.add_argument("--root", type=Path, default=Path("."), help="Repository root. Defaults to the current directory.")
     parser.add_argument("--goal", type=Path, help="Explicit enrolled epic record for read-only Goal observation.")
     parser.add_argument("--goal-phase", choices=("observe", "preclose", "final"), default="observe")
@@ -1279,8 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Validate current active items without the periodic archived-ledger "
-            "obligation scan. Intended for the repository publication gate; the "
-            "default remains the full active+archive audit."
+            "obligation scan. Archive lifecycle integrity is still checked."
         ),
     )
     parser.add_argument(
@@ -1335,10 +1347,12 @@ def main(argv: list[str]) -> int:
                 read_admission=args.transition_read_admission, acquisition_ceiling=transition_resource_budget,
                 output_ceiling=transition_output_ceiling)
             transition_resource_budget = transition_inputs.acquisition
-        result = command_check(args, ledger_resource_budget=ledger_resource_budget,
+        result, terminal_pass = command_check(args, ledger_resource_budget=ledger_resource_budget,
             transition_resource_budget=transition_resource_budget)
         if transition_inputs is not None:
             transition_inputs.verify()
+        if terminal_pass is not None:
+            print(terminal_pass)
         return result
     except lifecycle.LifecycleError as exc:
         print(f"FAIL transition admission: {exc.failure_id}: {exc}")

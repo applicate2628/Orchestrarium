@@ -1,0 +1,29 @@
+{
+  "schema": "orche.selected-lead-role-projections.v1",
+  "relations": [
+    {
+      "predecessor": {
+        "treeSha256": "488b044a68c5a80953e99fb19321b7a9413c97c9c7d5141d26ba883697098936",
+        "policySha256": "4cbc1f616791b5071604955d397b643f2e338fc9ee03b85f55989ee65d9d5627",
+        "manifestSha256": "3ba5e7a3d4f6ef123f85ed2a0b89f8eebb4e78cfa54dee719baaad03e575d12f"
+      },
+      "successor": {
+        "treeSha256": "9a3f4c3fc251c43b23aba51397e789a1eedfcb25fe2885feae1b1e279a2e064d",
+        "policySha256": "a17d0314e048cd40976cc85aae1a53af047eb4487426531d49f32bf594510587",
+        "manifestSha256": "89a965bae84d6f5fec828f18e547a1b8793538078feaccce9baca9fc85385141"
+      }
+    },
+    {
+      "predecessor": {
+        "treeSha256": "f9ce5c3354ffb04acf03cb55c06216bec3eab7cdd23d78d6ed0763f373f23d2d",
+        "policySha256": "4cbc1f616791b5071604955d397b643f2e338fc9ee03b85f55989ee65d9d5627",
+        "manifestSha256": "3ba5e7a3d4f6ef123f85ed2a0b89f8eebb4e78cfa54dee719baaad03e575d12f"
+      },
+      "successor": {
+        "treeSha256": "9a3f4c3fc251c43b23aba51397e789a1eedfcb25fe2885feae1b1e279a2e064d",
+        "policySha256": "a17d0314e048cd40976cc85aae1a53af047eb4487426531d49f32bf594510587",
+        "manifestSha256": "89a965bae84d6f5fec828f18e547a1b8793538078feaccce9baca9fc85385141"
+      }
+    }
+  ]
+}

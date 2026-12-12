@@ -4,8 +4,10 @@ Conversion is an explicit transaction before normal installation. It preserves
 all copied user data and never grants uninstall ownership over unreceipted files.
 """
 
-import stat
+from contextlib import ExitStack
 import hashlib
+import stat
+from pathlib import Path
 
 
 def _is_link(path):
@@ -18,13 +20,44 @@ def _is_link(path):
         & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def plan(backend, anchor, provider):
+def _bound_synced_layout(backend, root, anchor, provider, mode):
+    """Admit only a selected global consumer rooted beside its canonical owner."""
+    roots = backend.get_client(provider)["legacy_shared_roots"]
+    if mode != "global" or len(roots) != 1:
+        return None
+    logical, dependency = map(Path, roots[0])
+    target, shared = anchor / logical, anchor / dependency
+    if not (_is_link(target) and _is_link(shared.parent)):
+        return None
+    authority = backend._linked_runtime_subroots_module(root).LinkedRuntimeSubrootAuthority
+    source_owner = authority.bind(
+        shared.parent, scope=mode, trusted_global_roots=(shared.parent,),
+    )
+    target_owner = authority.bind(target, scope=mode, trusted_global_roots=(target,))
+    if source_owner is None or target_owner is None:
+        raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: missing root binding")
+    source_root = source_owner.resolved_root / shared.name
+    backing = source_owner.resolved_root
+    for _ in dependency.parent.parts:
+        backing = backing.parent
+    if (source_owner.resolved_root != backing / dependency.parent
+        or target_owner.resolved_root != backing / logical
+        or backend._contains_reparse(source_root)
+        or not source_root.is_dir()):
+        raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: unexpected backing roots")
+    return target_owner, source_owner, source_root
+
+
+def plan(backend, anchor, provider, *, linked=None):
     result = []
-    for logical, dependency in backend.get_client(provider)["legacy_shared_roots"]:
-        target = anchor / logical
-        shared = anchor / dependency
-        # Do not follow a linked parent/root in discovery or extend the selected
-        # provider's write authority into another filesystem tree.
+    roots = [(anchor / logical, anchor / dependency)
+             for logical, dependency in backend.get_client(provider)["legacy_shared_roots"]]
+    if linked is not None:
+        target_owner, _source_owner, source_root = linked
+        roots = [(target_owner.resolved_root, source_root)]
+    for target, shared in roots:
+        # Scan ordinary roots, or exactly bound physical roots. An old whole
+        # root alias remains one candidate and is not traversed in discovery.
         if backend._contains_reparse(target.parent):
             raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: linked parent")
         candidates = [target]
@@ -38,6 +71,8 @@ def plan(backend, anchor, provider):
                 or not source.is_dir()
                 or not (source == shared or source.parent == shared)):
                 raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: unexpected referent")
+            if linked is not None and (source.parent != shared or source.name != candidate.name):
+                raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: unexpected inner referent")
             if any(_is_link(member) for member in source.rglob("*")):
                 raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_COLLISION: nested link")
             digest = backend._tree_sha256(source, ignore_runtime_cache=True)
@@ -48,10 +83,20 @@ def plan(backend, anchor, provider):
 
 
 
-def receipt_plan(backend, anchor, provider, entries):
+def _receipt_roots(backend, anchor, provider, linked):
+    client = backend.get_client(provider)
+    skills = (anchor / client["canonical_runtime"]).parent
+    sources = {anchor / source for _target, source in client["legacy_shared_roots"]}
+    if skills in sources:
+        return None, sources  # Retiring a source owner's alias does not write its map.
+    if linked is not None:
+        target_owner, _source_owner, source_root = linked
+        return target_owner.resolved_root, {source_root}
+    return skills, sources
+
+
+def receipt_plan(backend, skills, sources, entries):
     """Carry only the old receipts whose same-named skill links were converted."""
-    skills = (anchor / backend.get_client(provider)["canonical_runtime"]).parent
-    sources = {anchor / source for _target, source in backend.get_client(provider)["legacy_shared_roots"]}
     converted = {target.name: source for target, source, _digest in entries
                  if target.parent == skills and source.parent in sources
                  and target.name == source.name and source.parent != skills}
@@ -97,50 +142,90 @@ def receipt_plan(backend, anchor, provider, entries):
 def run(backend, root, provider, args):
     mode, target, project = backend._target(provider, args)
     anchor = target.parent if mode == "global" else project
-    entries = plan(backend, anchor, provider)
-    receipts = receipt_plan(backend, anchor, provider, entries)
+    linked = _bound_synced_layout(backend, root, anchor, provider, mode)
+    selected = {} if linked is None else {"linked": linked}
+    entries = plan(backend, anchor, provider, **selected)
+    effect_anchor, logical_anchor = anchor, anchor
+    if linked is not None:
+        target_owner, source_owner, source_root = linked
+        effect_anchor, logical_anchor = target_owner.resolved_root, target_owner.logical_root
+        target_owner.assert_current()
+        source_owner.assert_current()
     apply = bool(args.apply and not args.dry_run)
     if not entries:
         print("RESULT: no selected legacy skill links; nothing changed")
         return 0
-    links = tuple(target for target, source, digest in entries)
-    sources = tuple(dict.fromkeys([*(source for target, source, digest in entries),
-                                   *(source for source, _target, _before, _payload in receipts)]))
-    with backend._InstallTransaction(
-        [*sources, *links, *(target for _source, target, _before, _payload in receipts)], enabled=apply, link_object_paths=links,
-        readonly_paths=sources,
-    ) as transaction:
-        owner = backend._CreateOnlyMutablePath(anchor, transaction, dry_run=not apply)
+    skills, source_roots = _receipt_roots(backend, anchor, provider, linked)
+    # Always serialize a change to this provider's namespace. A materialized
+    # inner leaf also changes the physical consumer shared by other profiles,
+    # even without a transferable receipt entry. A whole-root alias still
+    # resolves to the source: never use it as the consumer's canonical slot.
+    slots = [target / backend._PROVIDER_RECEIPT_NAME]
+    if skills is not None and any(dest.parent == skills for dest, _source, _digest in entries):
+        slots.append(skills / backend._NONLEAD_RECEIPT_NAME)
+    if any(backend._contains_reparse(slot.parent) for slot in slots):
+        raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_DRIFT: receipt writer owner")
+    with ExitStack() as held:
+        writer_check = held.enter_context(backend._install_receipt_writers(root, slots, dry_run=not apply))
+        writer_check()
+        if linked is not None:
+            source_owner.assert_current()
+            target_owner.assert_current()
+        receipts = receipt_plan(backend, skills, source_roots, entries)
+        links = tuple(dest for dest, _src, _digest in entries)
+        sources = tuple(dict.fromkeys([*(src for _dest, src, _digest in entries),
+                                       *(src for src, _dest, _before, _payload in receipts)]))
+        transaction = held.enter_context(backend._InstallTransaction(
+            [*sources, *links, *(dest for _src, dest, _before, _payload in receipts)],
+            enabled=apply, link_object_paths=links, readonly_paths=sources,
+        ))
+        binding = {} if linked is None else {"linked_authority": target_owner}
+        owner = backend._CreateOnlyMutablePath(
+            effect_anchor, transaction, dry_run=not apply, **binding)
+        readonly_owner = owner
+        client = backend.get_client(provider)
+        payloads = tuple(anchor / path for path in client["payload_roots"])
+        if linked is not None:
+            readonly_owner = backend._CreateOnlyMutablePath(
+                source_root, transaction, dry_run=True, linked_authority=source_owner)
+            shared = anchor / client["legacy_shared_roots"][0][1]
+            if shared in payloads:
+                payloads += (source_root,)
+        copy_scope = {} if linked is None else {"readonly_owner": readonly_owner}
         for target, source, digest in entries:
-            payloads = tuple(anchor / path for path in backend.get_client(provider)["payload_roots"])
+            relative = target.relative_to(effect_anchor)
             already_owned = any(source == path or path in source.parents for path in payloads)
             if already_owned:
                 # This client already owns the ordinary source. Retire only the
                 # obsolete alias, rather than creating a second installed copy.
-                dependency = transaction.bind_readonly_path(owner, source)
+                dependency = transaction.bind_readonly_path(readonly_owner, source)
                 original = backend._admitted_mutation_image(transaction, target)
                 if (len(original) != 1 or target not in original
                     or original[target].kind not in {"link", "reparse"}
                     or not backend._projection_resolves_to(target, source)
                     or transaction.readonly_tree_digest(dependency, ignore_runtime_cache=True) != digest):
                     raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_DRIFT")
-                owner.retain_path(target.relative_to(anchor), original,
+                owner.retain_path(relative, original,
                                   readonly_dependencies=(dependency,))
                 action = "RETIRED ALIAS: "
             else:
-                owner.materialize_exact_projection(target.relative_to(anchor), source, digest)
+                owner.materialize_exact_projection(relative, source, digest, **copy_scope)
                 action = "MATERIALIZED: "
             print((action if apply else "PREVIEW " + action)
-                  + target.relative_to(anchor).as_posix())
+                  + (logical_anchor / relative).relative_to(anchor).as_posix())
         for source, target, before, payload in receipts:
-            dependency = transaction.bind_readonly_path(owner, source)
+            dependency = transaction.bind_readonly_path(readonly_owner, source)
             image = dict(dependency.image)
             if source not in image or image[source].kind != "file" or image[source].data != hashlib.sha256(before).hexdigest():
                 raise ValueError("E_PROVIDER_PROJECTION_MIGRATION_DRIFT: receipt source")
             transaction.assert_readonly_path(dependency, check_content=True)
-            owner.create_file(target.relative_to(anchor), payload)
+            owner.create_file(target.relative_to(effect_anchor), payload)
             transaction.assert_readonly_path(dependency, check_content=True)
+        if linked is not None:
+            source_owner.assert_current()
+            target_owner.assert_current()
         if apply:
+            writer_check()
             transaction.commit()
     print("RESULT: selected copies settled; source data and other clients preserved"
           if apply else "RESULT: preview only; use --apply to convert these links")

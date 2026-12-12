@@ -10,6 +10,8 @@ import tempfile
 from unittest.mock import Mock, patch
 from contextlib import redirect_stderr
 import io
+import os
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -127,6 +129,200 @@ class SdkDistributionTests(unittest.TestCase):
         raw = json.dumps(evidence, indent=2).encode() + b"\r\n"
         path.write_bytes(raw)
         return raw
+
+    def test_retained_copy_namespace_must_match_on_both_sides_of_copy(self):
+        import hashlib
+
+        namespace = "scripts/private_object_namespace.py"
+        bridge = "scripts/distribution/native_retained_output.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, _, output, notices, _ = self._bundle_inputs(root)
+            runtime = root / "windows-runtime-fixture"
+            runtime.mkdir()
+            (runtime / "python.exe").write_bytes(b"not an executable")
+            for relative in (bridge, namespace):
+                (source / relative).write_bytes((ROOT / relative).read_bytes())
+            exact_namespace = (ROOT / namespace).read_bytes()
+            altered = exact_namespace + b"\n# different ordinary fixture bytes\n"
+
+            evidence = root / "evidence.json"
+            target = "windows-x64"
+            evidence.write_text(json.dumps({
+                "schemaVersion": 2, "target": target, "runtimeProfile": "cpython-stdlib-only",
+                "runtime": self.builder._payload_inventory(runtime),
+                "notices": self.builder._payload_inventory(
+                    notices, self.builder._notice_selection(notices, target)),
+            }), encoding="utf-8")
+            image = root / "inert-image.bin"
+            image_bytes = b"ordinary data; never load as a DLL"
+            image.write_bytes(image_bytes)
+            notice = root / "retained-notices.txt"
+            notice.write_bytes(b"fixture notices\n")
+            image_digest = hashlib.sha256(image_bytes).hexdigest()
+            opts = {
+                "target": target, "release": "development", "runtime_evidence": evidence,
+                "retained_copy": image, "retained_copy_sha256": image_digest,
+                "retained_copy_notices": notice,
+                "retained_copy_notices_sha256": hashlib.sha256(notice.read_bytes()).hexdigest(),
+            }
+
+            def inert_image_check(path, expected):
+                self.assertEqual((path.read_bytes(), expected), (image_bytes, image_digest))
+                return path
+
+            launcher = self.builder._launcher_module()
+            with patch.object(self.builder, "_launcher_module", return_value=launcher), \
+                    patch.object(launcher, "verify_retained_copy", side_effect=inert_image_check):
+                (source / namespace).write_bytes(altered)
+                with self.assertRaisesRegex(ValueError, "Unified bundle source owner differs: " + namespace):
+                    self.builder.build(source, runtime, output, **opts)
+                self.assertFalse(output.exists())
+
+                (source / namespace).write_bytes(exact_namespace)
+                self.builder.build(source, runtime, output, **opts)
+                self.assertEqual((output / "app" / namespace).read_bytes(), exact_namespace)
+                self.assertEqual(json.loads((output / "bundle.json").read_bytes())["schemaVersion"], 6)
+
+                corrupt = root / "isolated-postcopy-fixture"
+                projected = corrupt / "app" / namespace
+                copy_leaf = self.builder._copy_leaf
+
+                def ordinary_copy_with_drift(source_path, destination):
+                    copied = copy_leaf(source_path, destination)
+                    if Path(destination) == projected:
+                        projected.write_bytes(altered)
+                    return copied
+
+                with patch.object(self.builder, "_copy_leaf", side_effect=ordinary_copy_with_drift):
+                    with self.assertRaisesRegex(ValueError, "Unified bundle copied owner differs: app/" + namespace):
+                        self.builder.build(source, runtime, corrupt, **opts)
+                self.assertFalse((corrupt / "bundle.json").exists())
+
+    @staticmethod
+    def _supplier_environment(root):
+        home = root / "fixture-home"
+        config = home / ".config"
+        (config / "git").mkdir(parents=True)
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(config),
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+                   GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+        return env
+
+    @staticmethod
+    def _supplier_commit(source, env, *, initialize=False):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "core.autocrlf=false", *args],
+                                           cwd=source, env=env)
+        if initialize:
+            git("init", "-q", "--template=", "--object-format=sha1")
+        git("add", "--", ".")
+        git("-c", "user.name=Bundle Test", "-c", "user.email=bundle@example.invalid",
+            "commit", "-qm", "Supplier fixture")
+        return git("rev-parse", "HEAD").decode("ascii").strip()
+
+    @staticmethod
+    def _supplier_arguments(source, runtime, evidence, output, commit=None):
+        args = ["--source", str(source), "--runtime", str(runtime),
+                "--runtime-evidence", str(evidence), "--output", str(output),
+                "--target", "linux-x64", "--release", "supplier-fixture"]
+        return args if commit is None else [*args, "--source-commit", commit]
+
+    def test_committed_supplier_preserves_archive_and_directory_contracts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, runtime, output, notices, _ = self._bundle_inputs(root)
+            env = self._supplier_environment(root)
+            evidence = root / "evidence.json"
+            self._profile_record(runtime, notices, evidence)
+
+            manifest = "shared/provider-prompt-projections.v1.json"
+            records = json.loads((ROOT / manifest).read_bytes())["files"]
+            for relative in (manifest, "shared/AGENTS.shared.md", *(row["source"] for row in records.values())):
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((ROOT / relative).read_bytes())
+            for name in self.builder.APP_INPUTS:
+                directory = source / name
+                if directory.is_dir() and not any(directory.iterdir()):
+                    (directory / "fixture.txt").write_bytes(b"tracked directory fixture\n")
+
+            readme = source / "README.md"
+            readme.write_bytes(b"committed supplier fixture\n")
+            (source / "docs" / "committed-ignored.txt").write_bytes(b"committed attribute fixture\n")
+            (source / "docs" / "user-ignored.txt").write_bytes(b"ordinary retained document\n")
+            (source / ".gitattributes").write_bytes(b"docs/committed-ignored.txt export-ignore\n")
+            commit = self._supplier_commit(source, env, initialize=True)
+            (Path(env["XDG_CONFIG_HOME"]) / "git" / "attributes").write_bytes(
+                b"docs/user-ignored.txt export-ignore\n")
+            readme.write_bytes(b"dirty supplier fixture\n")
+            member = source / records["provider_prompt.py"]["source"]
+            member_bytes = member.read_bytes()
+            stale_bytes = member_bytes + b"\n# ordinary supplier fixture change\n"
+            member.write_bytes(stale_bytes)
+
+            def run(destination, revision=None):
+                return subprocess.run(
+                    [sys.executable, "-I", "-B", "-S", str(ROOT / "scripts/distribution/build.py"),
+                     *self._supplier_arguments(source, runtime, evidence, destination, revision)],
+                    cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                )
+
+            result = run(output, commit)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            packaged = output / "app"
+            self.assertEqual((packaged / readme.name).read_bytes(), b"committed supplier fixture\n")
+            self.assertEqual((packaged / "docs" / "user-ignored.txt").read_bytes(), b"ordinary retained document\n")
+            self.assertFalse((packaged / "docs" / "committed-ignored.txt").exists())
+
+            stale_commit = self._supplier_commit(source, env)
+            member.write_bytes(member_bytes)
+            refused = root / "no-stale-bundle"
+            stale = run(refused, stale_commit)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn(b"E_TRANSPORT_PROJECTION_PARITY", stale.stderr)
+            self.assertFalse(refused.exists())
+
+            member.write_bytes(stale_bytes)
+            directory = root / "directory-bundle"
+            direct = run(directory)
+            self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+            self.assertEqual((directory / "app" / readme.name).read_bytes(), b"dirty supplier fixture\n")
+            self.assertEqual((directory / "app" / member.relative_to(source)).read_bytes(), stale_bytes)
+
+    def test_committed_supplier_refuses_occupied_or_contained_output_before_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, runtime, _, notices, _ = self._bundle_inputs(root)
+            evidence = root / "evidence.json"
+            self._profile_record(runtime, notices, evidence)
+            env = self._supplier_environment(root)
+            commit = self._supplier_commit(source, env, initialize=True)
+            subdir = source / "nested-source"
+            subdir.mkdir()
+            occupied = root / "occupied"
+            occupied.mkdir()
+            cases = [
+                (occupied, FileExistsError),
+                (source / "sibling" / "bundle", ValueError),
+                (runtime / "nested" / "bundle", ValueError),
+            ]
+            if os.name == "posix":
+                dangling = root / "dangling-output"
+                dangling.symlink_to(root / "not-created", target_is_directory=True)
+                cases.append((dangling, FileExistsError))
+            for output, refusal in cases:
+                argv = ["build.py", *self._supplier_arguments(subdir, runtime, evidence, output, commit)]
+                with self.subTest(output=output), patch.dict(os.environ, env, clear=True), \
+                        patch.object(sys, "argv", argv), \
+                        patch.object(self.builder.tempfile, "TemporaryDirectory") as stage:
+                    stage.side_effect = AssertionError("Output must be refused before source staging")
+                    with self.assertRaises(refusal) as observed:
+                        self.builder.main()
+                    if refusal is ValueError:
+                        self.assertIn("outside the source repository and runtime", str(observed.exception))
+                    stage.assert_not_called()
 
     def test_bundle_retains_exact_standard_library_and_only_qualified_notices(self):
         with tempfile.TemporaryDirectory() as temporary:

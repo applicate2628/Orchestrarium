@@ -20,6 +20,10 @@ IMPLEMENTATION_TO_THEORY_BODY_SHA256 = (
 )
 
 ACCEPTED_CANONICAL_WITH_FROZEN_MIGRATION_WITNESS = {
+    'bug-hunting': {
+        'adapters/claude': '56c6ed8a5a590559bdf29409102b2b8b654bf73c7be2b4ef23c4d2c74e019232',
+        'src.codex': '44be3608e385047e891fc63b96e196b3980fed3775c37aa0d3b096c40f106e6a',
+    },
     'analyzing-video-bugs': {
         'adapters/claude': '5998cc2273e3c2f0994f2d1ae6dd22dbc7916bf1689ece5f5ea8ef7034cde603',
         'src.codex': '2346f3f55e327877552e5db2a6c57f1475a23aeb46c46d44340104ad187d996f',
@@ -30,7 +34,7 @@ ACCEPTED_CANONICAL_WITH_FROZEN_MIGRATION_WITNESS = {
     },
     'vak-dissertation-review': {
         'adapters/claude': 'e259d114a1ea2372d9152a07445aeba82c51493b9caf7b39f3b6b96678e9b261',
-        'src.codex': '0ba50252acb53b2f3b2f7df573864b3f99a10b3969d04ce8107699293e2e7597',
+        'src.codex': 'c0d654ebe4432e36741d919ea7bcf6d9b434a28a12d4fac1eb5db7080ebf170a',
     },
     'vcpkg-builder': {
         'adapters/claude': '72208f4bec6ebf30eb49e99da12cc4e3cef6ef2572bb1583232a5fb1ebe791dc',

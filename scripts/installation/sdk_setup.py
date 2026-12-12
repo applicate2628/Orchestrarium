@@ -190,6 +190,16 @@ raise SystemExit(result)
 """
 
 
+def environment_argument_outcome(provider: str, directory: str, *, apply: bool):
+    """Return an immediate (status, stdout, stderr) outcome, without inspecting a venv."""
+    if SDK_PROVIDERS[provider]["package"] is None:
+        message = "No verified agent SDK package to install; nothing applied." if apply else ""
+        return (2 if apply else 0), setup_guidance(provider, None), message
+    if not directory or not directory.strip() or any(c in directory for c in "\r\n\0"):
+        raise ValueError("Specify --sdk-venv with the selected environment directory.")
+    return None
+
+
 def setup_environment(provider: str, directory: str, *, apply: bool = False) -> int:
     """Preview or apply an explicitly selected official package installation.
 
@@ -198,14 +208,13 @@ def setup_environment(provider: str, directory: str, *, apply: bool = False) -> 
     No worker, authentication or model call is started here.
     """
     spec = SDK_PROVIDERS[provider]
-    if spec["package"] is None:
-        print(setup_guidance(provider, None))
-        if apply:
-            print("No verified agent SDK package to install; nothing applied.", file=sys.stderr)
-            return 2
-        return 0
-    if not directory or not directory.strip() or any(c in directory for c in "\r\n\0"):
-        raise ValueError("Specify --sdk-venv with the selected environment directory.")
+    early = environment_argument_outcome(provider, directory, apply=apply)
+    if early is not None:
+        status, output, error = early
+        print(output)
+        if error:
+            print(error, file=sys.stderr)
+        return status
     target = Path(directory).expanduser().absolute()
     python = environment_python(target)
     existing = target.exists()

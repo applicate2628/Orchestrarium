@@ -3,6 +3,16 @@
 
 Scoped child Lead coordination is an explicit Python Host integration over existing admitted requests and lifecycle owners, not an automatically enabled CLI mode. Root can select separate fresh-handoff decisions through Codex, official Claude API or Copilot, or supported persistent Codex/Claude/Copilot native decision sessions with received-evidence recovery; no mode enables launches by itself. Claude persistent decisions reuse canonical native transcript custody and exact-path resume; received intent recovery does not require a new inference. A child may start from an explicit goal/context with no executable tasks yet. New child task proposals use durable handoff to existing Root admission; only Root-published admitted requests extend the executable catalog. Explicit Root task/route decisions can be registered and restored from existing admission evidence without reconstructing model defaults. See [child Lead integration and remaining boundaries](docs/sdk-execution.md#scoped-child-lead-host-integration). Offline coverage does not imply installed/native acceptance.
 
+## Update only an existing Codex Lead
+
+Preview with `python install.py --global --clients codex --update-owned-lead --dry-run`. To apply that scope, repeat without `--dry-run`.
+This updates the composed canonical Lead tree (including its runtime helpers) and its two ownership receipts. It does not install missing skills,
+rewrite instructions, roles or hooks, or grant client trust. An existing alternate Codex skill path must identify the same canonical tree;
+the installer does not replace that link. Missing, ambiguous, or locally modified ownership requires separate resolution.
+A POSIX apply requires descriptor-bound mode and xattr verification for surviving ordinary entries; without that backend
+it refuses with E_CANONICAL_LEAD_POSIX_METADATA_UNSUPPORTED. A read-only preview does not certify that capability.
+The ordinary selected non-Lead update remains `--update-owned-skill NAME`. Do not run concurrent writers on different replicas of a synchronized profile.
+
 ## Official agent SDK setup
 
 Orchestrarium supplies its integration code, not repackaged vendor SDKs or coding CLI
@@ -68,13 +78,11 @@ environment path, then preview through its public launcher:
 & "$RETAINED_ROOT/orche.ps1" --permanent-runtime --sdk-setup codex --sdk-venv $SDK_VENV
 ```
 
-This uses the already retained bundle; it does not create another runtime copy.
-The SDK setup preview does not accept `--dry-run`; omit `--apply` for the
-proposal, and add `--apply` only for the authorized installation. Do not add
-`--retain-to` to this preview: that option creates a retained copy even when
-the underlying SDK setup is only a preview.
+The example uses `--permanent-runtime` because the bundle is already retained.
+Omit `--apply` to preview SDK setup; `--dry-run` is not accepted here. The
+preview creates no copy even with a valid `--retain-to` destination.
 
-Only the separately authorized `--apply` performs that installation. Before using
+Only the separately authorized `--apply` installs the SDK. Before using
 the resulting `SDK_PYTHON` (the venv's `Scripts/python.exe`), verify that
 `sys.base_prefix` identifies `RETAINED_ROOT/python`. The observed Codex handoff
 used `openai-codex` and `openai-codex-cli-bin` **0.170.0**, including the selected
@@ -362,12 +370,48 @@ ownership over arbitrary legacy files. Unknown/external referents and nested lin
 are refused. An unselected client that still depends on shared storage blocks
 mutation of that storage; select and migrate that consumer first.
 
+An existing global Claude skills-root link can point to an independent skill
+store. Normal installation keeps the link itself, updating only the admitted
+contents. A root shared with another provider is not an independent store;
+legacy individual skill aliases must still be handled separately. A logical
+v1 copy-layout ownership record does not authorize uninstall from a linked
+store. The same isolation check applies to each supported linked Claude
+payload subroot, including agents and commands.
+
 For an old shared installation, conversion alone is not an SDK upgrade. After
 conversion, run the normal installer for that same selected secondary client
 (for example, `python install.py --clients claude --global`). This installs its
 own transport and records the independent layout. Only then update Codex. Old
 receipts are carried only for authenticated converted skill trees; unknown or
 modified files do not acquire removal authority through conversion.
+
+### Reviewing an unrecognized installed Claude transport
+
+A normal global Claude preview can review a complete, coherent older transport
+set without changing the profile. Use
+`python install.py --clients claude --global --dry-run` and review the listed
+transport additions and replacements, plus the other effects in the installation
+preview. The report summarizes how many transport files will stay unchanged.
+If it provides a selection value, that value describes the transport preview;
+it is not approval. To accept those exact transport changes, pass
+`--replace-current-claude-transport <selection>` to the same single-client
+global installation without `--dry-run`. This still applies the other planned
+installation changes. A changed target, linked root, member, or staged
+transport invalidates the selection. No approval is needed to keep an
+otherwise supported user-managed directory link.
+
+A successful update records its independent transport layout in a small
+provider-local attestation, separate from the unchanged provider receipt
+format. The receipt can own that attestation without acquiring removal rights
+over an unchanged file solely because its bytes match the package. A later
+ordinary update does not silently adopt untouched pre-existing files. A
+foreign attestation file is preserved and does not authorize a new claim.
+
+Reading the receipt with an older installer is not the same as qualifying a
+return to that installer. An older coordination check may not understand the
+new attestation. Where a supported return is prescribed, restore the matching
+profile data and its receipt through the existing recovery path, not just the
+older runtime package.
 
 Fresh-install/uninstall and the migrated secondary-client roundtrip pass on
 Windows (Python 3.15.2) and Linux (Python 3.12.14). Exact Codex alias retirement
@@ -413,35 +457,46 @@ The bundle's `orche` shell entry or `orche.ps1` Windows entry invokes only its
 bundled Python and shared `launch.py`. All manifest paths are relative to the
 bundle, independent of caller CWD. The shared entry rejects a missing/mismatched
 interpreter/target and normalizes Python-specific environment for child processes;
-there is no system-Python fallback. It delegates to the unchanged pack installer:
+there is no system-Python fallback. It delegates to the existing pack installer:
 
 ```sh
 ./orche --clients codex --target /path/to/project --allow-unsafe-target --dry-run
 ```
 
-Before actual apply, retain the complete bundle in its permanent location: current
-hooks record the installer's absolute interpreter path. The shared launcher offers
-an explicit create-only retention operation, using the same bundle builder:
+Hooks record the installer's absolute interpreter path. Keep the bundle in
+place while its hooks use it. To copy it without starting the installer, run
+`./orche --retain-only ABSOLUTE_DIRECTORY` with no installer arguments.
+To retain the bundle and install in one step:
 
 ```sh
 ./orche --retain-to /absolute/permanent/orche/development --clients codex \
   --target /path/to/project --allow-unsafe-target
 ```
 
-`--retain-to` must precede installer arguments. It copies the complete payload,
-then restarts through the retained Python before invoking the pack installer.
-The destination must be absent and absolute; existing releases are never replaced
-or automatically removed. The copy is an explicit effect even if the forwarded
-installer is in dry-run mode. For repeat installs, invoke the retained `orche`
-with `--permanent-runtime` instead of `--retain-to`. This explicit acknowledgement
-means the selected runtime will be kept while its installed hooks depend on it.
-Mutating apply without either lifetime choice is refused; listing/help and dry-run
-need no placement acknowledgement. An interrupted copy stays for diagnosis and has no
-completed manifest. Moving/deleting a retained location after apply requires
+Put the lifetime option before installer arguments. For a command that can
+apply changes, `--retain-to` copies the bundle and restarts through the
+retained Python. Both copy modes require an absolute destination that does
+not yet exist. Existing releases are never replaced or automatically removed.
+For a bundle already in place, use `--permanent-runtime` instead. Commands
+that can apply changes, including an interactive menu, require either
+`--retain-to` or `--permanent-runtime`.
+
+Help, client listing and ordinary read-only previews need no lifetime option
+and create no copy even with a valid `--retain-to` destination. A shared-hook
+preview requires `--permanent-runtime` and rejects `--retain-to`.
+
+If retention fails, inspect any partial copy before retrying. A manifest
+alone does not confirm successful readback.
+
+Moving/deleting a retained location after apply requires
 explicit re-registration; relative archive paths alone do not make that safe.
 Automatic retained-release placement, remote authenticity verification and npm/irm
 acquisition are not implemented. Do not use this as an authenticated internet
 bootstrap.
+
+See the [distribution guide](scripts/distribution/README.md) for assembly from
+a committed source, independent payload verification, and the optional Windows
+private retention route. None of those operations installs a pack.
 
 Local assembly and retention require verified, quiescent source/runtime trees and
 an exclusively controlled destination-parent hierarchy throughout copying and
@@ -491,7 +546,7 @@ The optional `invoke-copilot-prompt.py` entrypoint supports explicitly bound, fr
 
 The installer-managed helper payload includes optional software development kit (SDK) modules for both host packs; it does not provision their Python dependencies, log in, change billing, or activate execution. The explicit `--sdk-review-binding` option supports Codex reviews and prompt-only Claude reviews on the current Windows containment path; omission retains the legacy command-line interface (CLI) route. The dispatch module is registered in the source installer payload; installed readback and bridge qualification must be verified before use; diagnostic recovery is implemented but not yet native-qualified. See [SDK execution](docs/sdk-execution.md). The separate `--sdk-task-binding` selector supports read-only Codex Consultant advice with `--ledger-role consultant`, using the same binding and existing launch/receiving owners. Version 5 selects a received predecessor by evidence-run identity for continuation after restart or an explicit native conversation fork; the existing canonical artifact/ledger carries the receipt, and completed turns are not replayed. Older artifacts without a continuation receipt remain readable but do not establish a resumable session. The Claude wrapper also supports an explicit prompt-only Consultant SDK task with a concrete model and selected official API/cloud credentials: it consumes supplied prompt/handoff context, grants no filesystem tools, and records auth-context selection rather than claiming account identity. The mutually exclusive `--sdk-review-binding` selector also supports prompt-only Claude review with a canonical reviewer profession. Review and task schemas stay separate; even a PASS review remains external-nonauthorizing evidence and cannot close obligations. The Python Host executor and explicit Claude Worker task route support Write/Edit through per-tool Host permission and protected-state custody. Public Worker file operations are checked against the admitted workspace and protected control paths; this is application-level enforcement, not an operating-system sandbox. Claude Reviewer and Consultant routes remain prompt-only. Claude Consultant version-5 bindings can resume an exactly received native transcript through its verified private path and canonical one-successor claim; missing or changed transcript evidence is not replaced with a fresh session. This does not enable Reviewer/Worker continuation and is not an OS-exclusive transcript lock. Persistent Claude child decisions use the separate scoped Host coordination route. Binding version 4 also admits an explicitly selected Codex Worker profession with a whole-workspace write boundary; binding, prompt, ledger, credentials, runtime, terminal and capture storage stay outside that workspace. Existing `CODEX_PROMPTS_DIR` selects an external capture directory. This source path has offline regression evidence only, not installed or live qualification; default routes and spending permissions are unchanged.
 
-The Codex installer materializes 18 manifest native-role TOMLs and registers their compatible name/description/file mappings in `.codex/config.toml`. Ordinary role defaults follow the current role policy, including GPT-6.1 Terra and GPT-6.2 Sol profiles; scientific-software-engineer defaults to Sol high. The named Luna `mechanical-scout` and `mechanical-worker` roles have zero decision authority: when its feature is enabled and the caller supplies a valid exact plan, `resolve_role_dispatch` returns `native-required`; disabled state returns `E_NATIVE_V2_DISABLED`. This named corridor requires exact `gpt-6-luna` with `xhigh` as the default named-corridor effort; host rejection is the nonauthorizing `E_LUNA_UNAVAILABLE` handoff. Factory payload hashes and approved stock-only migrations remain exact. All 18 factory role TOMLs ship `[features] apps=false` and `plugins=false`; compatible user tuning remains supported, main-session settings stay unchanged, and these flags do not establish selective MCP-server startup isolation. Manifest version 2 separately binds the owned parsed profession instructions, so compatible user runtime tuning and descriptions are preserved byte-for-byte without re-signing or rewriting TOML. Incompatible profession instructions, logical names or ambiguous registration sources remain preserved and fail closed; a known configured model/effort conflict holds the affected invocation under existing policy rather than declaring the model unavailable. These roles are native shared-policy corridors, not agents-mode or external-provider settings. Named mechanical callers consume the policy-only `resolve_role_dispatch` contract before considering native launch; host outcomes are not replayed and no fallback exists. Ordinary producer professions may explicitly select nonauthorizing `luna-high` or `luna-xhigh` at the policy-admitted `exploration`/`engineering` intersection through `describe_ordinary_native_role_options` then `resolve_ordinary_native_dispatch`, retaining profession, scoped tools/effects, omitted defaults, independent gates and final review/critical/recovery membership. Follow the shared Task-first dispatch economics owner: Luna 6 Extra high for bounded mechanics, Terra 6.1 High as a task-fit candidate, Sol 6.2 High for ordinary coding, and Astra 6.2 High/Extra high directly for admitted scientific formulation, complex audit, architecture or security. Genuine matching task-scoped authorization may cover repeated Astra High/Extra high attempts within unchanged bounds; Max and other Astra efforts retain exact-launch approval. Separate launch/spending permissions and current user/host controls remain binding. Sol Max is neither a prerequisite nor an automatic substitute for Astra.
+The Codex installer materializes 18 manifest native-role TOMLs and registers their compatible name/description/file mappings in `.codex/config.toml`. Ordinary role defaults follow the current role policy, including GPT-6.1 Terra and GPT-6.2 Sol profiles; scientific-software-engineer defaults to Sol high. The named Luna `mechanical-scout` and `mechanical-worker` roles have zero decision authority: when its feature is enabled and the caller supplies a valid exact plan, `resolve_role_dispatch` returns `native-required`; disabled state returns `E_NATIVE_V2_DISABLED`. This named corridor requires exact `gpt-6-luna` with `xhigh` as the default named-corridor effort; host rejection is the nonauthorizing `E_LUNA_UNAVAILABLE` handoff. Factory payload hashes and approved stock-only migrations remain exact. All 18 factory role TOMLs ship `[features] apps=false` and `plugins=false`; compatible user tuning remains supported, main-session settings stay unchanged, and these flags do not establish selective MCP-server startup isolation. Manifest version 2 separately binds the owned parsed profession instructions, so compatible user runtime tuning and descriptions are preserved byte-for-byte without re-signing or rewriting TOML. Incompatible profession instructions, logical names or ambiguous registration sources remain preserved and fail closed; a known configured model/effort conflict holds the affected invocation under existing policy rather than declaring the model unavailable. These roles are native shared-policy corridors, not agents-mode or external-provider settings. Named mechanical callers consume the policy-only `resolve_role_dispatch` contract before considering native launch; host outcomes are not replayed and no fallback exists. Ordinary producer professions may explicitly select nonauthorizing `luna-high` or `luna-xhigh` at the policy-admitted `exploration`/`engineering` intersection through `describe_ordinary_native_role_options` then `resolve_ordinary_native_dispatch`, retaining profession, scoped tools/effects, omitted defaults, independent gates and final review/critical/recovery membership. Follow the shared Task-first dispatch economics owner: Luna 6 Extra high for bounded mechanics, Terra 6.1 High as a task-fit candidate, Sol 6.2 High for ordinary coding, and Astra High/Extra high directly for admitted scientific formulation, complex audit, architecture or security. Genuine matching task-scoped authorization may cover repeated Astra High/Extra high attempts within unchanged bounds; Max and other Astra efforts retain exact-launch approval. Separate launch/spending permissions and current user/host controls remain binding. Sol Max is neither a prerequisite nor an automatic substitute for Astra.
 
 Windows directory projections select native junctions for OS-resolved local drive targets before acquiring creator handles. Other namespaces retain symbolic-link semantics and their existing privilege requirements; no error-triggered fallback or elevation occurs. Both representations keep native identity and target verification through creation, replacement and rollback. Junction recognition uses native reparse tags on every supported Python version. An owned projection inverse compares its no-follow identity and exact stored reparse bytes even after the owned target was removed; it does not acquire authority over a replacement referent.
 
@@ -635,7 +690,7 @@ Notes:
 - For this installer monorepo itself, the absence of project-local `.agents/.agents-mode.yaml` inside `Orchestrarium/` is not automatically a bug when the maintainer is working against the global install. Ordinary reads should fall back to `~/.codex/.agents-mode.yaml` before treating the state as missing.
 - Decision-driving reads should resolve through the Codex read order (highest to lowest precedence, per-key): `.agents/.agents-mode.yaml`, local legacy `.agents/.agents-mode`, pack-local global `~/.codex/.agents-mode.yaml`, pack-local global legacy `~/.codex/.agents-mode`, the shared cross-pack global `~/.agents-mode.yaml` (legacy `~/.agents-mode` only when the canonical pathname is absent), built-in defaults. Resolution never writes files. An explicitly authorized installer or full-configuration normalization normalizes the effective file to the canonical format in the same scope without recreating a legacy file or introducing an implicit local override. A Second Opinion toggle updates only the local consultant key; it does not normalize or pin inherited settings.
 - `externalProvider: auto` is lane-driven rather than host-pack-driven. It resolves through the active production priority profile documented in [`docs/agents-mode-reference.md`](docs/agents-mode-reference.md), stays on the Codex/Claude pair, and must not silently self-bounce into the same provider line. The shipped production profiles are `balanced` for the quiet default and `quality-first` for maximum result quality.
-- The external-prompt governance capsule is canon at `shared/external-prompt-governance.md` and is projected to installed wrapper directories as `scripts/external-prompt-governance.md`; do not replace that projection with a raw provider-prompt policy copy.
+- The installer copies `shared/external-prompt-governance.md` to the wrapper directory as `scripts/external-prompt-governance.md`. The source validator binds that capsule to the marked block in `shared/AGENTS.shared.md`. A raw provider prompt cannot substitute for that projection.
 - `externalModelMode` is the shared production model policy: for `runtime-default`, the caller obtains the installed runtime's observed supported model and effort and passes them explicitly at launch; if not observed, the route is unavailable. `pinned-top-pro` starts on the strongest documented provider-native model/profile and does not authorize a retired-model fallback on provider exhaustion.
 - The current external Codex profiles are `default`, `gpt-6.2-sol-high`, `gpt-6.2-sol-xhigh` and `gpt-6.2-sol-max`. The shipped default is `gpt-6.2-sol-xhigh`; `default` uses `externalModelMode` with an explicitly observed, currently admitted runtime model/effort. Named Sol profiles request GPT-6.2 Sol at their stated effort. Max remains approval-gated. Retired profiles are not launchable and are not silently rewritten or used as quota fallbacks.
 - `reserve` is the advisory/review-only supplemental profile candidate after primary `claude`/`codex`. It is symbolic rather than a scalar provider key: `reserveResolver: claude-sonnet | claude-wrapper | wrapper:<command> | disabled` binds it to a concrete read-only resolver. Use `wrapper:<command>` for a PATH-resolved command or repo-relative wrapper path, and keep it out of implementation/editing fallback.
@@ -645,6 +700,34 @@ Notes:
 - If a repo-local lane policy explicitly asks for consultant input at closeout, it follows the configured `consultantMode`. `consultantMode: disabled` waives consultant closeout instead of blocking the batch, and any requested consultant sweep stays advisory-only rather than replacing review or human gates.
 - The design-panel technique installs as `$HOME/.agents/skills/design-panel/` (global) or `<project>/.agents/skills/design-panel/` (project), source `src.codex/skills/design-panel/`. No dedicated panel-state validator is installed; the pack validator checks only file presence and invariant markers (`DP1`-`DP8`).
 - Validation commands: `python src.codex/skills/lead/scripts/validate-skill-pack.py` or its POSIX launcher `bash src.codex/skills/lead/scripts/validate-skill-pack.sh`.
+
+### Update one already owned global Codex skill
+
+Use the selected-skill route to preview a hotfix without reinstalling the pack.
+For example, from the intended source version:
+
+```sh
+python install.py --clients codex --global --update-owned-skill vak-dissertation-review --dry-run
+```
+
+This operation selects one existing non-Lead skill in the global Codex pack.
+Both the managed-member and provider ownership receipts must match the installed
+files. The update must keep the same managed paths and file types. Missing or
+changed ownership evidence, modified managed files, a changed layout, or a
+legacy client still using the shared storage cause refusal before installed
+changes. This route does not adopt or migrate an installation.
+
+A supported global `~/.agents` directory link, including one to a synchronized
+location, uses the same path binding as a full install and is preserved. The
+resolved `skills` directory, selected skill, `.codex` receipt root and packaged
+skill must still satisfy the ordinary-path checks.
+
+After preview, stop affected readers and writers before applying the same
+command without `--dry-run`. An already current skill is a no-op. An update
+touches only the selected managed skill and its two ownership receipts; user
+files, other skills, settings, hooks and trust are not updated. `RESULT: OK`
+does not restart Codex or prove live skill discovery. Isolated fixture checks
+are not acceptance of a particular package or working profile.
 
 ## Claude Code install details
 
@@ -875,7 +958,7 @@ When both packs are installed, keep shared project policies aligned across both 
 
 Coordination Model candidate: [design and qualification holds](docs/codex-coordination-model.md). The candidate is not activated and does not provision dependencies.
 
-Managed adapters supply actual assigned-role provenance and consume `--user-approved-launch` locally before `--`; that flag is only the caller projection of genuine exact-launch approval. Optional `--astra-task-authorization-json` instead carries a matching genuine Astra 6.2 High/Extra high task authorization; caller-checked scope, revocation and limits still bind before covered repeats, and Max never uses it. `provider_prompt.launch` and the native selector share the pure `model_routing/launch_policy.py` rule. A complete selected logical package includes that nested module, including relocated transports; a FILE link on R/P does not move its companion namespace to the referent directory. Missing/broken mandatory support fails truthfully before effects. Prefer completing the qualified package; declared same-owner Assistance with all canonical rule, scope, genuine permission where needed, resources and readback guarantees may be selected by Root without a new ordinary permission loop. There is no catch-and-allow, raw-flag authority or automatic retry. Roleless direct-user compatibility does not permit managed callers to omit their assigned profession.
+Managed adapters supply actual assigned-role provenance and consume `--user-approved-launch` locally before `--`; that flag is only the caller projection of genuine exact-launch approval. Optional `--astra-task-authorization-json` instead carries a matching genuine Astra High/Extra high task authorization; caller-checked scope, revocation and limits still bind before covered repeats, and Max never uses it. `provider_prompt.launch` and the native selector share the pure `model_routing/launch_policy.py` rule. A complete selected logical package includes that nested module, including relocated transports; a FILE link on R/P does not move its companion namespace to the referent directory. Missing/broken mandatory support fails truthfully before effects. Prefer completing the qualified package; declared same-owner Assistance with all canonical rule, scope, genuine permission where needed, resources and readback guarantees may be selected by Root without a new ordinary permission loop. There is no catch-and-allow, raw-flag authority or automatic retry. Roleless direct-user compatibility does not permit managed callers to omit their assigned profession.
 
 ## Codex global-backed project instructions
 

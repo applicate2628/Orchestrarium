@@ -14,7 +14,7 @@ import stat
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 PROVIDER_DIRS = {
@@ -874,8 +874,15 @@ def load_role_policy(repo_root: Path, *, source_bytes: bytes | None = None) -> t
     path = repo_root / "shared" / "role-routing-policy.v1.json"
     if not _ordinary_file(path):
         raise ValueError(f"E_ROLE_POLICY_INVALID: policy input is not ordinary: {path}")
+    def unique_properties(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("E_ROLE_POLICY_INVALID: duplicate property")
+        return result
+
     try:
-        policy = json.loads((path.read_bytes() if source_bytes is None else source_bytes).decode("utf-8"))
+        policy = json.loads((path.read_bytes() if source_bytes is None else source_bytes).decode("utf-8"),
+                            object_pairs_hook=unique_properties)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"E_ROLE_POLICY_INVALID: cannot load {path}: {exc}") from exc
     if not isinstance(policy, dict) or policy.get("schemaVersion") != 1:
@@ -915,6 +922,14 @@ def load_role_policy(repo_root: Path, *, source_bytes: bytes | None = None) -> t
         raise ValueError("E_ROLE_POLICY_INVALID: finalAuthorizingRoles must be unique")
     if mechanical_execution_contract != _MECHANICAL_EXECUTION_CONTRACT_V1:
         raise ValueError("E_ROLE_POLICY_INVALID: mechanical execution contract")
+
+    upgrades = policy.get("codexModelUpgrades", {})
+    if not isinstance(upgrades, dict) or any(
+        not isinstance(new, str) or not new.startswith("gpt-") or not old.startswith("gpt-")
+        or old == new or old.rsplit("-", 1)[-1] != new.rsplit("-", 1)[-1]
+        for old, new in upgrades.items()
+    ):
+        raise ValueError("E_ROLE_POLICY_INVALID: Codex model upgrades must stay within a family")
 
     model_index = {value: index for index, value in enumerate(model_tiers)}
     effort_index = {value: index for index, value in enumerate(efforts)}
@@ -1200,10 +1215,14 @@ class _SelectedCodePackage:
 class _NativeRoleSelection(dict):
     """One transient selection owns its last-check binding, never a global store."""
 
-    def __init__(self, values, snapshots=(), authority=None, carrier=None, launch_package=None):
+    def __init__(self, values, snapshots=(), authority=None, carrier=None, launch_package=None, *,
+                 launch_snapshot=None, eligible_pairs=(), unobserved_preference=None):
         super().__init__(values)
         self.snapshots, self.authority, self.carrier = tuple(snapshots), authority, carrier
         self.launch_package = launch_package
+        self.launch_snapshot = launch_snapshot
+        self.eligible_pairs = frozenset(eligible_pairs)
+        self.unobserved_preference = unobserved_preference
 
     def assert_current(self):
         try:
@@ -1405,6 +1424,18 @@ def _load_role_dispatch_contract(
         )
 
 
+# These values record the caller's reason; they never authorize a launch.
+_PREFERENCE_DEVIATION_CHOICES = (
+    ("task-fit", "This pair better matches the task's complexity and required depth."),
+    ("independent-review", "This pair provides a different model for an independent review."),
+    ("user-preference", "The user explicitly prefers this otherwise admissible pair."),
+)
+
+
+def _preference_deviation_choices() -> list[dict[str, str]]:
+    return [{"id": choice_id, "value": value} for choice_id, value in _PREFERENCE_DEVIATION_CHOICES]
+
+
 _ORDINARY_NATIVE_FAILURE_POLICY = {
     "hostRejection": "E_ORDINARY_NATIVE_SELECTION_REJECTED",
     "executionDrift": "E_ORDINARY_NATIVE_EXECUTION_DRIFT",
@@ -1492,6 +1523,102 @@ def _advisory_model_catalog(policy, provider, options):
     return list(by_model.values()), basis if any("benchmarkByProfile" in row for row in by_model.values()) else None
 
 
+def _host_report_values(values: object) -> bool:
+    return (isinstance(values, list)
+            and all(isinstance(value, str) and bool(value.strip()) for value in values)
+            and len(values) == len(set(values)))
+
+
+def _merge_codex_model_page(
+    result: object, report: dict[str, list[str]], seen: set[str],
+) -> str | None:
+    if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
+            or "nextCursor" not in result):
+        raise ValueError("invalid model/list result")
+    cursor = result["nextCursor"]
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+            raise ValueError("invalid model/list continuation cursor")
+        seen.add(cursor)
+    for item in result["data"]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid model/list row")
+        model, options = item.get("model"), item.get("supportedReasoningEfforts")
+        if (not isinstance(model, str) or not model.strip() or model in report
+                or not isinstance(options, list) or any(not isinstance(option, dict) for option in options)):
+            raise ValueError("invalid model/list row")
+        efforts = [option.get("reasoningEffort") for option in options]
+        if not _host_report_values(efforts):
+            raise ValueError("invalid model/list efforts")
+        report[model] = efforts
+    return cursor
+
+
+def capture_codex_model_list(
+    request: Callable[[str, dict[str, Any]], Any], *, max_pages: int, model_provider: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build --host-model-list-json input from one authorized, initialized client.
+
+    The caller binds request to ModelListResponse, owns profile, deadline and
+    query budget, and must discard the capture if the selected route changes.
+    No client startup, cache conversion, model selection or launch authority.
+    """
+    if type(max_pages) is not int or max_pages < 1 or (
+        model_provider is not None and (not isinstance(model_provider, str) or not model_provider.strip())
+    ):
+        raise ValueError("invalid model/list request")
+    pages = []
+    report: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    cursor = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"includeHidden": False}
+        if model_provider is not None:
+            params["modelProvider"] = model_provider
+        if cursor is not None:
+            params["cursor"] = cursor
+        try:
+            response = request("model/list", params)
+            # The SDK defaults an absent nextCursor to None. Preserve absence.
+            result = response.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        except Exception:
+            raise ValueError("model/list request or typed response failed") from None
+        next_cursor = _merge_codex_model_page(result, report, seen)
+        if any(row.get("hidden") is not False for row in result["data"]):
+            raise ValueError("invalid model/list picker visibility")
+        pages.append({"requestCursor": cursor, "result": result})
+        if next_cursor is None:
+            return {"pages": pages}
+        cursor = next_cursor
+    raise ValueError("incomplete model/list pages")
+
+
+def _read_codex_model_list(path: Path) -> dict[str, list[str]]:
+    """Preserve exact pairs from the selected host's first-to-terminal page chain."""
+    def unique_properties(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError("duplicate model/list property")
+        return obj
+
+    raw = sys.stdin.read() if path == Path("-") else path.read_text(encoding="utf-8")
+    data = json.loads(raw, object_pairs_hook=unique_properties)
+    pages = data.get("pages") if isinstance(data, dict) else None
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("missing model/list pages")
+    cursor: str | None = None
+    seen: set[str] = set()
+    report: dict[str, list[str]] = {}
+    for index, page in enumerate(pages):
+        if (not isinstance(page, dict) or "requestCursor" not in page
+                or page["requestCursor"] != cursor or (index > 0 and cursor is None)):
+            raise ValueError("discontinuous model/list pages")
+        cursor = _merge_codex_model_page(page.get("result"), report, seen)
+    if cursor is not None:
+        raise ValueError("incomplete model/list pages")
+    return report
+
+
 def _describe_ordinary_native_role_options_in_layout(
     role: Any,
     task_class: Any,
@@ -1502,6 +1629,7 @@ def _describe_ordinary_native_role_options_in_layout(
     role_root: Path | None = None,
     linked_authority: Any | None = None,
     launch_package: _SelectedCodePackage | None = None,
+    checkpoint_profile: str | None = None,
 ) -> dict[str, Any]:
     if not _valid_role_dispatch_request(task_class, role):
         return _ordinary_native_denied(
@@ -1564,6 +1692,7 @@ def _describe_ordinary_native_role_options_in_layout(
         "explicitReasoningEffortControl",
         "reportedModels",
         "reportedEfforts",
+        "reportedModelEfforts",
         "reportedAgentTypes",
     }:
         return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
@@ -1575,12 +1704,15 @@ def _describe_ordinary_native_role_options_in_layout(
     reported_efforts = host_observation.get("reportedEfforts")
     reported_agent_types = host_observation.get("reportedAgentTypes")
     for reported in (reported_models, reported_efforts, reported_agent_types):
-        if reported is not None and (
-            not isinstance(reported, list)
-            or len(reported) != len(set(reported))
-            or any(not isinstance(value, str) or not value for value in reported)
-        ):
+        if reported is not None and not _host_report_values(reported):
             return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
+    reported_pairs = host_observation.get("reportedModelEfforts")
+    if "reportedModelEfforts" in host_observation and (
+        not isinstance(reported_pairs, dict) or reported_models is not None or reported_efforts is not None
+        or any(not isinstance(model, str) or not model.strip() or not _host_report_values(efforts)
+               for model, efforts in reported_pairs.items())
+    ):
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID")
 
     policy = contract["policy"]
     admissible = set(contract["task"]["admissibleProfiles"])
@@ -1593,59 +1725,8 @@ def _describe_ordinary_native_role_options_in_layout(
     except (OSError, ValueError):
         return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
             diagnostic={"stage": "model-launch-policy", "reason": "selected-companion-unavailable"})
-    options = []
-    explicit_controls = (
-        host_observation["explicitModelControl"]
-        and host_observation["explicitReasoningEffortControl"]
-    )
-    for name in option_names:
-        profile = policy["profiles"][name]
-        forbidden, _needs_agreement = launch_policy.launch_requirements("codex", profile["codexModel"], profile["effort"])
-        if forbidden is not None:
-            continue
-        if reported_models is not None and profile["codexModel"] not in reported_models:
-            continue
-        if reported_efforts is not None and profile["effort"] not in reported_efforts:
-            continue
-        capability = (
-            "controls-unavailable"
-            if not explicit_controls
-            else "reported"
-            if reported_models is not None and reported_efforts is not None
-            else "capability-unknown"
-        )
-        options.append(
-            {
-                "profile": name,
-                "modelTier": profile["modelTier"],
-                "model": profile["codexModel"],
-                "effort": profile["effort"],
-                "useCriteria": profile["useCriteria"],
-                "hostCapability": capability,
-            }
-        )
-    if not options:
-        return _ordinary_native_denied(
-            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID"
-        )
-    factory_profile = contract["profile"]
-    default_error = None
-    control_source = "policy-explicit-default"
-    if contract["roleKind"] == "native":
-        model, effort = contract["configuredModel"], contract["configuredEffort"]
-        factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
-        factory_tuples = {(factory["codexModel"], factory["effort"])}
-        if model is not None and effort is not None and (model, effort) not in factory_tuples:
-            effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
-            if effective is None:
-                default_error = {"stage": "configured-profile-policy", "reason": "configured-tuple-not-admitted"}
-            else:
-                contract = {**contract, "profile": effective["profile"], "model": model, "effort": effort}
-                control_source = "role-configuration"
-        elif (model is None) != (effort is None):
-            default_error = {"stage": "inherited-control-unresolved", "reason": "effective-tuple-unacquired"}
     snapshots = list(contract["snapshots"])
-    snapshots.append(launch_package.snapshot)
+    snapshots.extend((launch_package.snapshot, launch_policy._selected_file_snapshot))
     carrier = None
     carrier_error = None
     try:
@@ -1677,6 +1758,119 @@ def _describe_ordinary_native_role_options_in_layout(
         carrier_error = {"stage": "configured-carrier-conflict", "reason": "carrier-contract-invalid"}
     if carrier is not None and (carrier[0] is None) != (carrier[1] is None):
         carrier_error = {"stage": "configured-carrier-conflict", "reason": "incomplete-configured-tuple"}
+    options = []
+    eligible_pairs = []
+    explicit_controls = (
+        host_observation["explicitModelControl"]
+        and host_observation["explicitReasoningEffortControl"]
+    )
+    try:
+        lineages = launch_policy.native_codex_model_lineages(policy.get("codexModelUpgrades", {}))
+    except ValueError:
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "model-launch-policy", "reason": "invalid-native-version-lineage"})
+    native_models = frozenset(lineages)
+    preferences = policy.get("codexUnobservedPreferences", {})
+    try:
+        if not isinstance(preferences, dict):
+            raise ValueError("unobserved preferences must map a known profile to a literal successor")
+        for name, preferred in preferences.items():
+            profile = policy["profiles"].get(name)
+            if profile is None or not isinstance(preferred, str):
+                raise ValueError("unobserved preferences must map a known profile to a literal successor")
+            anchor, effort = profile["codexModel"], profile["effort"]
+            lineage = lineages.get(anchor, ())
+            if (preferred not in lineage or lineage.index(preferred) <= lineage.index(anchor)
+                    or launch_policy.launch_requirements("codex", preferred, effort, native_models=native_models)[0] is not None):
+                raise ValueError("unobserved preference must advance along the admitted lineage at its profile effort")
+    except ValueError:
+        return _ordinary_native_denied(task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "model-launch-policy", "reason": "invalid-unobserved-model-preference"})
+    configured = contract.get("configurationProvenance", {}).get("classification") == "configured"
+    role_pin = (contract.get("configuredModel"), contract.get("configuredEffort")) if configured else None
+    for name in option_names:
+        profile = policy["profiles"][name]
+        model, effort = profile["codexModel"], profile["effort"]
+        lineage = lineages.get(model)
+        if lineage is None:
+            continue
+        # Missing/flat observations do not move a stock profile off its anchor.
+        # A genuine pin remains literal, even when an observed newer pair exists.
+        candidates = tuple(reversed(lineage)) if reported_pairs is not None else (model,)
+        for pin in (role_pin, carrier):
+            if pin is not None and pin[1] == effort and pin[0] in lineage:
+                candidates = (pin[0],)
+                break
+        allowed = [
+            candidate for candidate in candidates
+            if launch_policy.launch_requirements("codex", candidate, effort, native_models=native_models)[0] is None
+            and (reported_pairs is None or effort in reported_pairs.get(candidate, ()))
+            and (reported_models is None or candidate in reported_models)
+            and (reported_efforts is None or effort in reported_efforts)
+        ]
+        if not allowed:
+            continue
+        model, *compatible = allowed
+        eligible_pairs.extend((name, candidate, effort) for candidate in allowed)
+        capability = (
+            "controls-unavailable"
+            if not explicit_controls
+            else "reported"
+            if reported_pairs is not None
+            else "capability-unknown"
+        )
+        options.append(
+            {
+                "profile": name,
+                "modelTier": profile["modelTier"],
+                "model": model,
+                "effort": effort,
+                "useCriteria": profile["useCriteria"],
+                "hostCapability": capability,
+                **({"explicitCompatibilityModel": compatible[0]} if compatible else {}),
+                **({"explicitCompatibilityModels": compatible} if len(compatible) > 1 else {}),
+            }
+        )
+    if not options:
+        return _ordinary_native_denied(
+            task_class, role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+            diagnostic={"stage": "host-profile-discovery", "reason": "required-profile-unavailable"}
+            if explicit_controls and reported_pairs is not None else None,
+        )
+    factory_profile = contract["profile"]
+    factory_option = next((option for option in options if option["profile"] == factory_profile), None)
+    if factory_option is not None:
+        contract = {**contract, "model": factory_option["model"]}
+    default_error = None
+    control_source = "policy-explicit-default"
+    if contract["roleKind"] == "native":
+        model, effort = contract["configuredModel"], contract["configuredEffort"]
+        factory = policy["profiles"][contract["roleConfig"]["defaultProfile"]]
+        user_control = (model, effort) != (factory["codexModel"], factory["effort"]) or (
+            configured and len(lineages.get(model, ())) > 1
+        )
+        if model is not None and effort is not None and user_control:
+            effective = next((option for option in options if option["model"] == model and option["effort"] == effort), None)
+            if effective is None:
+                default_error = {"stage": "configured-profile-policy", "reason": "configured-tuple-not-admitted"}
+            else:
+                contract = {**contract, "profile": effective["profile"], "model": model, "effort": effort}
+                control_source = "role-configuration"
+        elif (model is None) != (effort is None):
+            default_error = {"stage": "inherited-control-unresolved", "reason": "effective-tuple-unacquired"}
+    advisory_profile = checkpoint_profile if checkpoint_profile is not None else factory_profile
+    advisory_option = (factory_option if advisory_profile == factory_profile
+                       else next((option for option in options if option["profile"] == advisory_profile), None))
+    advisory = preferences.get(advisory_profile)
+    advisory_effort = advisory_option["effort"] if advisory_option is not None else None
+    advisory_pair = (advisory, advisory_effort)
+    advisory_only = (
+        advisory is not None and explicit_controls and advisory_option is not None
+        and reported_pairs is None and reported_models is None and reported_efforts is None
+        and control_source == "policy-explicit-default" and default_error is None
+        and carrier == (None, None) and carrier_error is None
+        and all((model, effort) != advisory_pair for _, model, effort in eligible_pairs)
+    )
     profession = _profession_skill_metadata(
         repo_root, contract["role"], contract["developerInstructions"]
     )
@@ -1743,17 +1937,39 @@ def _describe_ordinary_native_role_options_in_layout(
         "fallback": "none",
     }
     if default_error is not None:
-        values.update(defaultProfile=None, defaultModel=None, defaultEffort=None)
+        values.update(defaultProfile=None, defaultModel=None, defaultEffort=None, defaultInvocation=None)
+    elif advisory_only:
+        # This metadata is not a selectable option and does not replace the
+        # configured factory tuple. In particular an omitted pair cannot fall back.
+        values["unobservedPreference"] = {"profile": advisory_profile, "model": advisory,
+                                          "effort": advisory_effort, "hostCapability": "capability-unknown"}
+        values["defaultInvocation"] = None
+    elif reported_pairs is not None and factory_option is None and control_source == "policy-explicit-default":
+        # Keep the policy preference for deviation accounting, not as an executable choice.
+        values["defaultInvocation"] = None
     values["carrierConfigurationError"] = carrier_error
     values["modelCatalog"], basis = _advisory_model_catalog(policy, "codex", options)
     if basis is not None:
         values["modelCatalogBenchmark"] = basis
+    values["preferenceDeviationChoices"] = _preference_deviation_choices()
     values["decisionGuidance"] = (
         "The default is a fallback, not a priority. Choose the eligible profile that best meets "
         "the task's quality requirements at the lowest expected total time and cost, including rework. "
-        "Briefly justify the choice, even if it matches the default."
+        "Briefly justify the choice, even if it matches the default. For an eligible deviation, "
+        "use a matching preferenceDeviationChoices value or give your own reason. "
+        "A reason records the choice; it does not authorize a launch."
     )
-    return _NativeRoleSelection(values, snapshots, linked_authority, carrier, launch_package)
+    if advisory_only:
+        values["decisionGuidance"] = (
+            "The unobserved preference is guidance only, not a fallback or a claim of host availability. "
+            "Obtain the current exact host pairs before selecting it. The listed options remain explicit "
+            "choices under their existing route and launch approval requirements."
+        )
+    return _NativeRoleSelection(
+        values, snapshots, linked_authority, carrier, launch_package,
+        launch_snapshot=launch_policy._selected_file_snapshot, eligible_pairs=eligible_pairs,
+        unobserved_preference=advisory_pair if advisory_only else None,
+    )
 
 
 def describe_ordinary_native_role_options(
@@ -1769,7 +1985,7 @@ def describe_ordinary_native_role_options(
     )
 
 
-def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
+def _load_model_launch_policy(package: _SelectedCodePackage | None = None, *, expected_snapshot=None):
     """Load captured policy bytes beside the selected logical module namespace."""
     try:
         package = package or _SelectedCodePackage(Path(os.path.abspath(__file__)))
@@ -1779,6 +1995,9 @@ def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
         witnessed = tuple((path, _package_association(path)) for path in paths)
         resolved = selected.resolve(strict=True)
         payload, snapshot = _native_snapshot(resolved)
+        if expected_snapshot is not None and snapshot != expected_snapshot:
+            raise ValueError("selected companion differs from the discovery snapshot")
+
         def assert_current():
             package.assert_current()
             if any(_package_association(path) != identity for path, identity in witnessed):
@@ -1795,6 +2014,9 @@ def _load_model_launch_policy(package: _SelectedCodePackage | None = None):
         module = importlib.util.module_from_spec(spec)
         exec(compile(payload, str(selected), "exec"), module.__dict__)
         assert_current()
+        if not callable(getattr(module, "native_codex_model_lineages", None)):
+            raise ValueError("selected launch policy lacks native lineage admission")
+        module._selected_file_snapshot = snapshot
         return module
     except (OSError, ValueError, ImportError, SyntaxError) as exc:
         raise ValueError("E_MODEL_LAUNCH_POLICY_UNAVAILABLE: complete the selected logical runtime package") from exc
@@ -1821,7 +2043,9 @@ def resolve_ordinary_native_dispatch(
         or not approved_execution_scope
     ):
         return _ordinary_native_denied("", "", "E_ORDINARY_NATIVE_SELECTION_INVALID")
-    if (requested_model is None) != (requested_effort is None):
+    if (requested_model is None) != (requested_effort is None) or (
+        requested_model is not None and not all(type(value) is str and value for value in (requested_model, requested_effort))
+    ):
         return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
             "E_ORDINARY_NATIVE_SELECTION_INVALID")
     if isinstance(description, _NativeRoleSelection):
@@ -1842,16 +2066,22 @@ def resolve_ordinary_native_dispatch(
             description.get("role"),
             "E_ORDINARY_NATIVE_CONTROLS_UNAVAILABLE",
         )
-    selected = next(
-        (
-            option
-            for option in description.get("options", ())
-            if (option.get("profile") == description.get("defaultProfile")
-                if requested_model is None else
-                option.get("model") == requested_model and option.get("effort") == requested_effort)
-        ),
-        None,
-    )
+    if isinstance(description, _NativeRoleSelection) and description.unobserved_preference is not None:
+        if requested_model is None or (requested_model, requested_effort) == description.unobserved_preference:
+            return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
+                "E_ORDINARY_NATIVE_SELECTION_INVALID",
+                diagnostic={"stage": "host-profile-discovery", "reason": "unobserved-preference-only"})
+    bound_pairs = description.eligible_pairs if isinstance(description, _NativeRoleSelection) else None
+
+    def matches(option):
+        if requested_model is None:
+            return option.get("profile") == description.get("defaultProfile")
+        if bound_pairs is not None:
+            return (option.get("profile"), requested_model, requested_effort) in bound_pairs
+        return (requested_model in (option.get("model"), option.get("explicitCompatibilityModel"))
+                and option.get("effort") == requested_effort)
+
+    selected = next((option for option in description.get("options", ()) if matches(option)), None)
     if selected is None:
         return _ordinary_native_denied(
             description.get("taskClass"),
@@ -1860,9 +2090,15 @@ def resolve_ordinary_native_dispatch(
         )
     resolved_profile = selected["profile"]
     resolved_model_tier = selected["modelTier"]
-    resolved_model = selected["model"]
+    resolved_model = selected["model"] if requested_model is None else requested_model
     resolved_effort = selected["effort"]
     host_capability = selected["hostCapability"]
+    native_models = None
+    if bound_pairs is not None:
+        if (resolved_profile, resolved_model, resolved_effort) not in bound_pairs:
+            return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
+                "E_ORDINARY_NATIVE_SELECTION_INVALID")
+        native_models = frozenset({resolved_model})
     if (
         description.get("configurationProvenance", {}).get("selectedControlSource") == "role-configuration"
         and (resolved_model, resolved_effort) != (description["defaultModel"], description["defaultEffort"])
@@ -1890,10 +2126,15 @@ def resolve_ordinary_native_dispatch(
         return _ordinary_native_denied(description.get("taskClass"), description.get("role"),
             "E_ORDINARY_NATIVE_SELECTION_INVALID", diagnostic=conflict)
     try:
-        reason = _load_model_launch_policy(getattr(description, "launch_package", None)).qualify_launch(
+        launch_policy = _load_model_launch_policy(
+            getattr(description, "launch_package", None),
+            expected_snapshot=getattr(description, "launch_snapshot", None),
+        )
+        reason = launch_policy.qualify_launch(
             "codex", resolved_model, resolved_effort,
             user_approved_launch=user_approved_launch, user_approved_max=user_approved_max,
-            task_class=description.get("taskClass"), astra_task_authorization=astra_task_authorization)
+            task_class=description.get("taskClass"), astra_task_authorization=astra_task_authorization,
+            native_models=native_models)
     except ValueError:
         reason = "selected-companion-unavailable"
     if reason is not None:
@@ -1908,7 +2149,8 @@ def resolve_ordinary_native_dispatch(
                 "E_ORDINARY_NATIVE_PREFERENCE_DEVIATION_REASON_REQUIRED",
                 diagnostic={"stage": "preference-deviation", "reason": "separate-choice-reason-required",
                             "preferredModel": preferred[0], "preferredEffort": preferred[1],
-                            "requestedModel": resolved_model, "requestedEffort": resolved_effort},
+                            "requestedModel": resolved_model, "requestedEffort": resolved_effort,
+                            "preferenceDeviationChoices": _preference_deviation_choices()},
             )
         deviation = {"preferredModel": preferred[0], "preferredEffort": preferred[1],
                      "reason": preference_deviation_reason.strip()}
@@ -2529,6 +2771,160 @@ def resolve(provider: str, project_root: Path, home: Path, repo_root: Path) -> d
     }
 
 
+
+# Task actions trigger contextual inputs, not new launch authority.
+_DIAGNOSE_DEFECT = {
+    "id": "diagnose-defect",
+    "description": "Find the cause of an observed defect",
+    "skill": "bug-hunting",
+}
+
+
+def _apply_native_task_action(decision: dict[str, Any], action: str | None, skills_root: Path) -> None:
+    if (decision.get("status"), decision.get("role"), decision.get("taskClass"), action) != (
+        "resolved", "analyst", "exploration", _DIAGNOSE_DEFECT["id"]
+    ):
+        return
+
+    skill_name = _DIAGNOSE_DEFECT["skill"]
+    skill_folder = skills_root / skill_name
+    try:
+        if not (_ordinary_directory(skills_root) and _ordinary_directory(skill_folder)):
+            raise ValueError("missing selected skill directory")
+        data, snapshot = _native_snapshot(skill_folder / "SKILL.md")
+        body = data.decode("utf-8")
+        if not body.strip():
+            raise ValueError("empty selected skill")
+    except (OSError, ValueError):
+        decision["taskContext"] = {"status": "unavailable", "skill": skill_name}
+        return
+
+    decision["invocation"]["promptPreamble"] += f"\n\n# Task skill: {skill_name}\n\n" + body
+    decision["taskContext"] = {"status": "attached", "skill": skill_name, "sha256": snapshot[2]}
+
+
+def _skill_catalog(raw: Any) -> dict[str, dict[str, str]] | None:
+    """Normalize host-supplied metadata only; do not open or trust skill bodies."""
+    if not isinstance(raw, list):
+        return None
+    entries: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    required = ("name", "source", "description")
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        identity = row.get("id")
+        if not isinstance(identity, str) or not identity.strip():
+            continue
+        # Every claim of the exact ID makes a duplicate ambiguous, even if
+        # that row is disabled, in another topic, or incomplete.
+        if identity in seen:
+            entries.pop(identity, None)
+            continue
+        seen.add(identity)
+        if row.get("available") is not True or not all(
+            isinstance(row.get(key), str) and row[key].strip() for key in required
+        ):
+            continue
+        entries[identity] = {"id": identity, **{key: row[key] for key in required}}
+        if isinstance(row.get("group"), str):
+            entries[identity]["group"] = row["group"]
+    return entries
+
+
+def _skill_words(value: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", value.casefold()))
+
+
+def _search_skill_catalog(raw: Any, query: str, group: str | None) -> dict[str, Any]:
+    entries = _skill_catalog(raw)
+    if entries is None:
+        return {"status": "unavailable", "skills": []}
+    terms = _skill_words(query)
+    ranked = []
+    for entry in entries.values():
+        if group is not None and entry.get("group", "").casefold() != group.casefold():
+            continue
+        score = (
+            2 * len(terms & _skill_words(entry["name"]))
+            + len(terms & _skill_words(entry["description"]))
+            + len(terms & _skill_words(entry.get("group", "")))
+        )
+        if score or (not terms and group):
+            ranked.append((-score, entry["name"].casefold(), entry["id"], entry))
+    ranked.sort()
+    return {
+        "status": "available",
+        "skills": [
+            {**entry, "description": " ".join(entry["description"].split())[:180]}
+            for _, _, _, entry in ranked[:5]
+        ],
+    }
+
+
+def _apply_worker_skill(decision: dict[str, Any], identity: str, raw: Any) -> None:
+    if decision.get("status") != "resolved":
+        return
+    entry = (_skill_catalog(raw) or {}).get(identity)
+    if entry is None:
+        decision["taskSkillStatus"] = "unavailable"
+        return
+    decision["invocation"]["taskSkill"] = {
+        key: entry[key] for key in ("id", "source", "name")
+    }
+
+
+def _read_skill_catalog_stdin() -> Any:
+    try:
+        return json.load(sys.stdin)
+    except (ValueError, OSError):
+        return None
+
+
+def _critical_checkpoint_selection(facts: Any) -> dict[str, Any]:
+    """Select an author or an independent check, without authorizing a launch."""
+    stages = {"diagnosis": "review", "plan": "critical-design", "delivery": "review",
+              "formulation": "critical-design", "audit": "review"}
+    authors = {"mathematical-physical-model": "computational-scientist",
+               "algorithm": "algorithm-scientist"}
+    known_risks = {"cross-owner", "shared-contract", "costly-failure"}
+    known_complexity = {"coupled-contracts", "method-uncertainty", "hard-to-reverse"}
+    required = {"checkpoint", "artifactSha256", "risks", "materialDissent"}
+    optional = {"complexityFactors", "formulationKind"}
+    if not isinstance(facts, dict) or not required <= facts.keys() <= required | optional:
+        raise ValueError("invalid critical checkpoint evidence fields")
+    checkpoint, digest = facts["checkpoint"], facts["artifactSha256"]
+    risks, dissent = facts["risks"], facts["materialDissent"]
+    complexity, kind = facts.get("complexityFactors", []), facts.get("formulationKind")
+    formulation = checkpoint == "formulation"
+    if checkpoint == "audit":
+        known_risks.add("broad-surface")
+    if not (
+        isinstance(checkpoint, str) and checkpoint in stages
+        and isinstance(digest, str) and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+        and isinstance(risks, list) and all(isinstance(r, str) and r in known_risks for r in risks)
+        and len(set(risks)) == len(risks)
+        and isinstance(complexity, list)
+        and all(isinstance(factor, str) and factor in known_complexity for factor in complexity)
+        and len(set(complexity)) == len(complexity)
+        and type(dissent) is bool and (not dissent or (not formulation and risks))
+        and (not complexity or formulation or risks)
+        and (isinstance(kind, str) and kind in authors if formulation else "formulationKind" not in facts)
+    ):
+        raise ValueError("invalid critical checkpoint evidence")
+    profile = ("astra-xhigh" if dissent or complexity else "astra-high") if (risks or formulation) else None
+    return {
+        "checkpoint": checkpoint, "artifactSha256": digest, "risks": sorted(risks),
+        "key": f"{checkpoint}:{digest}", "materialDissent": dissent,
+        "complexityFactors": sorted(complexity),
+        "requestedProfile": profile, "taskClass": stages[checkpoint],
+        "role": authors[kind] if formulation else "architecture-reviewer",
+        "assignment": "producer" if formulation else "independent-review",
+        **({"formulationKind": kind} if formulation else {}),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", required=True)
@@ -2538,24 +2934,37 @@ def main() -> int:
     parser.add_argument("--resolve-role-dispatch", action="store_true")
     parser.add_argument("--resolve-external-dispatch", action="store_true")
     parser.add_argument("--ordinary-native-action", choices=("describe", "resolve"))
+    parser.add_argument("--critical-checkpoint-json", type=json.loads, default=argparse.SUPPRESS,
+                        help="Select the assignment from typed critical checkpoint evidence")
     parser.add_argument("--task-class")
+    parser.add_argument("--task-action", help="Selected contextual action for ordinary native resolve")
+    parser.add_argument("--skill-query", help="Search active host skill metadata supplied as JSON on stdin")
+    parser.add_argument("--skill-group", help="Optional exact topic filter for skill search")
+    parser.add_argument("--worker-skill-id", help="Selected skill ID from the receiver catalog on stdin")
     parser.add_argument("--role")
     parser.add_argument("--feature-state", choices=("enabled", "disabled"))
     parser.add_argument("--host-controls", choices=("explicit", "unavailable"))
     parser.add_argument("--reported-model", action="append")
     parser.add_argument("--reported-effort", action="append")
+    parser.add_argument("--host-model-list-json", type=Path,
+                        help="Complete Codex App Server model/list page capture for the selected host (path or - for stdin).")
     parser.add_argument("--reported-agent-type", action="append")
     parser.add_argument("--requested-model")
     parser.add_argument("--requested-effort")
     parser.add_argument("--caller-rationale")
     parser.add_argument("--preference-deviation-reason",
-                        help="Explain why the requested model or effort differs from the effective preferred pair")
+                        help="Use an offered preferenceDeviationChoices value or explain an eligible deviation; "
+                             "this does not authorize a launch")
     parser.add_argument("--approved-scope-json")
     parser.add_argument("--user-approved-max", action="store_true")
     parser.add_argument("--user-approved-launch", action="store_true")
     parser.add_argument("--astra-task-authorization-json", type=json.loads)
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args = parser.parse_args()
+    if args.host_model_list_json == Path("-") and args.worker_skill_id is not None:
+        parser.error("host catalog and worker skill cannot both consume stdin; supply a host catalog path")
+    if args.task_action is not None and args.ordinary_native_action != "resolve":
+        parser.error("--task-action requires ordinary native resolve")
 
     if args.provider in REMOVED_EXTERNAL_PROVIDERS:
         parser.error(
@@ -2567,6 +2976,18 @@ def main() -> int:
             f"unsupported provider '{args.provider}'; expected one of "
             + ", ".join(PROVIDER_CHOICES)
         )
+
+    searching_skills = args.skill_query is not None or args.skill_group is not None
+    if searching_skills:
+        if args.provider != "codex" or not args.json or any((args.ordinary_native_action,
+                args.resolve_role_dispatch, args.resolve_external_dispatch, args.worker_skill_id is not None)):
+            parser.error("skill search requires provider codex, --json, and no dispatch")
+        json.dump(_search_skill_catalog(_read_skill_catalog_stdin(), args.skill_query or "", args.skill_group),
+                  sys.stdout, sort_keys=True, separators=(",", ":"))
+        sys.stdout.write("\n")
+        return 0
+    if args.worker_skill_id is not None and (args.ordinary_native_action != "resolve" or args.task_action is not None):
+        parser.error("--worker-skill-id requires ordinary native resolve without --task-action")
 
     resolver_path = Path(os.path.abspath(__file__))
     repo_root = Path(args.repo_root).resolve()
@@ -2583,6 +3004,28 @@ def main() -> int:
     )
     if dispatch_modes > 1:
         parser.error("choose exactly one dispatch resolver")
+    critical_checkpoint = None
+    if hasattr(args, "critical_checkpoint_json"):
+        if (args.provider != "codex" or not args.ordinary_native_action
+            or not args.json or args.feature_state is not None
+            or args.host_controls is None
+            or any(value is not None for value in (
+                args.task_class, args.role, args.requested_model, args.requested_effort,
+                args.preference_deviation_reason,
+            ))):
+            parser.error("critical checkpoint requires the ordinary Codex selector and no manual route override")
+        try:
+            critical_checkpoint = _critical_checkpoint_selection(args.critical_checkpoint_json)
+        except ValueError as error:
+            parser.error(str(error))
+        if critical_checkpoint["requestedProfile"] is None:
+            print(json.dumps({"status": "no-critical-checkpoint", "criticalCheckpoint": critical_checkpoint}))
+            return 0
+        args.task_class, args.role = critical_checkpoint["taskClass"], critical_checkpoint["role"]
+    if args.host_model_list_json is not None and (
+        not args.ordinary_native_action or args.reported_model is not None or args.reported_effort is not None
+    ):
+        parser.error("--host-model-list-json requires an ordinary Codex selection and replaces flattened inventories")
     if args.ordinary_native_action:
         if (
             args.provider != "codex"
@@ -2600,18 +3043,27 @@ def main() -> int:
             "explicitModelControl": args.host_controls == "explicit",
             "explicitReasoningEffortControl": args.host_controls == "explicit",
         }
+        if args.host_model_list_json is not None:
+            try:
+                host_observation["reportedModelEfforts"] = _read_codex_model_list(args.host_model_list_json)
+            except (OSError, UnicodeError, ValueError, RecursionError):
+                parser.error("--host-model-list-json needs a complete Codex model/list result")
         if args.reported_model is not None:
             host_observation["reportedModels"] = args.reported_model
         if args.reported_effort is not None:
             host_observation["reportedEfforts"] = args.reported_effort
         if args.reported_agent_type is not None:
             host_observation["reportedAgentTypes"] = args.reported_agent_type
+        skills_root: Path | None = None
+        checkpoint_profile = critical_checkpoint["requestedProfile"] if critical_checkpoint else None
         if source_root is not None:
-            description = describe_ordinary_native_role_options(
+            skills_root = source_root / "src.codex" / "skills"
+            description = _describe_ordinary_native_role_options_in_layout(
                 args.role,
                 args.task_class,
                 host_observation,
                 repo_root=source_root,
+                checkpoint_profile=checkpoint_profile,
             )
         else:
             try:
@@ -2623,6 +3075,7 @@ def main() -> int:
                     args.task_class, args.role, "E_ORDINARY_NATIVE_SELECTION_INVALID"
                 )
             else:
+                skills_root = installed_root.parent
                 description = _describe_ordinary_native_role_options_in_layout(
                     args.role,
                     args.task_class,
@@ -2632,9 +3085,23 @@ def main() -> int:
                     role_root=role_root,
                     linked_authority=authority,
                     launch_package=package,
+                    checkpoint_profile=checkpoint_profile,
                 )
         decision = description
-        if args.ordinary_native_action == "resolve":
+        if critical_checkpoint and description.get("status") == "available":
+            profile = next((option for option in description["options"]
+                            if option["profile"] == critical_checkpoint["requestedProfile"]), None)
+            if profile is None:
+                description = decision = _ordinary_native_denied(
+                    args.task_class, args.role, "E_ORDINARY_NATIVE_SELECTION_INVALID",
+                    diagnostic={"stage": "critical-checkpoint", "reason": "required-profile-unavailable"},
+                )
+            elif profile["profile"] != description.get("unobservedPreference", {}).get("profile"):
+                # An automatic profile is not an explicit caller choice when
+                # the selected default has only an unobserved preference.
+                args.requested_model, args.requested_effort = profile["model"], profile["effort"]
+                args.preference_deviation_reason = "Critical checkpoint policy."
+        if args.ordinary_native_action == "resolve" and (not critical_checkpoint or description.get("status") == "available"):
             if args.caller_rationale is None or args.approved_scope_json is None:
                 parser.error(
                     "ordinary native resolve requires caller rationale and approved scope JSON"
@@ -2654,6 +3121,16 @@ def main() -> int:
                 user_approved_launch=args.user_approved_launch,
                 astra_task_authorization=args.astra_task_authorization_json,
             )
+            if skills_root is not None:
+                _apply_native_task_action(decision, args.task_action, skills_root)
+            if args.worker_skill_id is not None and decision.get("status") == "resolved":
+                _apply_worker_skill(decision, args.worker_skill_id, _read_skill_catalog_stdin())
+        elif (decision.get("status"), decision.get("role"), decision.get("taskClass")) == (
+            "available", "analyst", "exploration"
+        ):
+            decision["taskActions"] = [dict(_DIAGNOSE_DEFECT)]
+        if critical_checkpoint:
+            decision = {**decision, "criticalCheckpoint": critical_checkpoint}
         json.dump(decision, sys.stdout, sort_keys=True, separators=(",", ":"))
         sys.stdout.write("\n")
         return 0

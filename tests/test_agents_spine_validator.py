@@ -57,6 +57,35 @@ def test_spine_validator_fails_on_tiny_size_cap() -> None:
     assert "FAIL: spine size" in p.stdout, p.stdout
 
 
+def test_material_invariant_has_one_owner_and_reaches_external_workers():
+    title = "- **Responsibility-Driven Engineering:"
+    spine = (REPO_ROOT / "shared/AGENTS.shared.md").read_text(encoding="utf-8")
+    capsule = (REPO_ROOT / "shared/external-prompt-governance.md").read_text(encoding="utf-8")
+    assert spine.count(title) == capsule.count(title) == 1
+    rule = next(line for line in spine.splitlines() if line.startswith(title))
+    assert rule in capsule.splitlines()
+    assert "what observation would falsify it" in rule
+    assert "Do not add a parallel gate" in rule
+
+
+def test_invariant_acceptance_pins_loss_of_consumer_and_failure_scope(tmp_path):
+    spine = (REPO_ROOT / "shared/AGENTS.shared.md").read_text(encoding="utf-8")
+    for count, phrase in enumerate((
+        "affected consumer boundary",
+        "when it applies and what observation would falsify it",
+        "including permitted intermediate states",
+        "observe its effects during failure",
+        "refusal, failure, interruption and mechanism replacement",
+        "successful recovery does not establish that the guarantee held during failure",
+    )):
+        assert spine.count(phrase) == 1
+        altered = tmp_path / f"spine-{count}.md"
+        altered.write_text(spine.replace(phrase, "", 1), encoding="utf-8")
+        result = _run("--spine", str(altered))
+        assert result.returncode == 1
+        assert phrase in result.stdout
+
+
 def test_manifest_pins_repository_orientation_teeth() -> None:
     validator_source = VALIDATOR.read_text(encoding="utf-8")
     for token in (

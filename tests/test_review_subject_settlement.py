@@ -172,7 +172,8 @@ def case(tmp_path, request):
             '--scope', scope, '--artifact', artifact, '--evidence', 'manual-check:synthetic actual own reviewer return',
             '--started-at', '2026-10-25T10:00:00Z', '--updated-at', '2026-10-25T10:00:01Z', *extra])
     assert append(target_id, 'security-reviewer', 'revise', 'REVISE', 'reviews/r1.json',
-                  'round-one-label', '--finding-class', 'publication-safety', '--artifact-revision', target_hash) == 0
+                  'round-one-label', '--finding-class', 'publication-safety', '--artifact-revision', target_hash,
+                  *(['--notes', configuration['ledger_notes']] if 'ledger_notes' in configuration else [])) == 0
     assert append(pass_id, configuration.get('reviewer_role', 'security-reviewer'), 'completed', 'PASS', 'reviews/r2.json',
                   'round-two-label', '--artifact-revision', '0' * 64 if configuration.get('stale_report_revision') else pass_hash,
                   *(['--assigned-role', configuration['reviewer_assigned_role']] if configuration.get('reviewer_assigned_role') else [])) == 0
@@ -326,6 +327,21 @@ def test_public_append_and_effective_reader_distinct_reports(case):
     assert states and not states[-1].open_revise
     assert not (item / 'agent-runs.jsonl.lock').exists()
     assert not (item / 'agent-runs.jsonl.tmp').exists()
+
+
+@pytest.mark.parametrize('case', [{'ledger_notes': 'first\u0085next\u2028line\u2029paragraph'}], indirect=True)
+def test_review_append_and_replay_accept_literal_unicode_history(case):
+    _writer, validator, item, _proof, settle, _root, _anchor = case
+    ledger = item / 'agent-runs.jsonl'
+    prefix = ledger.read_bytes()
+    assert 'first\u0085next\u2028line\u2029paragraph'.encode('utf-8') in prefix
+    assert settle() == 0
+    committed = ledger.read_bytes()
+    assert committed.startswith(prefix)
+    assert len(committed[len(prefix):].splitlines()) == 1
+    assert settle() == 0
+    assert ledger.read_bytes() == committed
+    assert validator.validate_work_item(item, strict_revise=False) == []
 
 
 def test_anchor_native_capture_and_literal_utf8_selection(case):

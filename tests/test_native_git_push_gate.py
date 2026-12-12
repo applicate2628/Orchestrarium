@@ -217,10 +217,12 @@ def test_native_main_redacts_failure_and_does_not_invent_callback_success():
     with mock.patch.object(owner, "_normalize_repository_workdir", return_value="/repo"), \
          mock.patch.object(owner, "_resolve_executable", return_value="git"), \
          mock.patch.object(owner, "_prove_repository_root", return_value="/repo"), \
-         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)), \
+         mock.patch.object(owner, "_native_callback_currentness", return_value=(b"synthetic-bound",)), \
+         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)) as scan, \
          mock.patch.object(owner.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b""))), \
          mock.patch.object(owner.sys, "stdout", stdout), mock.patch.object(owner.sys, "stderr", stderr):
-        assert owner._native_pre_push_main(["origin", secret]) != 0
+        assert owner._native_pre_push_main(["origin", "https://example.invalid/synthetic.git"]) == 2
+    scan.assert_called_once()
     assert stdout.getvalue() == ""
     assert secret not in stderr.getvalue()
     assert "PGG-SCAN-EXECUTION" in stderr.getvalue()
@@ -247,14 +249,64 @@ def test_credential_bearing_literal_remote_is_refused_before_child_argv(userinfo
 
 
 @pytest.fixture
-def native_repository():
+def native_repository(request):
+    object_format = getattr(request, "param", "sha1")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     with mock.patch.dict(os.environ, environment, clear=True), tempfile.TemporaryDirectory(prefix="native-gate-config-") as directory:
         root = pathlib.Path(directory)
-        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=20)
+        subprocess.run(["git", "init", "-q", f"--object-format={object_format}", str(root)],
+                       check=True, timeout=20)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "--allow-empty", "-qm", "Synthetic native gate input"], check=True, timeout=20)
         yield root
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows target-local acceptance")
+def test_target_local_entry_sends_clean_and_preserves_receiver_on_finding(native_repository, monkeypatch):
+    root = native_repository
+    receiver = root / "test-receiver.git"
+    home = root / "synthetic-user"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    dst = "refs/heads/main"
+
+    def git(*args, repo=root):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True, timeout=20).strip()
+
+    git("init", "-q", "--bare", str(receiver))
+    git("config", "protocol.allow", "never")
+    git("config", "protocol.file.allow", "always")
+    git("remote", "add", "origin", str(receiver))
+
+    def launch(oid):
+        return subprocess.run([
+            sys.executable, "-B", str(CANONICAL_HOOK), "--target-local-push",
+            str(root), "origin", oid, dst,
+        ], cwd=root, capture_output=True, text=True, timeout=150)
+
+    clean_oid = git("rev-parse", "HEAD")
+    clean = launch(clean_oid)
+    assert clean.returncode == 0, clean.stderr
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
+
+    unchanged = launch(clean_oid)
+    assert unchanged.returncode != 0
+    assert "PGG-NATIVE-NO-UPDATES" in unchanged.stderr, unchanged.stderr
+    assert not unchanged.stdout.strip()
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
+
+    marker = "fresh=" + chr(69) + chr(58) + "/dev/synthetic-new/"
+    (root / "synthetic.txt").write_text(marker + "\n", encoding="utf-8")
+    git("add", "--", "synthetic.txt")
+    git("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid",
+        "commit", "-qm", "Add a synthetic machine path")
+    dirty_oid = git("rev-parse", "HEAD")
+    assert dirty_oid != clean_oid
+    refused = launch(dirty_oid)
+    assert refused.returncode != 0
+    assert marker not in refused.stdout + refused.stderr
+    assert "PGG-SCAN-FINDING" in refused.stderr, refused.stderr
+    assert git("rev-parse", dst, repo=receiver) == clean_oid
 
 
 def native_preflight(owner, root, *, trailing=(), push_options=(), native=True, refspecs=None):
@@ -448,6 +500,7 @@ def synthetic_review_payload(owner):
     ).encode()
     scanner_source = (
         "import base64,sys\n"
+        "assert sys.flags.isolated and sys.dont_write_bytecode\n"
         "if '--native-push' in sys.argv:\n"
         " assert __injected_native_push__['inputSha256']\n"
         " assert base64.b64decode(__injected_native_push__['wireBase64']) == b'opaque\\nbytes'\n"
@@ -460,6 +513,7 @@ def synthetic_review_payload(owner):
         "gate": b"gate", "hook_common": b"", "classifier": b"def find_machine_paths(value): return []\n",
         "posix_helper": b"", "windows_job": b"", "scanner": scanner_source,
         "publication_review_policy": policy_source, "linked_runtime_subroots": b"", "receiver_scope": b"", "matcher_wire": b"",
+        "private_object_namespace": b"def publication_blob_stage_owner(): raise AssertionError('unexpected stage acquisition')\n",
     }
     interpreter = owner._interpreter_identity()
     root = owner.PathComponentIdentity(".", "directory", (1,))
@@ -482,7 +536,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
     _, request, _ = selected(owner, wire=b"opaque\nbytes", endpoint="native-endpoint-" + chr(0xDCFF))
     payload = owner._closure_payload(closure, review, owner._native_canonical_bytes, native_push=request)
     for arguments, expected in ((("--native-push",), 0), (("--range", "origin", "main"), 1)):
-        result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
+        result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
         assert (result.returncode == 0) == (expected == 0)
         if expected == 0:
             assert result.stdout.splitlines() == [b"native-transport-received"]
@@ -493,7 +547,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
         "review": review,
     }
     assert original == owner._native_canonical_bytes(expected_payload)
-    result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
+    result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
     assert result.returncode == 0 and result.stdout.splitlines() == [b"legacy-transport-received"]
 
 
@@ -580,11 +634,16 @@ def _run_owned_git_job(argv, cwd, *, timeout=60):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="This target receiving verifies the Windows creator-owned Job")
-@pytest.mark.parametrize("source_expression,secret_annotation", [
-    ("HEAD", False), (":/Synthetic native gate input", False),
-    (":/tab\tword", False), (":/carriage\rreturn", False),
-    (":/unicode α", False), ("HEAD", True),
-])
+@pytest.mark.parametrize("native_repository,source_expression,secret_annotation", [
+    pytest.param("sha1", "HEAD", False, id="HEAD-False"),
+    pytest.param("sha1", ":/Synthetic native gate input", False, id="message"),
+    pytest.param("sha1", ":/tab\tword", False, id="tab"),
+    pytest.param("sha1", ":/carriage\rreturn", False, id="carriage-return"),
+    pytest.param("sha1", ":/unicode \u03b1", False, id="unicode"),
+    pytest.param("sha1", "HEAD", True, id="HEAD-True"),
+    pytest.param("sha256", "HEAD", False, id="sha256-clean"),
+    pytest.param("sha256", "HEAD", True, id="sha256-annotation-refusal"),
+], indirect=["native_repository"])
 def test_actual_git_callback_captured_v4_and_annotation_refusal(native_repository, source_expression, secret_annotation, monkeypatch):
     owner = module()
     synthetic_home = native_repository / "synthetic-user"
@@ -593,7 +652,12 @@ def test_actual_git_callback_captured_v4_and_annotation_refusal(native_repositor
     scanner = CANONICAL_HOOK.with_name("check-publication-safety.py")
     scanner_before = hashlib.sha256(scanner.read_bytes()).hexdigest()
     remote = native_repository / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, timeout=20)
+    object_format = subprocess.check_output(
+        ["git", "-C", str(native_repository), "rev-parse", "--show-object-format"],
+        text=True, timeout=20,
+    ).strip()
+    subprocess.run(["git", "init", "-q", "--bare", f"--object-format={object_format}", str(remote)],
+                   check=True, timeout=20)
     subprocess.run(["git", "-C", str(native_repository), "remote", "add", "origin", str(remote)], check=True, timeout=20)
     subprocess.run(["git", "-C", str(native_repository), "config", "push.followTags", "true"], check=True, timeout=20)
     marker = ("AK" + "IA") + "A" * 16
@@ -812,7 +876,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
         (other_origin / "reviewed-exceptions.json").write_bytes(policy.canonical_document(1, [record_a]))
     # Both versions share actual old roots. A deletion of this same commit
     # now leaves no newly disclosed commit and cannot authorize publication.
-    v3_only = scenario.startswith("v3-only-")
+    zero_union = scenario.startswith("zero-union-")
     wire = f"HEAD {commit} refs/heads/first {old}\n".encode()
     if zero_union:
         wire += f"(delete) {'0' * 40} refs/heads/retired {commit}\n".encode()
@@ -877,7 +941,7 @@ def test_native_union_and_used_authority_currentness(native_repository, monkeypa
             result = owner._native_pre_push_main(["origin", str(remote)])
             assert "_orchestrarium_publication_review_policy_v1" not in sys.modules
             assert "_orchestrarium_linked_runtime_subroots_v1" not in sys.modules
-    if v3_only:
+    if zero_union:
         # Shared receiver scope removes the former V3/V4 asymmetry. Neither
         # an active nor a revoked grant can turn empty coverage into authority.
         assert result == 2 and "PS-MSG-COVERAGE" in errors.getvalue()
@@ -1217,7 +1281,7 @@ for unit in range(1, 8):
     sys.stderr.buffer.flush()
     time.sleep(.22)
 """
-    argv = (sys.executable, "-B", "-c", emitter, mode, token,
+    argv = (sys.executable, *gate._SCAN_CHILD_PYTHON_FLAGS, emitter, mode, token,
             "--gate-progress-attempt", token, "--native-push")
     pending = gate.PendingScanInvocation(
         "synthetic-native-watchdog", token, binding, None, gate._interpreter_identity(), argv,
@@ -1240,3 +1304,96 @@ for unit in range(1, 8):
         assert pending._consumption_deadline() > time.monotonic()
     else:
         assert pending._consumption_deadline() == pending.authorization_deadline
+
+
+@pytest.mark.parametrize(
+    "probe_result, expected_code, expected_detail",
+    [
+        ("none", "PGG-NATIVE-CONFIGURATION", True),
+        ("exit", "PGG-NATIVE-CONFIGURATION", True),
+        ("missing-registration", "PGG-NATIVE-DISABLED", False),
+        ("other-query", "PGG-NATIVE-CONFIGURATION", False),
+    ],
+)
+def test_target_local_hook_inventory_refusal_is_actionable_without_external_text(
+    native_repository, monkeypatch, capsys, probe_result, expected_code, expected_detail,
+):
+    owner = module()
+    receiver = native_repository.parent / (native_repository.name + "-receiving")
+    subprocess.run(["git", "init", "-q", "--bare", str(receiver)], check=True, timeout=20)
+    try:
+        subprocess.run(
+            ["git", "-C", str(native_repository), "remote", "add", "origin", str(receiver)],
+            check=True, timeout=20,
+        )
+        source = subprocess.check_output(
+            ["git", "-C", str(native_repository), "rev-parse", "HEAD"], timeout=20,
+        ).decode().strip()
+        git_query = owner._run_process
+        seen = []
+        canary = b"SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT"
+
+        def failed_query(argv, *args, **kwargs):
+            selected_query = tuple(argv[-4:])
+            if selected_query == ("hook", "list", "-z", "--show-scope"):
+                pytest.fail("unexpected hook list operand layout")
+            if tuple(argv[-5:]) == ("hook", "list", "-z", "--show-scope", "pre-push"):
+                seen.append("hook-list")
+                if probe_result == "none":
+                    return None
+                if probe_result == "exit":
+                    return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+                if probe_result == "missing-registration":
+                    return SimpleNamespace(returncode=0, stdout=b"command\tunrelated\0", stderr=canary)
+            if probe_result == "other-query" and selected_query[-2:] == ("check-ref-format", "refs/heads/main"):
+                seen.append("other")
+                return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+            return git_query(argv, *args, **kwargs)
+
+        run_child = subprocess.run
+
+        def no_push(argv, *args, **kwargs):
+            assert "push" not in argv, "a failed qualification started Git push"
+            return run_child(argv, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_run_process", failed_query)
+            patch.setattr(owner.subprocess, "run", no_push)
+            assert owner._target_local_push_main(
+                ["--dry-run", str(native_repository), "origin", source, "refs/heads/main"],
+            ) == 2
+        out, err = capsys.readouterr()
+        assert not out and err.startswith(expected_code + ":")
+        assert ("git hook list -z --show-scope pre-push" in err) is expected_detail
+        assert "SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT" not in err
+        assert seen == (["other"] if probe_result == "other-query" else ["hook-list"])
+        assert not subprocess.check_output(
+            ["git", "-C", str(receiver), "for-each-ref"], timeout=20,
+        )
+    finally:
+        shutil.rmtree(receiver)
+
+def test_receiver_inventory_progress_is_separate_from_blob_acquisition():
+    gate = module()
+    token = "a" * 32
+    advances = []
+    frames = gate._ScanProgressFrames(token, on_advance=lambda: advances.append(1))
+
+    def frame(phase, count, attempt=token):
+        return b"\x1eORCHE-SCAN-PROGRESS-V1 " + attempt.encode() + b" " + phase + b" " + count + b"\n"
+
+    assert frames.feed(frame(b"objects", b"3")) == b""
+    assert frames.feed(frame(b"range-selection", b"16")) == b""
+    part = frame(b"receiver-objects", b"1")
+    assert frames.feed(part[:-3]) == b""
+    assert frames.feed(part[-3:]) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67")) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67") + frame(b"objects", b"4")) == b""
+    foreign = frame(b"receiver-objects", b"78", "b" * 32)
+    assert frames.feed(foreign) == foreign
+    assert frames.completed == 0
+    assert frames.feed(frame(b"acquired", b"2") + frame(b"receiver-objects", b"99")) == b""
+    assert frames.feed(frame(b"range-selection", b"30")) == b""
+    assert frames.phase_counts == (("objects", 3), ("range-selection", 16), ("receiver-objects", 67), ("acquired", 2))
+    assert frames.completed == 2
+    assert len(advances) == 5

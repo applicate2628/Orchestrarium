@@ -186,3 +186,116 @@ def test_retirement_catalogue_keeps_historical_inputs_and_strict_current_audit(t
     assert reads == []
     assert module._archived_work_item_entry(archived, input_role="historical-catalogue") == baseline_entry
     assert module._input_digest([baseline_entry], root / "work-items") == baseline_digest
+
+
+
+def _seed_board_for_trailer(root: Path, module, ending: bytes) -> Path:
+    work_items = root / "work-items"
+    work_items.mkdir(parents=True)
+    readme = work_items / "README.md"
+    readme.write_bytes(
+        b"# Operator's board guide\n\nKeep task details at their canonical paths.\n\n"
+        + module.README_BEGIN.encode("ascii") + b"\nOutdated generated text.\n"
+        + module.README_END.encode("ascii") + ending
+    )
+    return readme
+
+
+def test_readme_retains_operator_trailer_in_direct_and_shadow_render(tmp_path: Path) -> None:
+    module = load_module()
+    baseline_root = tmp_path / "baseline"
+    tailed_root = tmp_path / "tailed"
+    _seed_board_for_trailer(baseline_root, module, b"\n")
+    ending = "\r\n\r\nOperator follow-up: retain the quarterly note.\r\nLast line.".encode("utf-8")
+    readme = _seed_board_for_trailer(tailed_root, module, ending)
+    before = readme.read_bytes()
+    ordinary = module.render_readme_bytes(baseline_root)
+    required = ordinary.removesuffix(b"\n") + ending
+    direct = module.render_readme_bytes(tailed_root)
+    assert direct == required
+    captured = module._static_guide(readme)
+    assert module.render_readme_bytes(baseline_root, static_guide_override=captured) == required
+    assert readme.read_bytes() == before
+
+
+def test_readme_trailer_free_board_keeps_the_canonical_single_final_newline(tmp_path: Path) -> None:
+    module = load_module()
+    baseline_root = tmp_path / "baseline"
+    empty_root = tmp_path / "no-eol"
+    spaces_root = tmp_path / "whitespace"
+    _seed_board_for_trailer(baseline_root, module, b"\n")
+    _seed_board_for_trailer(empty_root, module, b"")
+    _seed_board_for_trailer(spaces_root, module, b"\r\n \t\n")
+    ordinary = module.render_readme_bytes(baseline_root)
+    assert ordinary.endswith(module.README_END.encode("ascii") + b"\n")
+    assert module.render_readme_bytes(empty_root) == ordinary
+    assert module.render_readme_bytes(spaces_root) == ordinary
+
+
+def _seed_readme_at_composition_boundary(
+    root: Path, module, *, reset_guide: bool, overflow: int,
+) -> tuple[Path, bytes, bytes]:
+    readme = _seed_board_for_trailer(root, module, b"\n")
+    source_prefix = readme.read_bytes().removesuffix(b"\n")
+    guide = module._default_static_guide() if reset_guide else None
+    desired_prefix = module.render_readme_bytes(
+        root, static_guide_override=guide,
+    ).removesuffix(b"\n")
+    marker = b"\r\n\r\nOperator's source note: "
+    room = module.LEDGER_LOCATION_PROOF_BYTE_CAP + overflow - len(desired_prefix) - len(marker)
+    assert room > 0
+    # A character limit would not reject this case; the owner limits bytes.
+    trailer = marker + "é".encode("utf-8") * (room // 2) + b"." * (room % 2)
+    before, expected = source_prefix + trailer, desired_prefix + trailer
+    assert len(before) <= module.LEDGER_LOCATION_PROOF_BYTE_CAP
+    assert len(expected) == module.LEDGER_LOCATION_PROOF_BYTE_CAP + overflow
+    readme.write_bytes(before)
+    return readme, before, expected
+
+
+def _assert_oversized_composition_keeps_readme(root: Path, *, reset_guide: bool) -> None:
+    import hashlib
+
+    module = load_module()
+    readme, before, expected = _seed_readme_at_composition_boundary(
+        root, module, reset_guide=reset_guide, overflow=1,
+    )
+    original = readme.stat()
+    try:
+        if reset_guide:
+            module.reset_readme_static_guide(root, hashlib.sha256(before).hexdigest())
+        else:
+            module.refresh_readme(root)
+    except module.LifecycleError as exc:
+        assert exc.failure_id == "WI-README-STALE"
+    else:
+        raise AssertionError("oversized board composition must produce a typed refusal")
+    assert readme.read_bytes() == before, (
+        "refusal published the oversized board before checking its byte cap",
+        len(expected),
+        readme.stat().st_size,
+    )
+    current = readme.stat()
+    assert (current.st_dev, current.st_ino) == (original.st_dev, original.st_ino)
+
+
+def test_readme_refresh_refuses_oversized_composition_before_write(tmp_path: Path) -> None:
+    _assert_oversized_composition_keeps_readme(tmp_path, reset_guide=False)
+
+
+def test_readme_guide_reset_refuses_oversized_composition_before_write(tmp_path: Path) -> None:
+    _assert_oversized_composition_keeps_readme(tmp_path, reset_guide=True)
+
+
+def test_readme_refresh_accepts_exact_byte_cap_without_losing_operator_tail(tmp_path: Path) -> None:
+    import hashlib
+
+    module = load_module()
+    readme, before, expected = _seed_readme_at_composition_boundary(
+        tmp_path, module, reset_guide=False, overflow=0,
+    )
+    assert before != expected
+    result = module.refresh_readme(tmp_path)
+    assert result == hashlib.sha256(expected).hexdigest()
+    assert readme.read_bytes() == expected
+    assert module.render_readme_bytes(tmp_path) == expected

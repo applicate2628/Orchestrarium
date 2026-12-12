@@ -8,13 +8,28 @@ The entry constructs one argument vector, registers the existing command-scoped 
 
 ## Requirements and installation
 
-Use Python 3.13 or newer and Git supporting command-scoped hooks and `git hook list -z --show-scope pre-push`. The local Linux integration was verified with Python 3.15.2 and Git 2.56.0; Git 2.52.0 did not support that query and was not qualified. This is observed compatibility, not an inferred minimum Git release. The command must fail rather than downgrade its checks on unsupported Git.
+Use Python 3.13 or newer and Git supporting command-scoped hooks and `git hook list -z --show-scope pre-push`. The local Linux integration was verified with Python 3.15.2 and Git 2.56.0; Git 2.52.0 did not support that query and was not qualified. This is observed compatibility, not an inferred minimum Git release. The command must fail rather than downgrade its checks on unsupported Git. If the hook inventory query cannot be verified, the refusal names the exact read-only query using the selected Git. This identifies the failed step without treating every query failure as an unsupported Git version or exposing Git diagnostics.
 
 The universal source is `scripts/universal-hooks/scripts/`. Run the existing `scripts/sync-universal-hooks.py --sync` and `--check`, then use the normal pack installer. Do not hand-create an alternative callback or edit an installed copy instead of source. This change alone does not install or activate a runtime.
 
 ## Transport boundary
 
 This is not admission for Remote Desktop Commander or another remote carrier. `PGG-REMOTE-EXECUTION-UNBOUND` remains in force. A wrapper command name, device/account field or caller-supplied token is not proof that an external evaluator is bound to the target host. Do not disguise a denied remote push as this entry. A supported target-local execution boundary or separately reviewed explicit transport admission remains necessary.
+
+This invocation did not send a push or approve another route. First enter an
+authorized execution context on the target machine and verify the actual host,
+session, and repository there. Only then use that installation's interpreter
+and gate to preview the exact transfer:
+
+    python "PATH_TO_INSTALLED_GATE" --target-local-push --dry-run "ABSOLUTE_REPOSITORY" NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH
+
+Use the verified interpreter for that installation in place of `python` if
+needed. Substitute the exact repository, configured remote, full source object
+ID, and destination. Preview contacts the configured receiver but does not
+update its refs. A successful preview is not authorization. A physical console
+is not required; a connection alone does not authorize an execution context.
+If that context cannot be verified, stop. Do not retry through the refused
+carrier or retry automatically.
 
 ## Verification evidence
 
@@ -27,7 +42,7 @@ Unit coverage includes exact argv dispatch, malformed arguments, native qualific
 - DIRECT_ARGV: parser-owned direct argument-vector provenance.
 - V3/V4: existing range and native-object scan receipt versions.
 
-## Local commit-message diagnostics
+## Local history diagnostics
 
 Use the same repository, remote, destination and source as the standalone
 range scan you are investigating:
@@ -37,13 +52,29 @@ python PATH_TO_SCANNER --range origin main --range-source WORKING_REF --history-
 ```
 
 Use a local terminal; keep the JSON within the review scope. It lists the
-full commit object ID, message field, line and detector class without
+full commit object ID for message findings and a verified blob ID plus a path
+digest for each shown historical machine-path content finding, with line and
+class. Different blobs at the same path and line remain distinguishable.
+The report separately counts shown historical machine-path content findings
+without verified blob locators. It does this without
 printing the message, the matching text, local filesystem paths or the
 configured remote URL. The scope binds the checked repository, source commit,
 destination endpoint digest and ref, and observed destination commit (null
 for a new ref). The report is local, but the existing read-only range
 discovery contacts the configured receiver. It describes the range checked
-at selection time, not a later remote state. A native pre-push callback
+at selection time, not a later remote state. `externalApiVisibility` is
+`not-checked`: a public destination does not make IDs from the outgoing
+range public, and asking a service about an ID discloses it to that service.
+
+Use independently obtained evidence, or a separately authorized inspection
+limited to one exact object ID and one verified public repository. Bind an
+observation to the repository, object type and ID, and observation time;
+verify the object length and hash from the Git object bytes. An anonymous
+response establishes only that the verified endpoint served those bytes at that
+time. Absence, refusal, and a response from the wrong repository leave visibility
+unverified. Do not use such evidence as Git ref reachability, author attribution,
+safety, review credit or grounds to remove anything from scan coverage.
+A native pre-push callback
 checks the actual ref updates and receiver evidence it was given. A standalone
 report does not reproduce that callback or authorize a retry.
 `reportComplete: false` means the report reached its display limit, not that
@@ -63,7 +94,7 @@ publication check or its output.
 
 ## Large full-history checks
 
-New native branches may require a conservative full-history scan. Blob payloads are reacquired and hash-verified per path instead of retained for the entire history. Every selected object is still checked, with existing per-object, count, tree, coverage and cleanup constraints.
+New native branches may require a conservative full-history scan. Blob identity is verified during acquisition. Large blobs are read in bounded chunks, and the private staged bytes used for classification must match the verified object. Each path keeps its own classification and review context; the scanner does not retain all raw blob payloads in memory. Every selected object still receives the existing coverage and cleanup checks.
 
 For an explicitly initiated full-history run, set `ORCHE_PUBLICATION_SCAN_SECONDS` before launching the gate process, for that invocation only (for example, `900`). Do not mutate it inside an already-loaded gate process. Canonical decimal integers from `240` to `3600` are accepted; absent means `240`. Invalid values fail closed. Git object reads use this same deadline. A shorter explicit reader deadline still takes precedence; a reader without a scan owner retains its short fallback. The supervising gate permits 60 additional seconds for settlement. Do not persist this as a live client setting. The budget never supplies scan credit, changes graph selection, suppresses findings or skips currentness checks. Both fresh V3 and V4 evidence remain mandatory before Git transfers.
 
@@ -78,8 +109,9 @@ publication, and display truncation of findings is not permission to continue.
 | --- | --- | --- |
 | Git subprocess input and selection output | `selection-bytes`, `bytes`, `count` | Bound revision input, framed output and the in-memory selection or union. Fixed-width object IDs tie the output byte envelope to its row budget; malformed output still must not grow the buffer. |
 | Remote advertisement | `destination-ref`, `remote-ref-count` | Bound individual names and accumulated ref records before using the advertisement as evidence. |
-| Individual acquired objects | `commit-bytes`, `tree-bytes`, `tag-bytes`, `blob-bytes` | Reject an oversized object before reading its declared body into memory. |
-| Text processing | `message`, `line-bytes` | Bound individual decoding and line processing. Commit and tag text is processed one object at a time under the scan deadline; only commit topology and tag targets are retained. A verified blob's line bound is checked once, while each path still receives its own detector and review context. |
+| Individual non-blob objects | `commit-bytes`, `tree-bytes`, `tag-bytes` | Bound acquisition that still requires an individual in-memory object. |
+| Blob acquisition | In-memory or private staged storage | Crossing the in-memory blob threshold selects bounded staged I/O instead of a size-only refusal. Full Git framing and identity are required, and the held staged bytes are verified before classification. Storage or verification failure leaves the scan incomplete. |
+| Text processing | `message` | Bound individual commit-message decoding. An admitted object is checked without an independent line-size refusal. Whole subjects outside the native batching unit use the complete local detector; an actual native matcher failure remains incomplete. Each path still receives its own detector and review context. Object, framing, coverage, and scan lifecycle requirements remain in force. |
 | Tree traversal | tree-frontier | Bound simultaneously pending paths. Cache capacity evicts entries, not evidence; a repeated tree at a different path keeps its own path evidence. |
 | Paths and scanned blobs | path-bytes, blob-count | Bound an individual expanded path and the current unique blob inventory. Exact coverage rows and distinct path/blob pairs do not have a cardinality ceiling. |
 

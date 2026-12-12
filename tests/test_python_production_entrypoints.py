@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.fixtures.runtime_capabilities import codex_hook_host_env
@@ -30,12 +31,12 @@ PRODUCTION_SHELL_ENTRYPOINTS = frozenset(
         "scripts/universal-hooks/scripts/check-publication-safety.sh",
         "scripts/validate-review-loop-state.sh",
         "scripts/validate-work-item-state.sh",
-        "src.claude/agents/scripts/await-codex-dispatch.sh",
-        "src.claude/agents/scripts/check-publication-safety.sh",
-        "src.claude/agents/scripts/invoke-claude-api.sh",
-        "src.claude/agents/scripts/invoke-claude-prompt.sh",
-        "src.claude/agents/scripts/invoke-codex-prompt.sh",
-        "src.claude/agents/scripts/validate-skill-pack.sh",
+        "adapters/claude/agents/scripts/await-codex-dispatch.sh",
+        "adapters/claude/agents/scripts/check-publication-safety.sh",
+        "adapters/claude/agents/scripts/invoke-claude-api.sh",
+        "adapters/claude/agents/scripts/invoke-claude-prompt.sh",
+        "adapters/claude/agents/scripts/invoke-codex-prompt.sh",
+        "adapters/claude/agents/scripts/validate-skill-pack.sh",
         "src.codex/skills/lead/scripts/check-publication-safety.sh",
         "src.codex/skills/lead/scripts/validate-skill-pack.sh",
     }
@@ -197,12 +198,25 @@ def test_global_home_selection_ignores_userprofile_on_posix() -> None:
     ) == ("HOME", "/tmp/orchestrarium-home", None)
 
 
-def test_install_docs_match_platform_global_home_contract() -> None:
-    install = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize(
+    ("userprofile", "home", "platform", "required"),
+    (
+        ("/ignored-userprofile", None, "posix", "HOME"),
+        (None, "C:/ignored-home", "nt", "USERPROFILE"),
+    ),
+)
+def test_global_home_does_not_fall_back_to_other_platform_variable(
+    userprofile: str | None, home: str | None, platform: str, required: str,
+) -> None:
+    with pytest.raises(ValueError, match=rf"^E_GLOBAL_HOME_AMBIGUOUS: {required} is required$"):
+        INSTALLER._select_global_home_environment(userprofile, home, platform=platform)
 
+
+def test_install_docs_match_platform_global_home_contract() -> None:
+    install = " ".join((ROOT / "INSTALL.md").read_text(encoding="utf-8").split())
     assert (
-        "For global installs, POSIX requires `HOME` and ignores `USERPROFILE`; "
-        "Windows requires `USERPROFILE` and does not fall back to `HOME`."
+        "POSIX global install uses `HOME`; "
+        "Windows uses `USERPROFILE` with no fallback to `HOME`."
         in install
     )
 
@@ -259,34 +273,66 @@ def test_posix_launcher_forwards_stdin_argv_and_exit_code(entrypoint: str) -> No
     not BASH_SMOKE_AVAILABLE,
     reason="POSIX bash installer dry-run is unavailable on this host",
 )
-@pytest.mark.parametrize("entrypoint", ("scripts/install-codex.sh", "scripts/install-claude.sh"))
-def test_posix_global_dry_run_refuses_before_home_selection(entrypoint: str) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        home = Path(td) / "home"
-        home.mkdir()
-        env = os.environ.copy()
-        env.pop("USERPROFILE", None)
-        env["HOME"] = str(home)
-        result = subprocess.run(
-            [BASH, str(ROOT / entrypoint), "--global", "--dry-run", "--no-hypothesis-hook"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
+@pytest.mark.parametrize(
+    ("entrypoint", "provider"),
+    (("scripts/install-codex.sh", "codex"), ("scripts/install-claude.sh", "claude")),
+    ids=("codex", "claude"),
+)
+def test_posix_global_dry_run_uses_home_without_changing_either_profile(
+    entrypoint: str, provider: str, tmp_path: Path,
+) -> None:
+    base = tmp_path.resolve(strict=True)
+    home = base / "home"
+    ignored_userprofile = base / "ignored-userprofile"
+    home.mkdir()
+    ignored_userprofile.mkdir()
+    user_file = ignored_userprofile / "keep.txt"
+    original = b"unrelated user data\n"
+    user_file.write_bytes(original)
+    original_stat = user_file.stat()
 
-        _assert_posix_installation_hold(result)
-        assert tuple(home.iterdir()) == ()
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(ignored_userprofile)}
+    # Exercise provider defaults beneath the fixture HOME, not caller overrides.
+    env.pop("CODEX_HOME", None)
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    result = subprocess.run(
+        [BASH, str(ROOT / entrypoint), "--global", "--dry-run", "--no-hypothesis-hook"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    target = home / f".{provider}"
+    assert [line for line in lines if line.startswith("Target:")] == [f"Target: {target}"]
+    assert lines.count("RESULT: DRY-RUN complete (no files modified).") == 1
+    assert tuple(home.iterdir()) == ()
+    assert tuple(ignored_userprofile.iterdir()) == (user_file,)
+    assert user_file.read_bytes() == original
+    current_stat = user_file.stat()
+    assert os.path.samestat(original_stat, current_stat)
+    assert current_stat.st_mtime_ns == original_stat.st_mtime_ns
 
 
-def _assert_posix_installation_hold(result: subprocess.CompletedProcess[str]) -> None:
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout == ""
-    assert result.stderr == (
-        "FAIL: E_POSIX_DISPOSAL_UNQUALIFIED: POSIX installer operations are "
-        "temporarily disabled, including --dry-run; the disposal race remains "
-        "unresolved. No target or staging operations were started.\n"
+def test_unsupported_platform_refuses_dry_run_before_target_selection(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Simulate the platform fact, not the admission result or the error path.
+    monkeypatch.setattr(INSTALLER, "os", SimpleNamespace(name="unsupported", environ=os.environ))
+
+    def unexpected_target(*args, **kwargs):
+        pytest.fail("unsupported platform reached installer target selection")
+
+    monkeypatch.setattr(INSTALLER, "_target", unexpected_target)
+    assert INSTALLER.install("codex", ["--global", "--dry-run", "--no-hypothesis-hook"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == (
+        "FAIL: E_INSTALLER_PLATFORM_UNSUPPORTED: this host has no qualified installer backend. "
+        "No target or staging operations were started.\n"
     )
 
 
@@ -382,13 +428,158 @@ def test_retired_cleanup_preserves_retained_custom_reference_and_unknown_target(
     assert not target.exists()
 
 
+@pytest.mark.parametrize("subroot", ["agents", "skills", "commands"])
+@pytest.mark.parametrize("layout", ["logical", "physical", "parent-alias"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_retirement_preserves_unbound_history_in_linked_storage(
+    tmp_path: Path, subroot: str, layout: str, dry_run: bool,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    profile = tmp_path / "home" / ".claude"
+    profile.mkdir(parents=True)
+    physical = tmp_path / "user-store"
+    physical.mkdir()
+    logical = profile / subroot
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(logical), str(physical)],
+                       check=True, capture_output=True)
+    else:
+        logical.symlink_to(physical, target_is_directory=True)
+    stock = b"retired fixture bytes"
+    installed = physical / "owned-shaped.txt"
+    installed.write_bytes(stock)
+    before = installed.stat()
+    identity = logical.lstat(), os.readlink(logical)
+    _, authority = INSTALLER._resolve_global_claude_linked_subroot(
+        ROOT, profile, "global", subroot)
+    assert authority is not None
+    transaction = INSTALLER._InstallTransaction([], enabled=False)
+    owner = INSTALLER._CreateOnlyMutablePath(profile.parent, transaction, dry_run=dry_run)
+    linked_owner = INSTALLER._CreateOnlyMutablePath(
+        physical, transaction, dry_run=dry_run, linked_authority=authority)
+    if layout == "physical":
+        root, relative, mutable = physical, installed.name, linked_owner
+        fallbacks = (owner,)
+    elif layout == "logical":
+        root, relative, mutable = profile, f"{subroot}/{installed.name}", owner
+        fallbacks = (linked_owner,)
+    else:
+        alias = profile / "legacy-scripts"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(physical)],
+                           check=True, capture_output=True)
+        else:
+            alias.symlink_to(physical, target_is_directory=True)
+        root, relative, mutable = profile, f"{alias.name}/{installed.name}", owner
+        fallbacks = ()  # Even a writer without the declared-root binding cannot claim this alias.
+
+    read_bytes = Path.read_bytes
+    def track_payload_read(path):
+        if path == installed or path == root / relative:
+            pytest.fail("Unproven linked retirement must not read the candidate payload")
+        return read_bytes(path)
+
+    def forbid_remove(*args, **kwargs):
+        pytest.fail("Unproven linked retirement must not request removal")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "read_bytes", track_payload_read)
+        scoped.setattr(linked_owner, "remove_exact_file", forbid_remove)
+        assert INSTALLER._reclaim_retired(root, {relative: hashlib.sha256(stock).hexdigest()},
+            dry_run, transaction=transaction, mutable_owner=mutable,
+            fallback_owners=fallbacks) == ()
+    assert "historical ownership" in capsys.readouterr().out
+    assert installed.read_bytes() == stock
+    assert installed.stat().st_ino == before.st_ino
+    assert logical.lstat().st_ino == identity[0].st_ino
+    assert os.readlink(logical) == identity[1]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("independent_write", [False, True])
+def test_retirement_snapshot_and_writer_claim_follow_same_boundary(
+    tmp_path: Path, linked: bool, independent_write: bool,
+) -> None:
+    profile = tmp_path / "home" / ".claude"
+    profile.mkdir(parents=True)
+    logical = profile / "agents"
+    physical = tmp_path / "user-store" if linked else logical
+    physical.mkdir()
+    if linked:
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(logical), str(physical)],
+                           check=True, capture_output=True)
+        else:
+            logical.symlink_to(physical, target_is_directory=True)
+    _, authority = INSTALLER._resolve_global_claude_linked_subroot(ROOT, profile, "global", "agents")
+    assert linked == (authority is not None)
+    authorities = (authority,) if authority is not None else ()
+    retired = Path("agents/scripts/check-passive-polling-stop.ps1")
+    assert retired.as_posix() in INSTALLER._CLAUDE_RETIRED_PS1
+    physical_leaf = physical / retired.relative_to("agents")
+    source = tmp_path / "synthetic-source"
+    source.mkdir()
+    common = dict(provider="claude", source=source, target=profile,
+                  agents_root=profile, docs_target=profile / "CLAUDE.md",
+                  canonical_skills_target=profile / "skills", mode_target=None,
+                  registration=profile / "settings.json", shared_mode_target=None,
+                  linked_authorities=authorities)
+    paths = INSTALLER._installer_mutation_paths(
+        **common, source_tree=source, target_tree=physical, register_hooks=False,
+        canonical_skill_snapshots=(physical_leaf,) if independent_write else (),
+    )
+    assert paths.count(physical_leaf) == int(not linked) + int(independent_write)
+    records = INSTALLER._post_materialization_writer_destinations(
+        **common, root=ROOT, hooks_enabled=False, codex_post_tree_runtime=(),
+    )
+    declared = {record.destination for record in records if record.writer_id == "retired-reclaim"}
+    assert (profile / retired in declared) == (not linked)
+    assert profile / "CLAUDE.md" in paths
+
+
+def test_ordinary_retired_shell_has_transaction_image_and_preserves_neighbor(tmp_path: Path) -> None:
+    profile = tmp_path / ".claude"
+    source = tmp_path / "source"
+    source.mkdir()
+    relative = "scripts/turn-anchor-reminder.sh"
+    path = profile / relative
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"retired fixture")
+    neighbor = path.with_name("user-notes.txt")
+    neighbor.write_bytes(b"preserve")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    args = dict(provider="claude", source=source, target=profile, agents_root=profile,
+                docs_target=profile / "CLAUDE.md", source_tree=source,
+                target_tree=profile / "agents", canonical_skills_target=profile / "skills",
+                mode_target=None, registration=profile / "settings.json", shared_mode_target=None,
+                register_hooks=False)
+    paths = INSTALLER._installer_mutation_paths(**args)
+    assert path in paths and neighbor not in paths
+    with INSTALLER._InstallTransaction(paths, enabled=True) as transaction:
+        owner = INSTALLER._CreateOnlyMutablePath(tmp_path, transaction, dry_run=False)
+        assert INSTALLER._reclaim_retired(profile, {relative: digest}, False,
+            transaction=transaction, mutable_owner=owner) == ((path, digest),)
+        assert not path.exists()
+        transaction.commit()
+    assert neighbor.read_bytes() == b"preserve"
+
+
 def test_codex_production_entrypoint_respects_platform_contract(
     tmp_path: Path,
 ) -> None:
-    """POSIX refuses; Windows uses the manifest as a payload oracle, not a receipt."""
+    """The admitted backends use the source role manifest as a payload oracle, not a receipt."""
 
-    project = tmp_path / "project"
+    base = tmp_path.resolve(strict=True)
+    project = base / "project"
     project.mkdir()
+    home = base / "profile-home"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    # Project installs can read global defaults. Bind every home route to this fixture.
+    env = codex_hook_host_env(
+        {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(codex_home)},
+        ROOT,
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -402,12 +593,8 @@ def test_codex_production_entrypoint_respects_platform_contract(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env=codex_hook_host_env(os.environ, ROOT),
+        env=env,
     )
-    if os.name == "posix":
-        _assert_posix_installation_hold(result)
-        assert tuple(project.iterdir()) == ()
-        return
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RESULT: OK - Codex pack installed" in result.stdout
 

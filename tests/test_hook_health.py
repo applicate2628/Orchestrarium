@@ -1798,3 +1798,33 @@ def test_installed_require_derives_target_sidecar_and_ignores_helper_sibling(
     assert installed.main() == 0
     inventory.unlink()
     assert installed.main() == 1
+
+
+def test_implicit_linked_managed_root_uses_retained_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "bundle/app"
+    source.mkdir(parents=True)
+    (source.parent / "bundle.json").write_text("{}", encoding="utf-8")
+    target = tmp_path / "profile/.codex/hooks.json"
+    retained = source / "src.codex/skills/lead"
+    calls = []
+
+    def owner(repo_root, registration):
+        calls.append((repo_root, registration))
+        return retained
+
+    from types import SimpleNamespace
+    import sys
+    monkeypatch.setitem(sys.modules, "production_installer", SimpleNamespace(_retained_codex_hook_root=owner))
+    linked = SimpleNamespace(link_chain=(object(),))
+    ordinary = SimpleNamespace(link_chain=())
+
+    assert CHECKER._implicit_installed_root(target, "codex", source, linked) == retained
+    assert calls == [(source, target)]
+    assert CHECKER._implicit_installed_root(target, "codex", source, ordinary) == tmp_path / "profile/.agents/skills/lead"
+    assert len(calls) == 1
+
+    def refuse(*_):
+        raise ValueError("retained bundle invalid")
+    monkeypatch.setitem(sys.modules, "production_installer", SimpleNamespace(_retained_codex_hook_root=refuse))
+    with pytest.raises(ValueError, match="retained bundle invalid"):
+        CHECKER._implicit_installed_root(target, "codex", source, linked)

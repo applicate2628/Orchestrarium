@@ -172,3 +172,103 @@ def test_legacy_hash_receipt_requires_factory_identity(tmp_path, monkeypatch, dr
     else:
         assert receipt.read_bytes() == payload
         assert (source / INSTALL._NONLEAD_RECEIPT_NAME).read_bytes() == payload
+
+def synced_global_layout(tmp_path, provider="claude", foreign=False):
+    home = tmp_path / "home"
+    home.mkdir()
+    sync = tmp_path / "sync"
+    source = sync / ".agents" / "skills"
+    (source / "alpha").mkdir(parents=True)
+    (source / "alpha" / "SKILL.md").write_bytes(b"canonical alpha")
+    os.symlink(source.parent, home / ".agents", target_is_directory=True)
+    aliases = {}
+    for name in ("claude", "codex"):
+        target = (tmp_path / "outside" if foreign and name == provider else sync) / ("." + name) / "skills"
+        target.mkdir(parents=True)
+        logical = home / ("." + name) / "skills"
+        logical.parent.mkdir()
+        INSTALL._create_directory_projection(target, logical, prefer_junction=os.name == "nt")
+        alias = target / "alpha"
+        INSTALL._create_directory_projection(source / "alpha", alias, prefer_junction=os.name == "nt")
+        (target / "personal.md").write_bytes(b"not managed")
+        aliases[name] = logical, target, alias
+    payload = INSTALL._nonlead_receipt_bytes(
+        {"alpha": {"members": dict(INSTALL._stage_tree_manifest(source / "alpha"))}},
+        schema=INSTALL._NONLEAD_MEMBER_RECEIPT_SCHEMA,
+    )
+    (source / INSTALL._NONLEAD_RECEIPT_NAME).write_bytes(payload)
+    return home, source, aliases
+
+
+def test_synced_global_consumer_materializes_only_selected_inner_link(tmp_path, monkeypatch):
+    home, source, aliases = synced_global_layout(tmp_path)
+    monkeypatch.setattr(INSTALL, "_resolve_global_home", lambda: home)
+    logical, target, alias = aliases["claude"]
+    peer, _, peer_alias = aliases["codex"]
+    capture = INSTALL._InstallTransaction._capture_node
+    outer = [home / ".agents", logical, peer, peer_alias]
+    before = {path: capture(path) for path in outer}
+    original = capture(alias)
+    flags = ["--global", "--materialize-legacy-skills"]
+    assert INSTALL.install("claude", flags) == 0
+    assert capture(alias) == original
+    assert INSTALL.install("claude", [*flags, "--apply"]) == 0
+    assert (target / "alpha" / "SKILL.md").read_bytes() == b"canonical alpha"
+    assert (target / "personal.md").read_bytes() == b"not managed"
+    assert not os.path.samefile(source / "alpha", alias)
+    assert {path: capture(path) for path in outer} == before
+    receipt = INSTALL._NONLEAD_RECEIPT_NAME
+    assert (target / receipt).read_bytes() == (source / receipt).read_bytes()
+    assert not (peer / receipt).exists()
+    assert not (home / ".claude" / ".orche-install.v1.json").exists()
+    assert INSTALL.install("claude", [*flags, "--apply"]) == 0
+
+
+def test_synced_global_consumer_refuses_unrelated_backing_root(tmp_path, monkeypatch):
+    home, source, aliases = synced_global_layout(tmp_path, foreign=True)
+    monkeypatch.setattr(INSTALL, "_resolve_global_home", lambda: home)
+    logical, _, alias = aliases["claude"]
+    capture = INSTALL._InstallTransaction._capture_node
+    before = {path: capture(path) for path in (logical, alias)}
+    assert INSTALL.install("claude", ["--global", "--materialize-legacy-skills", "--apply"]) == 1
+    assert {path: capture(path) for path in before} == before
+
+@pytest.mark.parametrize("retarget_source", [True, False])
+def test_synced_global_retarget_after_root_binding_refuses_copy(tmp_path, monkeypatch, retarget_source):
+    home, source, aliases = synced_global_layout(tmp_path)
+    monkeypatch.setattr(INSTALL, "_resolve_global_home", lambda: home)
+    logical, target, alias = aliases["claude"]
+    capture = INSTALL._InstallTransaction._capture_node
+    prior_alias = capture(alias)
+    reparse = home / ".agents" if retarget_source else logical
+    replacement = tmp_path / "new" / reparse.name
+    replacement.mkdir(parents=True)
+    original = INSTALL._CreateOnlyMutablePath.materialize_exact_projection
+    def retarget(self, *args, **kwargs):
+        if getattr(reparse, 'is_junction', lambda: False)():
+            reparse.rmdir()
+        else:
+            reparse.unlink()
+        os.symlink(replacement, reparse, target_is_directory=True)
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(INSTALL._CreateOnlyMutablePath, "materialize_exact_projection", retarget)
+    assert INSTALL.install("claude", ["--global", "--materialize-legacy-skills", "--apply"]) == 1
+    assert capture(alias) == prior_alias
+    assert os.path.samefile(reparse, replacement)
+    assert not (target / INSTALL._NONLEAD_RECEIPT_NAME).exists()
+    assert not list(replacement.iterdir())
+
+
+def test_synced_global_codex_retires_alias_without_copying_its_own_payload(tmp_path, monkeypatch):
+    home, source, aliases = synced_global_layout(tmp_path)
+    monkeypatch.setattr(INSTALL, "_resolve_global_home", lambda: home)
+    logical, target, alias = aliases["codex"]
+    peer, _, peer_alias = aliases["claude"]
+    capture = INSTALL._InstallTransaction._capture_node
+    protected = {path: capture(path) for path in (logical, peer, peer_alias)}
+    digest = INSTALL._tree_sha256(source, ignore_runtime_cache=True)
+    assert INSTALL.install("codex", ["--global", "--materialize-legacy-skills", "--apply"]) == 0
+    assert not alias.exists() and not alias.is_symlink()
+    assert not (target / INSTALL._NONLEAD_RECEIPT_NAME).exists()
+    assert INSTALL._tree_sha256(source, ignore_runtime_cache=True) == digest
+    assert {path: capture(path) for path in protected} == protected

@@ -53,7 +53,7 @@ class InstalledRootIdentityTests(unittest.TestCase):
 
             ordinary = ["--ordinary-native-action", "resolve", "--task-class", "engineering",
                         "--role", "worker", "--host-controls", "explicit", "--caller-rationale", "test",
-                        "--approved-scope-json", '{"write":true}', "--requested-model", "gpt-6.2-astra",
+                        "--approved-scope-json", '{"write":true}', "--requested-model", "gpt-6.3-astra",
                         "--requested-effort", "high"]
             decision = call("codex", ordinary)
             self.assertEqual(decision["status"], "denied", decision)
