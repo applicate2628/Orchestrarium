@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import errno
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -256,6 +258,110 @@ class TestTurnAnchorEmitsValidContext(unittest.TestCase):
                     "UserPromptSubmit",
                 )
                 result.stdout.encode("ascii")
+
+class ReminderCliBoundary(unittest.TestCase):
+    def test_both_reminders_finish_when_the_stdout_reader_has_gone(self) -> None:
+        env = os.environ.copy()
+        env.pop("PYTHONUNBUFFERED", None)
+        for script in (TURN_ANCHOR_PY, MCP_REMINDER_PY):
+            for flag in ((), ("-u",)):
+                with self.subTest(script=script.name, flag=flag):
+                    reader, writer = os.pipe()
+                    os.close(reader)  # No reader exists even before startup.
+                    with os.fdopen(writer, "wb") as stream:
+                        result = subprocess.run(
+                            [sys.executable, "-B", *flag, str(script)], env=env,
+                            stdin=subprocess.DEVNULL, stdout=stream,
+                            stderr=subprocess.PIPE, timeout=10, check=False,
+                        )
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_both_reminders_emit_exact_context_with_stdin_still_open(self) -> None:
+        policy = _load_policy("reminder_cli_pipe_contexts")
+        env = {**os.environ, "PYTHONIOENCODING": "cp437"}
+        for script, event, message, ascii_only in (
+            (TURN_ANCHOR_PY, "UserPromptSubmit", policy.TURN_ANCHOR_CONTEXT, True),
+            (MCP_REMINDER_PY, "SessionStart", policy.SESSION_START_CONTEXT, False),
+        ):
+            with self.subTest(script=script.name):
+                reader, writer = os.pipe()
+                with os.fdopen(reader, "rb") as stream, os.fdopen(writer, "wb"):
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(script)], env=env, stdin=stream,
+                        capture_output=True, timeout=10, check=False,
+                    )
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                expected = json.dumps({"hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": message,
+                }}, ensure_ascii=ascii_only, separators=(",", ":")) + os.linesep
+                self.assertEqual(result.stdout, expected.encode("utf-8"))
+
+
+    def test_reminder_pipe_settlement_surfaces_unrelated_error_without_closing(self) -> None:
+        owner_path = MCP_POLICY.with_name("hook_common.py")
+        spec = importlib.util.spec_from_file_location("reminder_stdout_owner", owner_path)
+        assert spec is not None and spec.loader is not None
+        owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(owner)
+
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb"), os.fdopen(writer, "wb") as sink:
+            error = OSError(errno.EIO, "unrelated pipe flush failure")
+            with patch.object(sink, "flush", side_effect=error):
+                with self.assertRaises(OSError) as raised:
+                    owner.finish_advisory_cli_stdout(sink)
+            self.assertIs(raised.exception, error)
+            self.assertFalse(sink.closed)
+
+    def test_reminder_pipe_settlement_leaves_regular_files_alone(self) -> None:
+        owner_path = MCP_POLICY.with_name("hook_common.py")
+        spec = importlib.util.spec_from_file_location("reminder_stdout_owner", owner_path)
+        assert spec is not None and spec.loader is not None
+        owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(owner)
+
+        with tempfile.TemporaryFile() as target:
+            with patch.object(target, "flush", side_effect=OSError(errno.EINVAL, "not a pipe")) as flush:
+                owner.finish_advisory_cli_stdout(target)
+            flush.assert_not_called()
+            self.assertFalse(target.closed)
+
+
+    def test_older_support_module_does_not_hide_a_healthy_reminder(self) -> None:
+        # Only the optional CLI settlement symbol is absent; the old policy
+        # imports and both existing output producers remain available.
+        without_finish = MCP_POLICY.with_name("hook_common.py").read_text(encoding="utf-8")
+        without_finish += "\nglobals().pop('finish_advisory_cli_stdout', None)\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "hook_common.py").write_text(without_finish, encoding="utf-8")
+            shutil.copyfile(MCP_POLICY, root / MCP_POLICY.name)
+            for script in (MCP_REMINDER_PY, TURN_ANCHOR_PY):
+                with self.subTest(script=script.name):
+                    target = root / script.name
+                    shutil.copyfile(script, target)
+                    unchanged = run_hook(script, {})
+                    mixed = run_hook(target, {})
+                    self.assertTrue(unchanged.stdout)
+                    self.assertEqual((mixed.returncode, mixed.stdout, mixed.stderr),
+                                     (0, unchanged.stdout, ""))
+
+    def test_standalone_does_not_swallow_unrelated_advisory_cleanup_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copyfile(MCP_POLICY, root / MCP_POLICY.name)
+            text = MCP_POLICY.with_name("hook_common.py").read_text(encoding="utf-8")
+            text += "\ndef finish_advisory_cli_stdout(out):\n    raise OSError('sentinel unrelated cleanup failure')\n"
+            (root / "hook_common.py").write_text(text, encoding="utf-8")
+            for script in (MCP_REMINDER_PY, TURN_ANCHOR_PY):
+                with self.subTest(script=script.name):
+                    target = root / script.name
+                    shutil.copyfile(script, target)
+                    result = run_hook(target, {})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("sentinel unrelated cleanup failure", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,28 @@ class CodexNativeInstructionKernelTests(unittest.TestCase):
             "user_approved_launch=False", "The exact-launch flag cannot manufacture consent",
             "rechecks the resolved tuple at host submission")
 
+    def test_paired_host_evidence_reaches_the_native_selector(self):
+        # This contract guards the caller handoff, not provider execution.
+        owner = "Native Astra task-dependent route"
+        self.require(section(read(OWNER), owner),
+                     "before the first selection", "reportedModelEfforts",
+                     "supportedReasoningEfforts", "reasoningEffort", "requestCursor", "nextCursor",
+                     "capture_codex_model_list", "--host-model-list-json", "both `describe` and `resolve`",
+                     "--worker-skill-id", "gpt-6.3-astra", "gpt-6.2-astra",
+                     "require an explicit null `nextCursor` on the last result",
+                     "requires `model: gpt-6.3-astra` in the grant; an omitted `model` is legacy 6.2 only")
+        for path in ("src.codex/skills/lead/SKILL.md", "src.codex/skills/lead/external-dispatch.md",
+                     "src.codex/skills/consultant/SKILL.md", "references-codex/subagent-operating-model.md"):
+            with self.subTest(caller=path):
+                self.assertIn(owner, read(path))
+                self.assertNotIn("Only the latest confirmed version of each admitted Codex family", read(path))
+        for path in ("shared/AGENTS.shared.md", "shared/references/subagent-operating-model.md",
+                     "src.codex/skills/external-worker/SKILL.md", "src.codex/skills/external-reviewer/SKILL.md",
+                     OWNER, "src.codex/skills/lead/SKILL.md", "src.codex/skills/lead/external-dispatch.md"):
+            with self.subTest(profile=path):
+                self.assertNotIn("Astra 6.2 High/Extra high", read(path))
+        self.assertIn("paired host observation", section(read(OWNER), "Critical review checkpoints"))
+
     def test_mechanical_procedure_preserves_exact_contracts(self):
         self.require(section(read(OWNER), "Native Luna mechanical corridor"),
             "no decision authority", "luna-high", "E_NATIVE_V2_DISABLED",

@@ -261,3 +261,35 @@ def test_buffered_classifier_reuses_a_drained_git_reader_and_exact_path_order(tm
             assert await asyncio.wait_for(reader.process.wait(), 3) is not None
 
     asyncio.run(verify())
+
+
+def test_decoded_text_rows_keep_splitlines_coordinates(monkeypatch):
+    rows = runpy.run_path(str(SCANNER))["_text_lines"]
+    single_endings = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    endings = ("\r\n", *single_endings)
+    label = "\ufeff\u00e9e\u0301\u6c49\U0001f642 \t"
+
+    def whole_string_rows(text):
+        offset = 0
+        expected = []
+        for number, piece in enumerate(text.splitlines(keepends=True), 1):
+            width = 2 if piece.endswith("\r\n") else int(piece[-1] in single_endings)
+            expected.append((number, offset, piece[:-width] if width else piece))
+            offset += len(piece)
+        return expected
+
+    ordinary = ("", "\n", "\r\n", "\n\n", "\nalpha\n", "alpha\n\n",
+                "\r\r\n" + label, label, label + "\t", label + "\r\nword",
+                label + "\r\n\nword\r")
+    for text in ordinary:
+        assert list(rows(text)) == whole_string_rows(text)
+
+    for frame_chars in (1, 2, 7, 16):
+        monkeypatch.setitem(rows.__globals__, "_TEXT_LINE_FRAME_CHARS", frame_chars)
+        long_row = "x" * (3 * frame_chars + 1) + label
+        for text in (*ordinary, long_row, long_row + "\r\nshort", long_row + "\u2028"):
+            assert list(rows(text)) == whole_string_rows(text)
+        for ending in endings:
+            for prefix_chars in (frame_chars - 1, frame_chars, frame_chars + 1):
+                text = "x" * prefix_chars + ending + label + ending + ending + "tail"
+                assert list(rows(text)) == whole_string_rows(text)

@@ -239,3 +239,259 @@ def test_direct_exit_still_reaps_job_descendant(tmp_path: Path) -> None:
             if fd is not None:
                 os.close(fd)
         process.close()
+
+
+@pytest.mark.parametrize("mode", ["pre", "complete", "incomplete", "raises", "restore_pre", "restore_post", "cleanup_interrupt"])
+def test_launch_failure_keeps_original_cause_and_pending_owner(mode):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    j = importlib.import_module("scripts.process_supervision.windows_job")
+    primary = j.WindowsJobError("WJOB-TEST-PRIMARY", "process-resume")
+    cleanup = KeyboardInterrupt("synthetic cleanup interruption") if mode == "cleanup_interrupt" else RuntimeError("synthetic cleanup")
+    first_cause = OSError("earlier preparation error")
+    custody = j.WindowsJobLaunchCustodyV1() if mode == "cleanup_interrupt" else None
+    if custody is not None:
+        primary.__cause__ = first_cause
+    coordinator = j.WindowsInheritanceCoordinatorV1()
+    fails_restore = mode.startswith("restore_")
+    seen = SimpleNamespace(created=False, close_called=False, owner=None, resume_called=False)
+    class Fake:
+        def CreateFileW(self, *_):
+            return 11
+        def CreateJobObjectW(self, *_):
+            return 18
+        def InitializeProcThreadAttributeList(self, a, _, __, size):
+            size._obj.value = 32
+            return bool(a)
+        def UpdateProcThreadAttribute(self, *_):
+            return True
+        def SetHandleInformation(self, _handle, _mask, value):
+            return bool(value) or not fails_restore
+        def CreateProcessW(self, *args):
+            assert mode not in {"pre", "restore_pre"}
+            seen.created = True
+            info = args[-1]._obj
+            info.hProcess, info.hThread, info.dwProcessId = 21, 22, 777
+            return True
+        def IsProcessInJob(self, a, b, c):
+            c._obj.value = 1
+            return True
+        def ResumeThread(self, *_):
+            seen.resume_called = True
+            raise AssertionError("must not resume")
+    api = SimpleNamespace(k32=Fake(), close=lambda _: True)
+    for name in ("GENERIC_READ GENERIC_WRITE FILE_SHARE_READ FILE_SHARE_WRITE OPEN_EXISTING "
+                 "FILE_ATTRIBUTE_NORMAL INVALID_HANDLE_VALUE PROC_THREAD_ATTRIBUTE_JOB_LIST "
+                 "PROC_THREAD_ATTRIBUTE_HANDLE_LIST STARTF_USESTDHANDLES HANDLE_FLAG_INHERIT "
+                 "CREATE_SUSPENDED CREATE_UNICODE_ENVIRONMENT EXTENDED_STARTUPINFO_PRESENT").split():
+        setattr(api, name, getattr(j.WindowsKernelV1, name))
+    def stop(*_):
+        raise primary
+    def close(owner):
+        assert not seen.close_called, "uncertain settlement must not be retried"
+        seen.close_called, seen.owner = True, owner
+        if mode in {"raises", "cleanup_interrupt"}:
+            raise cleanup
+        ok = mode != "incomplete"
+        return j.WindowsJobClosureV1(None, ok, ok, False, ok, tuple(owner._issues))
+    with patch.object(j, "_set_job_limits", lambda *_: None), patch.object(j.WindowsJobProcessV1, "close", close):
+        try:
+            j.WindowsJobOwnerV1.launch(executable=sys.executable, argv=(sys.executable,),
+                cwd=None, environment=None, stdin="null", stdout="null", stderr="null",
+                api=api, coordinator=coordinator,
+                create_gate=stop if mode in {"pre", "restore_pre"} else None,
+                before_resume=stop, custody=custody)
+        except (j.WindowsJobError, RuntimeError, KeyboardInterrupt) as error:
+            closure = getattr(error, "windows_job_closure", None)
+            if mode == "restore_post":
+                assert error.failure_id == "WJOB-INHERITANCE-POISONED"
+            else:
+                assert error is primary
+            assert seen.close_called and not seen.resume_called
+            assert seen.created == (mode not in {"pre", "restore_pre"})
+            pending = getattr(error, "windows_job_pending_owner", None)
+            if fails_restore:
+                assert coordinator.poisoned
+                assert closure is not None and "WJOB-INHERITANCE-POISONED" in closure.issues
+                assert pending is seen.owner
+                with pytest.raises(j.WindowsJobError, match="WJOB-INHERITANCE-POISONED"):
+                    j.WindowsJobOwnerV1.launch(executable=sys.executable, argv=(sys.executable,),
+                        cwd=None, environment=None, coordinator=coordinator, api=api)
+            elif mode in {"raises", "cleanup_interrupt"}:
+                assert closure is None
+                assert pending is seen.owner
+                if custody is not None:
+                    assert custody.owner is None
+                    assert error.__cause__ is first_cause
+            elif mode == "incomplete":
+                assert closure is not None and not closure.complete
+                assert pending is seen.owner
+            else:
+                assert closure is not None and closure.complete
+                assert pending is None
+            return
+    pytest.fail("launch unexpectedly returned")
+
+
+def test_interrupted_close_acknowledgment_does_not_reissue_native_handle():
+    from types import SimpleNamespace
+
+    j = importlib.import_module("scripts.process_supervision.windows_job")
+    abort = KeyboardInterrupt("close returned before acknowledgment")
+    handles_closed = []
+    again = []
+
+    def close_native(handle):
+        if handle in handles_closed:
+            again.append(handle)
+            return True
+        handles_closed.append(handle)
+        raise abort
+
+    owner = j.WindowsJobProcessV1(SimpleNamespace(close=close_native))
+    owner._handles["thread"] = 22
+    with pytest.raises(KeyboardInterrupt) as caught:
+        owner._close_handle("thread")
+    assert caught.value is abort and handles_closed == [22]
+    settled = owner._close_handle("thread")
+    assert not again, "must not reissue an uncertain native handle close"
+    assert not settled and not owner.handle_closed("thread")
+
+
+def test_inherited_windows_job_preserves_native_streams_and_exit(tmp_path: Path) -> None:
+    """A native terminal client must not substitute pipes, text, or NUL."""
+    driver = (
+        "import sys\n"
+        "from scripts.process_supervision.windows_job import WindowsJobOwnerV1\n"
+        "child = 'import sys; data=sys.stdin.buffer.readline(); "
+        "sys.stdout.buffer.write(data+b\\x27out\\\\x00\\\\xff\\x27); "
+        "sys.stderr.buffer.write(b\\x27err\\\\x01\\x27); sys.exit(9)'\n"
+        "p=WindowsJobOwnerV1.launch(executable=sys.executable, "
+        "argv=(sys.executable, '-B', '-c', child), cwd=None, "
+        "environment=None, stdin='inherit',stdout='inherit',stderr='inherit')\n"
+        "try:\n"
+        " assert p.take_stdin_fd() is p.take_stdout_fd() is p.take_stderr_fd() is None\n"
+        " receipt=p.finish()\n"
+        " assert receipt.complete and not receipt.job_terminated\n"
+        " sys.exit(receipt.direct_exit_code)\n"
+        "finally:\n"
+        " p.close()\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", driver], cwd=Path(__file__).resolve().parents[1],
+        input=b"stdin\r\n", capture_output=True, timeout=25,
+    )
+    assert proc.returncode == 9, proc.stderr
+    assert proc.stdout == b"stdin\r\nout\x00\xff"
+    assert proc.stderr == b"err\x01"
+
+
+
+def test_native_finish_reaps_after_direct_exit_without_waiting_for_natural_child(
+    tmp_path: Path,
+) -> None:
+    """The healthy direct process has no deadline; its post-exit cleanup does."""
+    job = importlib.import_module("scripts.process_supervision.windows_job")
+    parent = (
+        "import subprocess,sys;"
+        "subprocess.Popen((sys.executable,'-c','import time; time.sleep(30)'),"
+        "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
+        "sys.exit(9)"
+    )
+    process = job.WindowsJobOwnerV1.launch(
+        executable=sys.executable, argv=(sys.executable, "-B", "-c", parent),
+        cwd=str(tmp_path), environment=None, stdin="null", stdout="null", stderr="null",
+    )
+    try:
+        closure = process.finish()
+        assert closure.complete and closure.direct_exit_code == 9
+        assert closure.job_terminated and closure.active_zero
+    finally:
+        process.close()
+
+
+@pytest.mark.parametrize("interruption_point", ("native-return", "second-record"))
+def test_interrupted_create_settles_returned_handles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption_point: str,
+) -> None:
+    """The native output owns two handles even before Python receives the result."""
+    import ctypes
+    from ctypes import wintypes
+    import _winapi
+
+    job = importlib.import_module("scripts.process_supervision.windows_job")
+    api = job.WindowsKernelV1()
+    k = api.k32
+    native_job, native_create, native_close = k.CreateJobObjectW, k.CreateProcessW, k.CloseHandle
+    witness = None
+    opened = set()
+    closed = []
+    interruption = KeyboardInterrupt("after native create")
+
+    def create_job(*args):
+        nonlocal witness
+        handle = native_job(*args)
+        assert handle
+        current = _winapi.GetCurrentProcess()
+        witness = _winapi.DuplicateHandle(current, handle, current, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+        return handle
+
+    def observed_native_create(*args):
+        assert native_create(*args)
+        info = ctypes.cast(args[-1], ctypes.POINTER(job.PROCESS_INFORMATION)).contents
+        opened.update((info.hProcess, info.hThread))
+        assert len(opened) == 2 and None not in opened
+        if interruption_point == "native-return":
+            raise interruption
+        return True
+
+    if interruption_point == "second-record":
+        original_init = job.WindowsJobProcessV1.__init__
+
+        class InterruptOnce(dict):
+            armed = True
+
+            def __setitem__(self, name, value):
+                if self.armed and name == "thread" and value in opened:
+                    self.armed = False
+                    raise interruption
+                super().__setitem__(name, value)
+
+        def init_with_observer(process, kernel):
+            original_init(process, kernel)
+            process._handles = InterruptOnce(process._handles)
+
+        monkeypatch.setattr(job.WindowsJobProcessV1, "__init__", init_with_observer)
+
+    def observe_close(handle):
+        ok = native_close(handle)
+        if handle in opened and ok:
+            closed.append(handle)
+        return ok
+
+    monkeypatch.setattr(k, "CreateJobObjectW", create_job)
+    monkeypatch.setattr(k, "CreateProcessW", observed_native_create)
+    monkeypatch.setattr(k, "CloseHandle", observe_close)
+    try:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            job.WindowsJobOwnerV1.launch(
+                executable=sys.executable, argv=(sys.executable, "-I", "-B", "-c", "pass"),
+                cwd=str(tmp_path), environment=None, api=api,
+            )
+        assert caught.value is interruption
+        accounting = job.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        returned = wintypes.DWORD()
+        assert witness and k.QueryInformationJobObject(
+            witness, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), ctypes.byref(returned),
+        )
+        assert accounting.TotalProcesses == 1 and accounting.ActiveProcesses == 0
+        assert sorted(closed) == sorted(opened)
+        closure = caught.value.windows_job_closure
+        assert closure.complete and closure.direct_exit_code == 1
+    finally:
+        # The failing baseline must not leak our dummy process or thread handles.
+        for handle in opened.difference(closed):
+            native_close(handle)
+        if witness is not None:
+            _winapi.CloseHandle(witness)

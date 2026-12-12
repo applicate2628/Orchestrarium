@@ -1,5 +1,8 @@
 //! Candidate native operation seams. No process, publication, or install authority.
 
+#[cfg(feature = "publication-match")]
+pub use orche_publication_match::protocol as publication_match;
+
 #[path = "publication/git_batch.rs"]
 mod git_batch;
 #[path = "publication/git_identity.rs"]
@@ -20,3 +23,12 @@ pub use line_index::{LineSpan, index_text, normalize_and_index, normalize_staged
 mod mapped_stage_windows;
 #[cfg(windows)]
 pub use mapped_stage_windows::{MappedStageDirectory, MappedStagedText};
+
+#[cfg(windows)]
+mod transfer_copy;
+#[cfg(windows)]
+pub use transfer_copy::{copy_private_tree, CopyMode, PublishedStep, Receipt as CopyReceipt, Stop as CopyError};
+
+// Pure observation only; this does not grant authority to install or recover.
+#[path = "hotship/journal.rs"]
+pub mod hotship;

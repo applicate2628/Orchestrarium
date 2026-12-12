@@ -447,7 +447,7 @@ def test_nrc_configured_all_roles_keep_owned_profession_and_factory_identity(tmp
             assert description["status"] == "available", description
             result = resolver.resolve_ordinary_native_dispatch(description, caller_rationale="synthetic configured role", approved_execution_scope={"read": True})
             preferred = policy["profiles"][policy["roles"][role]["defaultProfile"]]
-            if preferred["codexModel"] == "gpt-6.2-astra":
+            if preferred["codexModel"] == "gpt-6.3-astra":
                 assert result["status"] == "denied"
                 assert result["configurationDiagnostic"]["reason"] == "individual-launch-approval-required"
                 result = resolver.resolve_ordinary_native_dispatch(
@@ -2194,7 +2194,7 @@ def test_luna_native_tomls_are_standalone_trusted_and_manifest_bound() -> None:
             assert "model_reasoning_effort" not in role
         else:
             expected_pair = (
-                ("gpt-6.2-astra", "high")
+                ("gpt-6.3-astra", "high")
                 if role_name in {"algorithm-scientist", "computational-scientist"}
                 else ("gpt-6.2-sol", "high")
                 if role_name in {"platform-engineer", "worker"}

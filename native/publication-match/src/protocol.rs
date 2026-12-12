@@ -1,4 +1,4 @@
-use super::publication_engine::{Engine, Failure, Hit, Rule, visit_occurrences};
+use crate::{Engine, Failure, Hit, Rule, visit_occurrences};
 use rayon::prelude::*;
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
@@ -85,12 +85,14 @@ impl<'a> AdaptiveScheduler<'a> {
     }
 }
 
-pub fn run(serial: bool) -> Result<(), Failure> {
+/// Serve one matcher session on standard input and output.
+/// Defer the serial-mode choice until the rule header has been validated.
+pub fn run(serial: impl FnOnce() -> bool) -> Result<(), Failure> {
     let mut input = io::stdin().lock().lines();
     let header = input.next().ok_or("missing rule header")??;
     let source: Vec<Rule> = serde_json::from_str(&header).map_err(|_| "invalid rules")?;
     let rules = Engine::new(&source)?;
-    let workers = if serial {
+    let workers = if serial() {
         1
     } else {
         std::thread::available_parallelism().map_or(1, usize::from)

@@ -198,6 +198,18 @@ This compatibility is limited to validation of an already archived work item's i
 
 This grants only the closure-target eligibility bit for that explicit relationship. It does not convert V1 to V2, make unrelated historical V1 `REVISE` events open obligations, validate an invalid V2 closer, or alter active-item validation. The common C1–C5 closure checks still decide order, unique discharge, reviewer/role/artifact/lane authority, and protected waivers; their existing errors remain visible. The reader writes no archive bytes and adds no command, manifest, or sidecar. A clean archived-reader result does not establish that other current-item obligations in the periodic checker are closed.
 
+## Preview an older active status
+
+Run `python -B scripts/mutate-work-item.py update --root . --slug <slug> --preview-legacy --transition-read-admission selected-native` for a selected older active record. The JSON reports the original content digest, usable fields, and unresolved fields. It does not write files, infer a verdict, create ledger history, or archive a task. A lead can request targeted evidence from the relevant owner; missing evidence remains unknown.
+
+To apply, use the same update command with `--status-file <reviewed-staged-status.md> --recover-from-sha256 <preview-digest>` instead of `--preview-legacy`. Retain the original status bytes beside the current status and never replace an existing ledger. If no ledger exists, the owner may explicitly add `--admit-current-tracking-at <strict-UTC>`; this records one new admission, not a backdated run, result, or verdict. The same inputs resume an interrupted index refresh without rewriting status or duplicating the admission. A recovered active item remains active until separately accepted and closed. The board reports unreadable active status as a diagnostic bound to its original bytes; strict selected-item checks still refuse malformed state.
+
+An active status may contain at most one authoritative `Epic` or `Roadmap` declaration of each kind. Repeating a declaration is ambiguous, even if both values agree or the last is `none`. Fenced examples are not declarations. Other fields keep their own cardinality and validation rules.
+
+Before starting, updating, reopening, or explicitly recovering an active status, its proposed epic and roadmap references must each resolve to one physical record. The same board parser checks the captured target bytes; the lifecycle transaction retains both their identity and the category location proof. An unrelated archive file stays opaque; if it becomes a directory before the write, its prior exclusion no longer proves the target is unique. A missing, ambiguous, or unreadable target leaves the canonical work-item and its board unchanged. A later board-refresh failure after valid input was committed is reported separately; refresh the board rather than repeating the write. If a start fails after moving the backlog candidate, its owner restores that same file. If the original path has been occupied, the operation reports an incomplete rollback with the exact retained stage: keep both records and reconcile them instead of overwriting either.
+
+If an otherwise current staged status has a malformed optional `Epic` or `Roadmap` declaration, the preview identifies its source line. The same exact-hash update accepts a reviewed value-only replacement only if the earlier value contains nothing but recognized optional-field absence declarations with the exact lowercase `none` marker. Multiple declarations must be separated by periods and cannot repeat or conflict with separately declared fields. The operator chooses the replacement; the repair never interprets embedded fields as authoritative. Keep every other byte, including line endings and field formatting. Use a canonical bare identifier for a verified target or the exact canonical `none` marker when absence is confirmed. Other malformed text, possible references and duplicate declarations need separate review. This narrower recovery needs an existing ledger and cannot admit tracking. It does not change ordinary rendering or audit admission, or close the selected task.
+
 ## Check All Active Work Items
 
 Run the periodic checker at handoff boundaries, before publication review, or when resuming after interruption.
@@ -782,6 +794,8 @@ Within the existing canonical-month candidate domain, an acquired nonempty ordin
 
 Readable invalid current statuses in unrelated backlog, active or Version 1 roadmaps remain unchecked diagnostics with their original failure, parsed status, physical link and source digest; no normalization. Unrelated admitted operations may commit and refresh despite unknown collections, but a selected unbound physical container/leaf or selected work-item identity colliding with unresolved in-domain data refuses `WI-ARCHIVE-ENTITY-UNBOUND`; known logical duplicates still refuse. Selected start/import/close/migration inputs keep all existing evidence, hash, link, UTC and missing/empty-status admission guards. Archive bytes/identities remain immutable; history recovery requires its existing owner and actual authority, not inferred terminal dates.
 
+The board can diagnose an unrelated, readable malformed optional roadmap or epic field without blocking a different item's ordinary close only if that field, and any embedded declarations, provably name no target. Its unchecked row identifies the field, original record and source digest; other valid relations still resolve. The old bytes are neither rewritten nor treated as canonical. Possible references, duplicate or conflicting declarations, missing valid targets, the selected item, incoming link owners, new writes and full audit remain strict.
+
 The separate readonly `archive_entity_inventory(root)` API exposes that owner's logical archived work-item paths, including invalid known tasks, without a writer lock or new files. The default archived-ledger check consumes this model for the actual configured archive scope and validates only immediate canonical `agent-runs.jsonl` entries. Nonlogical nested snapshots never become tasks by filename. Lexical presence retains dangling/directory/unreadable failures; paired API/acquisition/currentness mismatch remains visible and non-clean. Actual current/archived review and historical-custody rules stay in the unchanged validator; active-only and no-strict-revise modes keep their existing boundaries.
 
 Read-only `observe_readme` retains byte-currentness fields and adds `archiveInventory` from the SAME acquired rendering inventory:
@@ -1158,6 +1172,18 @@ Use the existing `agent-run-ledger.py append --evidence-json` surface. Keep the 
 ```
 
 The public writer captures the unchanged payload and accepted report, validates the ordinary whole append candidate, and publishes the report through the existing digest store and exact historical-PASS association. Failed append reclaims only its unchanged owned residue. The incoming-link owner resolves only the matching declaration's selected association and per-record schema/unique decoded identity; unrelated malformed legacy rows or unrelated associations do not become additional vetoes. Admission is ineffective without the exact validated association. The stewardship report remains usable through its immutable snapshot after its original path is overwritten or removed.
+
+For an existing package at a legacy item-relative leaf under artifacts/, the same custody contract accepts purpose legacy-opaque-artifact. An actual new stewardship review must bind the exact package size and SHA-256 and its provenance report; never backdate a run or infer admission from a release log. ZIP and gzip-compressed tar representations are recognized without extracting or validating members. The package stays at its original path. Unreviewed siblings, text mislabeled as an archive, and changed files retain ordinary navigation checks.
+
+For an expanded legacy package, use purpose legacy-package-tree with a reviewed
+JSON report. Its bundle is the exact item-relative directory; files maps every
+ordinary member path to its SHA-256; links is empty; entryCount bounds member and
+directory enumeration. The descriptor binds the tree digest and exact total
+file byte count. Ordinary close rechecks proven sibling trees before mutation
+and on archive readback. Internal package bytes are left uninterpreted; actual
+outside documents can still link to them. Review only the selected package,
+not its surrounding qualification or test workspace. Existing report and
+ledger custody bind the authority; the member list alone is not an exemption.
 
 Only the exact declared payload or exact derived `provenance.snapshot` is excluded because of historical admission. Ordinary data under its actual work-item `inputs/` role is independently left uninterpreted after the existing input carrier verifies that the leaf has not changed. A failed read of the retained ledger is not proof that no claim exists. Both paths preserve bytes and purpose; neither asserts that historical links are absent, grants goal completion, closes a review obligation, or waives a gate. Actual current consumers retain the existing native-content recognition, strict UTF-8 and reference checks. Unknown unreadable current input still refuses strict inventory.
 

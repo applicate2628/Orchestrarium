@@ -106,7 +106,10 @@ def test_long_scratch_path_keeps_exact_byte_custody_without_global_git_config(tm
     tree, leaf = scratch(root)
     parent = tree / ('nested-' + 'a' * 70)
     parent.mkdir()
-    long_leaf = parent / ('payload-' + 'b' * 70 + '.txt')
+    unpadded = parent / 'payload-.txt'
+    padding = max(1, 261 - len(str(unpadded)))
+    long_leaf = unpadded.with_stem(unpadded.stem + 'b' * padding)
+    assert len(long_leaf.name) <= 255
     leaf.rename(long_leaf)
     assert len(str(long_leaf)) > 260
     result = cleanup.classify_owned_tree(tree, root)

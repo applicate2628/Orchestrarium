@@ -12,10 +12,19 @@ import pytest
 PATH = Path(__file__).resolve().parents[1] / 'scripts/distribution/launch.py'
 
 @pytest.fixture
-def launcher():
+def launcher(monkeypatch):
     spec = importlib.util.spec_from_file_location('orche_bundle_launcher', PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
+    # These synthetic bundles omit the real installer. Supply its actual
+    # argument owner, not a stand-in verdict that could hide a routing defect.
+    original_load = m._distribution_module
+    def load_fixture_member(root, relative, name):
+        if relative == "app/install.py":
+            return original_load(PATH.parents[2], "install.py", name)
+        return original_load(root, relative, name)
+    monkeypatch.syspath_prepend(str(PATH.parents[2] / "scripts"))
+    monkeypatch.setattr(m, "_distribution_module", load_fixture_member)
     return m
 
 
@@ -204,6 +213,44 @@ def test_retention_failure_does_not_start_installer(launcher,tmp_path,monkeypatc
     assert calls==[]
 
 
+@pytest.mark.parametrize(('phase', 'diagnostic'), [
+    ('admission', 'retain-only bundle or runner admission failed'),
+    ('copy', 'retain-only copy, assembly or readback not confirmed'),
+])
+def test_retain_only_failure_identifies_phase_without_disclosing_paths(
+    launcher, tmp_path, monkeypatch, capsys, phase, diagnostic,
+):
+    root, exe, _ = bundle(tmp_path, launcher)
+    destination = tmp_path / 'new retained output'
+    monkeypatch.setattr(launcher, '__file__', str(root / 'launch.py'))
+    monkeypatch.setattr(launcher.sys, 'executable', str(exe))
+    private = str(tmp_path / 'private-runtime-path')
+    copies = []
+
+    def refuse_admission(*args, retain_only=False):
+        assert retain_only is True
+        raise OSError(private)
+
+    def refuse_copy(source, target):
+        copies.append((source, target))
+        raise OSError(private)
+
+    if phase == 'admission':
+        monkeypatch.setattr(launcher, 'resolve_launch', refuse_admission)
+    monkeypatch.setattr(launcher, 'retain_bundle', refuse_copy)
+    monkeypatch.setattr(launcher, '_installer_intent', lambda *args: pytest.fail('installer parsed'))
+    monkeypatch.setattr(launcher, '_exec_child', lambda *args: pytest.fail('installer launched'))
+
+    assert launcher.main(['--retain-only', str(destination)]) == 2
+    output = capsys.readouterr()
+    assert output.out == ''
+    assert private not in output.err and str(destination) not in output.err
+    assert 'No pack installation started' in output.err
+    assert copies == ([(root, destination)] if phase == 'copy' else [])
+    assert not destination.exists()
+    assert diagnostic in output.err
+
+
 def test_manifest_symlink_outside_bundle_refused(launcher,tmp_path):
     root,exe,_=bundle(tmp_path,launcher)
     outside=tmp_path/'outside-manifest.json'
@@ -257,6 +304,51 @@ def test_read_only_launch_needs_no_permanent_placement(launcher, tmp_path, monke
     monkeypatch.setattr(launcher, '_exec_child', lambda *values: (calls.append(values), 0)[1])
     assert launcher.main(args) == 0
     assert calls[0][1] == [str(exe), '-I', '-B', str(root/'app/install.py'), *args]
+
+
+@pytest.mark.parametrize('args', [['--list-clients'], ['--help'], ['-h'],
+                                  ['--clients', 'codex', '--dry-run'],
+                                  ['--clients', 'codex', '-DryRun']])
+def test_read_only_launch_skips_explicit_retention(launcher, tmp_path, monkeypatch, capsys, args):
+    root, exe, _ = bundle(tmp_path, launcher)
+    destination = tmp_path / 'unused retention'
+    monkeypatch.setattr(launcher, '__file__', str(root / 'launch.py'))
+    monkeypatch.setattr(launcher.sys, 'executable', str(exe))
+    def retain(source, target):
+        target.mkdir()
+        return exe, root / 'app/install.py'
+    monkeypatch.setattr(launcher, 'retain_bundle', retain)
+    calls = []
+    monkeypatch.setattr(launcher, '_exec_child', lambda *values: (calls.append(values), 0)[1])
+    assert launcher.main(['--retain-to', str(destination), *args]) == 0
+    assert not destination.exists()
+    assert calls[0][1] == [str(exe), '-I', '-B', str(root / 'app/install.py'), *args]
+    assert 'not retained' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('args,expected', [
+    (['--clients', 'codex', '--global', '--uninstall'], 'preview'),
+    (['--clients', 'codex', '--global', '--materialize-legacy-skills'], 'preview'),
+    (['--clients', 'codex', '--global', '--uninstall', '--apply'], 'may-apply'),
+    (['--clients', 'codex', '--global', '--materialize-legacy-skills', '--apply'], 'may-apply'),
+    (['--clients', 'codex', '--target=--uninstall'], 'may-apply'),
+    (['--clients', 'codex', '--', '--uninstall'], 'invalid'),
+    (['--global', '--uninstall'], 'may-apply'),
+    (['--clients', 'codex', '--reviewed-hook-snapshot', 'receipt.json',
+      '--reviewed-hook-snapshot-sha256', 'a' * 64], 'preview'),
+    (['--sdk-setup', 'claude', '--sdk-python', 'worker-python'], 'preview'),
+    (['--sdk-setup', 'claude', '--sdk-venv', 'worker', '--apply'], 'may-apply'),
+])
+def test_bundle_intent_resolves_existing_installer_contract(launcher, monkeypatch, args, expected):
+    installer = PATH.parents[2] / 'install.py'
+    original_path = sys.path.copy()
+    spec = importlib.util.spec_from_file_location('orche_installer_intent_test', installer)
+    owner = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(owner)
+        assert owner.bundle_intent(args)[0] == expected
+    finally:
+        sys.path[:] = original_path
 
 
 def test_windows_child_waits_and_propagates_failure(launcher, monkeypatch):

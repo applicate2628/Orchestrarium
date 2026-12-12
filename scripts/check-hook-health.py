@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from os.path import isfile, realpath
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -403,14 +404,14 @@ def _event_identity(value: str) -> str:
     return "".join(character for character in value.lower() if character.isalnum())
 
 
-def _command_identity(
-    argv: list[str], host_os: str, *, path_operands: tuple[int, ...] | None = None,
-) -> str:
+def _command_identity(argv: list[str], host_os: str, *, native_invocation=None) -> str:
     """Return the host-normalized command component of an owned identity."""
-    values = list(argv)
-    for index in range(len(values)) if path_operands is None else path_operands:
-        value = values[index].replace("\\", "/")
-        values[index] = value.casefold() if host_os == "windows" else value
+    values = [value.replace("\\", "/") for value in argv]
+    if host_os == "windows":
+        values = [value.casefold() for value in values]
+    if native_invocation is not None and native_invocation.names_executable(argv, host_os):
+        # Only argv[0] is a path. Selectors and any unexpected tail are literal.
+        values[1:] = argv[1:]
     return "\0".join(values)
 
 
@@ -426,7 +427,7 @@ def canonical_identity(
     *,
     matcher: str | None,
     source_path: Path | str,
-    path_operands: tuple[int, ...] | None = None,
+    native_invocation=None,
 ) -> str:
     """Return the complete host-registration fingerprint used for trust admission."""
     return json.dumps(
@@ -434,7 +435,7 @@ def canonical_identity(
             "event": _event_identity(event),
             "matcher": matcher,
             "handlerType": "command",
-            "command": _command_identity(argv, host_os, path_operands=path_operands),
+            "command": _command_identity(argv, host_os, native_invocation=native_invocation),
             "sourcePath": _source_identity(source_path, host_os),
         },
         separators=(",", ":"),
@@ -442,10 +443,7 @@ def canonical_identity(
     )
 
 
-def _host_identity(
-    record: dict[str, Any], host_os: str, *,
-    path_operands: tuple[int, ...] | None = None,
-) -> str:
+def _host_identity(record: dict[str, Any], host_os: str, *, native_invocation=None) -> str:
     event = record.get("eventName")
     matcher = record.get("matcher")
     handler_type = record.get("handlerType")
@@ -472,7 +470,7 @@ def _host_identity(
         host_os,
         matcher=matcher,
         source_path=source_path,
-        path_operands=path_operands,
+        native_invocation=native_invocation,
     )
 
 
@@ -494,14 +492,25 @@ def resolve_codex_command(value: str | None = None) -> list[str]:
     # Codex executable. An explicit operator selection still takes precedence.
     resolved = shutil.which("codex.exe") if value is None and os.name == "nt" else None
     resolved = resolved or shutil.which(value or "codex")
-    if not resolved:
-        candidate = Path(value).expanduser() if value else None
-        if candidate is None or not candidate.is_file():
-            raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
-        resolved = str(candidate.resolve())
-    path = Path(resolved).resolve()
-    if not path.is_file():
-        raise ValueError("FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable")
+    selected = resolved
+    if not selected and value:
+        # An unresolved ~user is a lookup miss, not an installer error.
+        expanded = os.path.expanduser(value)
+        if not expanded.startswith("~"):
+            selected = expanded
+    unavailable = "FAIL CODEX_HOOK_LIST_UNAVAILABLE: codex executable is unavailable"
+    # Preserve OS lookup of the supplied path, including missing parents and loops.
+    if not selected or not isfile(selected):
+        raise ValueError(unavailable)
+    try:
+        path = Path(realpath(selected, strict=True))
+    except OSError as exc:
+        raise ValueError(unavailable) from exc
+    if not isfile(path) or (
+        not resolved and os.name == "posix" and path.suffix.casefold() != ".py"
+        and not os.access(path, os.X_OK)
+    ):
+        raise ValueError(unavailable)
     if path.suffix.casefold() == ".py":
         return [str(Path(sys.executable).resolve()), "-B", str(path)]
     if os.name == "nt" and path.suffix.casefold() in {".cmd", ".bat"}:
@@ -770,54 +779,40 @@ def _reconcile_codex_trust(
     query_cwd: Path,
     native_invocation=None,
 ) -> list[str]:
-    native = native_invocation
-    if native is not None:
-        native.recheck()
     if mode not in CODEX_TRUST_MODES:
         raise ValueError(f"unsupported Codex trust mode: {mode}")
-    owned_by_stem = [(stem, canonical_identity(
+    owned = {
+        canonical_identity(
             event,
             argv,
             host_os,
             matcher=matcher,
             source_path=target,
-            path_operands=(0,) if native is not None and stem == native.marker else None,
-        )) for event, stem, argv, matcher in rows
-    ]
-    owned = {identity for _, identity in owned_by_stem}
-    native_identities = {identity for stem, identity in owned_by_stem
-                         if native is not None and stem == native.marker}
+            native_invocation=native_invocation,
+        )
+        for event, _stem, argv, matcher in rows
+    }
     invalid_touched = sorted(touched_identities - owned)
     if invalid_touched:
         raise ValueError(
             "FAIL CODEX_HOOK_TRANSACTION_IDENTITY_INVALID: " + ", ".join(invalid_touched)
         )
     host_matches: dict[str, list[dict[str, Any]]] = {identity: [] for identity in owned}
-    def without_source(identity: str) -> str:
-        return json.dumps(
+    owned_without_source = {
+        json.dumps(
             {key: value for key, value in json.loads(identity).items() if key != "sourcePath"},
-            separators=(",", ":"), sort_keys=True,
-        )
-
-    owned_without_source = {without_source(identity): identity for identity in owned}
+            separators=(",", ":"),
+            sort_keys=True,
+        ): identity
+        for identity in owned
+    }
     for record in _codex_hooks_list(
         codex_command=codex_command,
         codex_home=codex_home,
         query_cwd=query_cwd,
     ):
         try:
-            identity = _host_identity(record, host_os)
-            matched_native = False
-            if native is not None:
-                argv = _split_windows_command(record["command"]) if host_os == "windows" else shlex.split(record["command"])
-                # App-server event names use the existing provider event identity.
-                # Only the event is projected here; the native selector remains exact.
-                matched_native = (
-                    _event_identity(record["eventName"]) == _event_identity(native.event)
-                    and native.matches(native.event, record.get("matcher"), argv, host_os)
-                )
-                if matched_native:
-                    identity = _host_identity(record, host_os, path_operands=(0,))
+            identity = _host_identity(record, host_os, native_invocation=native_invocation)
         except ValueError:
             # Foreign handlers are outside this pack. A malformed record that
             # claims our exact source is not foreign and fails closed.
@@ -826,14 +821,18 @@ def _reconcile_codex_trust(
                 raise
             continue
         if identity in host_matches:
-            if matched_native == (identity in native_identities):
-                host_matches[identity].append(record)
+            host_matches[identity].append(record)
             continue
-        expected = owned_without_source.get(without_source(identity))
-        if expected is not None and matched_native == (expected in native_identities):
-            raise ValueError("FAIL CODEX_HOOK_LIST_SOURCE_MISMATCH: " + expected)
-    if native is not None:
-        native.recheck()
+        without_source = json.dumps(
+            {key: value for key, value in json.loads(identity).items() if key != "sourcePath"},
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        if without_source in owned_without_source:
+            raise ValueError(
+                "FAIL CODEX_HOOK_LIST_SOURCE_MISMATCH: "
+                + owned_without_source[without_source]
+            )
     messages: list[str] = []
     pending: list[str] = []
     for identity in sorted(owned):
@@ -913,7 +912,7 @@ def owned_definition_snapshots(
         identity = canonical_identity(
             event, list(invocation.argv), host_os,
             matcher=group.get("matcher"), source_path=target,
-            path_operands=(0,) if invocation.kind == "native-owned" else None,
+            native_invocation=native_invocation,
         )
         # JSON preserves absent keys versus explicit null/empty values. Sibling
         # bodies are excluded: their edits do not change this owned definition.
@@ -947,17 +946,6 @@ class CodexInventoryPlan:
     content: bytes
 
 
-def _selected_inventory_rows(data, stems, platform, host_os, targets, native):
-    rows = []
-    for event, _, _, group, _, invocation in _owned_records(
-        data, stems, platform, host_os, targets, native_invocation=native,
-    ):
-        if invocation.kind not in {"current-owned", "native-owned"}:
-            raise ValueError("owned hook uses a legacy invocation: " + str(invocation.marker))
-        rows.append((event, str(invocation.marker), list(invocation.argv), group.get("matcher")))
-    return rows
-
-
 def _render_codex_inventory(
     data: dict[str, Any],
     *,
@@ -977,9 +965,9 @@ def _render_codex_inventory(
     targets = {marker: {str(script)} for marker, script, _event, _matcher in spec_rows}
     native = native_invocation
     if native is not None:
-        if (native.marker, native.executable, native.event, native.matcher) not in spec_rows:
-            raise ValueError("native invocation does not match an admitted specification")
-    rows = _selected_inventory_rows(data, stems, "codex", host_os, targets, native)
+        if not portable or (native.marker, native.executable, native.event, native.matcher) not in spec_rows:
+            raise ValueError("retained invocation requires its exact portable hook specification")
+    rows = list(_iter_owned_hooks(data, stems, "codex", host_os, targets, native_invocation=native))
     by_stem: dict[str, list[tuple[str, str, list[str], str | None]]] = {
         stem: [] for stem in stems
     }
@@ -1006,7 +994,7 @@ def _render_codex_inventory(
         identity = canonical_identity(
             event, argv, host_os, matcher=matcher,
             source_path=authority.resolved_target if portable else authority.target,
-            path_operands=(0,) if native is not None and marker == native.marker else None,
+            native_invocation=native,
         )
         if portable:
             binding = json.loads(identity)
@@ -1037,8 +1025,7 @@ def plan_codex_inventory(
             raise ValueError("portable inventory requires a witnessed linked hooks target")
         data = _load(authority.resolved_target if portable else authority.target)
         content = _render_codex_inventory(data, authority=authority, specs=specs,
-                                          host_os=host_os, portable=portable,
-                                          native_invocation=native_invocation)
+                                          host_os=host_os, portable=portable, native_invocation=native_invocation)
         if portable:
             _recheck_inventory_authority(authority, for_write=True)
         return CodexInventoryPlan(authority, content)
@@ -1190,15 +1177,12 @@ def _load_codex_inventory(
             argv = command.split("\0")
             native = native_invocation
             if native is not None and stem == native.marker:
-                native.recheck()
-                if (
-                    payload["event"] != _event_identity(native.event)
-                    or payload["handlerType"] != "command"
-                    or not native.matches(native.event, payload["matcher"], argv, host_os)
-                    or command != _command_identity(argv, host_os, path_operands=(0,))
-                ):
+                if (not portable or payload["handlerType"] != "command"
+                        or payload["event"] != _event_identity(native.event)
+                        or not native.matches(native.event, payload["matcher"], argv, host_os)
+                        or command != _command_identity(argv, host_os, native_invocation=native)):
                     raise ValueError("Codex hook inventory native invocation mismatch")
-            elif _invoked_script(argv)[0] is None:
+            elif _invoked_script(argv, windows_inventory_key=host_os == "windows")[0] is None:
                 raise ValueError("Codex hook inventory target is malformed")
             stems.add(stem)
             identities.add(identity)
@@ -1338,12 +1322,23 @@ class HookInvocation:
     target: str | None = None
 
 
-def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
-    """Locate a literal interpreter operand; never search non-target arguments."""
+def _invoked_script(
+    argv: list[str], *, windows_inventory_key: bool = False,
+) -> tuple[str | None, bool]:
+    """Parse literal argv or the historical case-folded Windows storage key.
+
+    Storage normalization is for receipt comparison only. Actual registry and
+    execution inspection always use the strict interpreter argv grammar.
+    """
     if not argv:
         return None, False
     executable = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", executable):
+        simple = {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"}
+        with_value = ("-W", "-X")
+        if windows_inventory_key:
+            simple = {value.casefold() for value in simple}
+            with_value = tuple(value.casefold() for value in with_value)
         index = 1
         while index < len(argv) and argv[index].startswith("-"):
             option = argv[index]
@@ -1352,9 +1347,9 @@ def _invoked_script(argv: list[str]) -> tuple[str | None, bool]:
                 break
             if option in {"-c", "-m"}:
                 return None, False
-            if option in {"-W", "-X"}:
+            if option in with_value:
                 index += 2
-            elif option in {"-B", "-u", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"} or option.startswith(("-W", "-X")):
+            elif option in simple or option.startswith(with_value):
                 index += 1
             else:
                 return None, False
@@ -1445,10 +1440,9 @@ def _owned_records(data: dict, stems: set[str], platform: str, host_os: str,
                    managed_targets=None, *, native_invocation=None):
     native = native_invocation
     if native is not None:
-        if platform != "codex" or native.marker not in stems:
-            raise ValueError("native record is outside the selected Codex scope")
-        native.recheck()
-    script_stems = stems if native is None else stems - {native.marker}
+        if platform != "codex" or host_os != "windows" or native.marker not in stems:
+            raise ValueError("retained invocation is outside the selected Windows Codex scope")
+        stems = stems - {native.marker}
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
         raise ValueError("'hooks' key is not an object")
@@ -1461,16 +1455,16 @@ def _owned_records(data: dict, stems: set[str], platform: str, host_os: str,
             for handler_index, handler in enumerate(group["hooks"]):
                 if not isinstance(handler, dict):
                     continue
-                if native is not None and handler.get("type") == "command":
+                if native is not None and handler.get("type") == "command" and "args" not in handler:
                     try:
                         argv = _command_argv(handler, platform, host_os)
                     except ValueError:
                         argv = []
-                    if len(argv) == 2 and native.matches(event, group.get("matcher"), argv, host_os):
+                    if native.matches(event, group.get("matcher"), argv, host_os):
                         yield (event, group_index, handler_index, group, handler,
                                HookInvocation("native-owned", native.marker, tuple(argv), argv[0]))
                         continue
-                invocation = classify_hook_invocation(handler, script_stems, platform, host_os, managed_targets)
+                invocation = classify_hook_invocation(handler, stems, platform, host_os, managed_targets)
                 if invocation.kind in {"foreign", "unproven"}:
                     continue
                 if invocation.kind == "malformed-owned":
@@ -1489,11 +1483,14 @@ def _iter_owned_hooks(
     platform: str,
     host_os: str,
     managed_targets=None,
+    *, native_invocation=None,
 ) -> Iterable[tuple[str, str, list[str], str | None]]:
     """Select owned stems, or every registered command with None (read-only)."""
     if stems is not None:
-        for event, _group_index, _handler_index, group, _handler, invocation in _owned_records(data, stems, platform, host_os, managed_targets):
-            if invocation.kind != "current-owned":
+        for event, _group_index, _handler_index, group, _handler, invocation in _owned_records(
+            data, stems, platform, host_os, managed_targets, native_invocation=native_invocation,
+        ):
+            if invocation.kind not in {"current-owned", "native-owned"}:
                 raise ValueError("owned hook uses a legacy invocation: " + str(invocation.marker))
             yield event, str(invocation.marker), list(invocation.argv), group.get("matcher")
         return
@@ -1608,11 +1605,9 @@ def verify_config(
     native_invocation=None,
 ) -> list[str]:
     native = native_invocation
-    if native is not None and (
-        platform != "codex" or inventory_path is None
-        or verify_fires
-    ):
-        raise ValueError("isolated native verification requires bound Codex inventory and no dispatch")
+    if native is not None and (platform != "codex" or host_os != "windows" or inventory_path is None
+                               or verify_fires):
+        raise ValueError("retained invocation requires Windows Codex inventory without dispatch")
     inventory_identities: set[str] | None = None
     authority: _InventoryAuthority | None = None
     if inventory_path is not None:
@@ -1645,15 +1640,12 @@ def verify_config(
         expected = selected_stems
     if not expected <= available:
         raise ValueError("hook scope contains entries outside the managed package")
-    if native is not None and not any(
-        (marker, event, matcher) == (native.marker, native.event, native.matcher)
-        for marker, _, event, matcher in specs if marker in expected
-    ):
-        raise ValueError("native invocation is not in the selected hook catalog")
+    if native is not None:
+        specs = native.selected_specs(specs)
     managed_targets, selected_witnesses = _selected_hook_targets(
-        [row for row in specs if row[0] in expected and (native is None or row[0] != native.marker)]
+        [row for row in specs if row[0] in expected]
     )
-    rows = _selected_inventory_rows(data, expected, platform, host_os, managed_targets, native)
+    rows = list(_iter_owned_hooks(data, expected, platform, host_os, managed_targets, native_invocation=native))
     if inventory_identities is not None:
         assert authority is not None
         actual_identities = {
@@ -1663,7 +1655,7 @@ def verify_config(
                 host_os,
                 matcher=matcher,
                 source_path=authority.resolved_target,
-                path_operands=(0,) if native is not None and _stem == native.marker else None,
+                native_invocation=native,
             )
             for event, _stem, argv, matcher in rows
         }
@@ -1681,10 +1673,7 @@ def verify_config(
         foreign_cwd = scratch_root / "foreign-cwd"
         foreign_cwd.mkdir()
         for event, stem, argv, _matcher in rows:
-            if native is not None and stem == native.marker:
-                native.recheck()
-            else:
-                _recheck_selected_hook_targets(selected_witnesses, stem)
+            _recheck_selected_hook_targets(selected_witnesses, stem)
             counts[stem] += 1
             executable = _resolve_executable(argv[0], host_os)
             target_path = _target_path(argv)
@@ -1765,8 +1754,6 @@ def verify_config(
     if duplicates:
         raise ValueError("duplicate registered hooks: " + ", ".join(duplicates))
     _recheck_selected_hook_targets(selected_witnesses)
-    if native is not None:
-        native.recheck()
     if authority is not None:
         _recheck_inventory_authority(authority, for_write=False)
     if codex_trust_mode is not None:
@@ -1783,9 +1770,11 @@ def verify_config(
                 or resolve_codex_command(os.environ.get("CODEX_BIN")),
                 codex_home=(codex_home or target.parent).expanduser().resolve(),
                 query_cwd=(query_cwd or Path.cwd()).expanduser().resolve(),
-                native_invocation=native,
+                **({"native_invocation": native} if native is not None else {}),
             )
         )
+    if native is not None:
+        native.recheck()
     return messages
 
 
@@ -1858,17 +1847,6 @@ def _leftover_wrappers(
     return leftovers
 
 
-def _bind_native_readback(repo_root: Path, target: Path, selection: tuple[str, str]):
-    """Rebind a selection in its actual retained process, not from hook JSON."""
-    checker = Path(__file__).absolute()
-    if checker != repo_root / "scripts" / "check-hook-health.py" or checker.resolve() != checker:
-        raise ValueError("native readback requires the retained checker")
-    from production_installer import _bind_retained_native_preview, _retained_codex_hook_root
-
-    retained = _retained_codex_hook_root(repo_root, target)
-    return _bind_retained_native_preview(repo_root, retained, selection)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Explicit settings.json or hooks.json")
@@ -1900,8 +1878,9 @@ def main() -> int:
         if selection is not None and (
             os.name != "nt" or host_os != "windows" or args.platform != "codex"
             or not args.target or not args.inventory or args.verify_fires
+            or Path(__file__).resolve() != repo_root / "scripts/check-hook-health.py"
         ):
-            raise ValueError("native readback requires a retained Windows Codex inventory without dispatch")
+            raise ValueError("retained reminder readback requires its Windows Codex owner without dispatch")
         if args.selected_hook is not None and len(args.selected_hook) != len(set(args.selected_hook)):
             raise ValueError("selected hook scope contains duplicates")
         codex_command: list[str] | None = None
@@ -1940,12 +1919,14 @@ def main() -> int:
                         "inventory",
                         f"installed Codex hook inventory is missing: {sibling}",
                     )
-            native, recheck = (
-                (None, None) if selection is None else _bind_native_readback(repo_root, target, tuple(selection))
-            )
-            if recheck is not None:
-                recheck()
-            messages = verify_config(
+            native = None
+            if selection is not None:
+                from production_installer import _bind_retained_native_preview, _retained_codex_hook_root
+                retained = _retained_codex_hook_root(repo_root, target)
+                if installed_root != retained or inventory_path != _codex_inventory_sidecar(target):
+                    raise ValueError("retained readback requires the selected package and linked inventory")
+                native = _bind_retained_native_preview(repo_root, retained, tuple(selection))
+            for message in verify_config(
                 target=target,
                 platform=platform,
                 host_os=host_os,
@@ -1959,11 +1940,8 @@ def main() -> int:
                 query_cwd=Path(args.query_cwd).expanduser() if args.query_cwd else None,
                 installed_root=installed_root,
                 selected_stems=set(args.selected_hook) if args.selected_hook is not None else None,
-                native_invocation=native,
-            )
-            if recheck is not None:
-                recheck()
-            for message in messages:
+                **({"native_invocation": native} if native is not None else {}),
+            ):
                 print(message)
             if installed_root is not None:
                 for wrapper in _leftover_wrappers(installed_root, repo_root, platform):

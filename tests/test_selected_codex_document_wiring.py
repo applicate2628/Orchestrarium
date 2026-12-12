@@ -37,6 +37,20 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
         self.assertEqual(len(found), 1, test)
         return found[0]
 
+    def require_early_usage_gate(self, install):
+        rules = self.definition("_install_usage_error")
+        call = self.one(install, "_install_usage_error")
+        self.require(call, "_install_usage_error(provider, args, register_hooks)")
+        assignment = next(stmt for stmt in install.body
+                          if isinstance(stmt, ast.Assign) and stmt.value is call)
+        self.assertEqual(ast.unparse(assignment.targets[0]), "issue")
+        guard = self.branch(install, "issue is not None")
+        self.assertIs(install.body[install.body.index(assignment) + 1], guard)
+        self.assertEqual(ast.unparse(guard.body[0]), "code, message = issue")
+        self.assertEqual(ast.unparse(guard.body[-1]), "return code")
+        self.assertEqual(calls(rules, "_target"), [])
+        return rules, guard
+
     def test_explicit_repeated_option_and_provider_only_admission(self):
         parser = self.definition("_parser")
         option = [call for call in calls(parser, "add_argument")
@@ -47,22 +61,31 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
         self.assertEqual(options["default"], [])
         self.assertEqual(options["metavar"], "SHA256:START:END")
         install = self.definition("install")
-        guard = self.branch(install, 'args.replace_codex_document and provider != "codex"')
-        self.assertIsInstance(guard.body[-1], ast.Return)
+        rules, admitted = self.require_early_usage_gate(install)
+        guard = self.branch(rules, 'args.replace_codex_document and provider != "codex"')
+        self.assertEqual(ast.literal_eval(guard.body[-1].value),
+                         (1, "FAIL: E_CODEX_DOCUMENT_SELECTION_INVALID: Codex only"))
         parse = self.one(install, "_parse_codex_document_grant")
         self.require(parse, "tuple(args.replace_codex_document)")
-        self.assertLess(guard.end_lineno, parse.lineno)
+        self.assertLess(admitted.end_lineno, parse.lineno)
         self.assertEqual(len(parse.args), 1)
         self.assertEqual(parse.keywords, [])
 
     def test_unsupported_platform_hold_remains_before_target_resolution(self):
         install = self.definition("install")
-        hold = self.branch(install, 'not _installer_platform_admitted()')
-        self.assertIsInstance(hold.body[-1], ast.Return)
+        rules, admitted = self.require_early_usage_gate(install)
+        hold = self.branch(rules, 'not _installer_platform_admitted()')
+        code, reason = ast.literal_eval(hold.body[-1].value)
+        self.assertEqual(code, 1)
+        self.assertIn("E_INSTALLER_PLATFORM_UNSUPPORTED", reason)
+        accepted = [n for n in ast.walk(rules) if isinstance(n, ast.Return)
+                    and (n.value is None or isinstance(n.value, ast.Constant) and n.value.value is None)]
+        self.assertTrue(accepted)
+        self.assertTrue(all(hold.end_lineno < node.lineno for node in accepted))
         targets = calls(install, "_target")
         self.assertTrue(targets)
         for target in targets:
-            self.assertLess(hold.end_lineno, target.lineno)
+            self.assertLess(admitted.end_lineno, target.lineno)
 
     def test_document_preflight_binds_destination_raw_digest_and_two_sources(self):
         prepare = self.definition("_prepare_selected_codex_document")
@@ -210,11 +233,46 @@ class SelectedCodexDocumentWiringTests(unittest.TestCase):
 
     def test_existing_receipt_keeps_exact_bound_before_and_after(self):
         final = self.definition("_record_selected_provider_receipt")
-        self.require(final, "owner._assert_bound_file(batch.receipt, batch.receipt_node, batch.receipt_parents) != batch.receipt_before")
-        writer = self.one(final, "replace_exact_file")
-        self.require(writer, "owner.replace_exact_file(batch.receipt.relative_to(owner.anchor), hashlib.sha256(batch.receipt_before).hexdigest(), payload)")
-        self.require(final, "owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)")
-        self.assertEqual(calls(final, "replace_file_atomic"), [])
+        absent = next(node for node in final.body if isinstance(node, ast.If)
+                      and shape(node.test) == shape(expression("batch.receipt_node is None")))
+        existing = ast.Module(body=absent.orelse, type_ignores=[])
+        publish = self.one(existing, "_publish_bound_provider_receipt")
+        self.assertEqual(
+            ast.unparse(existing.body[0]),
+            "receipt_after = _publish_bound_provider_receipt(owner, batch.receipt, "
+            "batch.receipt_node, batch.receipt_parents, batch.receipt_before, payload)",
+        )
+        self.assertEqual(calls(existing, "create_file"), [])
+        writer = self.definition("_publish_bound_provider_receipt")
+        bound = self.branch(writer, "owner._assert_bound_file(receipt, node, parents) != before")
+        self.assertIsInstance(bound.body[0], ast.Raise)
+        replace = self.one(writer, "replace_exact_file")
+        self.require(
+            replace,
+            "owner.replace_exact_file(receipt.relative_to(owner.anchor), "
+            "hashlib.sha256(before).hexdigest(), payload)",
+        )
+        self.assertLess(bound.end_lineno, replace.lineno)
+        readback = final.body[-2]
+        self.assertIsInstance(readback, ast.If)
+        self.assertEqual(shape(readback.test), shape(expression("batch.receipt_node is None")))
+        self.assertEqual(
+            shape(readback.orelse[-1]),
+            shape(ast.parse(
+                "actual = owner._assert_bound_file(batch.receipt, receipt_after, batch.receipt_parents)"
+            ).body[0]),
+        )
+        self.assertIs(readback.orelse[-1].value, self.one(final, "_assert_bound_file"))
+        self.assertLess(publish.lineno, readback.lineno)
+        self.assertEqual(
+            shape(final.body[-1]),
+            shape(ast.parse(
+                'if actual != payload: raise ValueError("E_PROVIDER_RECEIPT_DRIFT: selected receipt readback")'
+            ).body[0]),
+        )
+        self.assertEqual(calls(final, "replace_exact_file"), [])
+        for scope in (final, writer):
+            self.assertEqual(calls(scope, "replace_file_atomic"), [])
 
     def test_selection_precedes_ui_write_and_is_exclusive_with_legacy_merge(self):
         install = self.definition("install")

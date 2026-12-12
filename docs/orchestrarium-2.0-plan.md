@@ -1,6 +1,8 @@
 # Orchestrarium 2.0 product plan
 
-Status: November 24 source and receiving checkpoints. The earlier audit used
+Status: See the [active delivery queue](#active-delivery-queue) for current owners.
+
+November 24 source and receiving checkpoints. The earlier audit used
 main `14a4e74a` and the peeled pre-SDK tag `3d8ac64b`. SDK checkpoint `e8edb957`
 was subsequently published; selected-source qualification at `7f9ad79a` and the
 applicable main corrections retain their own evidence below and in
@@ -14,7 +16,8 @@ or merges.
 
 ## Contents
 
-- [Current delivery order and completed work](#current-delivery-order-and-completed-work)
+- [Active delivery queue](#active-delivery-queue)
+- [November delivery history](#current-delivery-order-and-completed-work)
 - [2026-11-24 audit context](#2026-11-24-audit-context)
 - [Open ticket closeout](#open-ticket-closeout)
 - [Goal and boundary](#goal-and-boundary)
@@ -23,7 +26,31 @@ or merges.
 - [Outcome register](#outcome-register)
 - [Delivery decisions and next slices](#delivery-decisions-and-next-slices)
 - [Design economy and verification](#design-economy-and-verification)
+- [Workflow qualification matrix](#workflow-qualification-matrix)
 - [Terms and Abbreviations](#terms-and-abbreviations)
+
+## Active delivery queue
+
+Use this map to find the owner of each open question. The owner's current
+ticket or pull request records the next step and evidence. These are parallel
+workstreams, not eight release gates. Ship independent fixes as they qualify.
+Reuse evidence for the same revision, target and guarantee. Qualify only
+what changed or remains unproven.
+
+| ID | Owner and scope | Evidence that settles the question |
+| --- | --- | --- |
+| A | Publication scanner, ProcessRunner and [installer](../scripts/distribution/README.md) | Check each independently: exact coverage at the receiving hook, the original failure distinct from cleanup, and a repeatable update that preserves unrelated state. |
+| B | [Workflow routing](../shared/references/subagent-operating-model.md) and [interface design](../shared/references/ui-transition-continuity.md) | Match the work to the affected contract. Check changed behavior in the relevant state; a screenshot alone cannot prove it. |
+| C | [Role presets](agents-mode-reference.md) and [skill and model selection](../src.codex/skills/lead/operating-model.md#native-astra-task-dependent-route) | Trace one caller from B's decision. Verify the worker can read the selected skill. Separately check the recommended model and effort against availability, permission and actual use. |
+| D | [Review state](../scripts/review_loop_state.py) and independent reviewers | Recheck the correction against the original finding. A contradictory pass or exhausted attempts do not establish acceptance. |
+| E | [Work-item lifecycle](../scripts/mutate-work-item.py) and validation | Reconcile the board, journal and unsettled work at the intended root. Distinguish an agreed non-delivery outcome from shipment. |
+| F | [Native operations](native-operations-rust-project.md) and [SDK integration](sdk-execution.md) | Verify the selected implementation and its registration before activation. An optional native replacement does not hold up an unchanged, qualified route. |
+| G | [Shared rules](../shared/AGENTS.shared.md), project map and [dissertation review](../src.codex/skills/vak-dissertation-review/SKILL.md) | Check that the consumer and map reflect the owning rule. For material claims, match the document passage to its supporting source. |
+| H | Lead, independent quality assurance and [installation owners](../INSTALL.md) | Check the assembled revision against the affected contracts. Distinguish publication, local installation and observed use. Close each ticket against its own promise; a shared file is not a local receipt. |
+
+The [outcome register](#outcome-register) tracks longer-term product work.
+The November delivery order and open-ticket table below are historical
+checkpoints, not instructions to repeat completed work or a second queue.
 
 ## Current delivery order and completed work
 
@@ -115,6 +142,11 @@ are Luna 6, Terra 6.1, Sol 6.2 and Astra 6.2. Existing role/task/host/approval
 controls still apply. Do not substitute old examples or historical profiles for
 the live policy. Completed routing changes do not prove a full comparative
 quality/cost audit: outcome 4 below remains separate evidence work.
+
+The critical checkpoint slice adds scientific author selection and risk-based independent review to the
+existing Codex ordinary selector, without changing the Lead, default role pins,
+or approval policy. See [Critical review checkpoints](../src.codex/skills/lead/operating-model.md#critical-review-checkpoints).
+Installed selection and native role receiving are separate acceptance evidence.
 
 The role-lifecycle remainder (outcome 2), conditional comparison mechanism
 (outcome 3), stopped cross-host continuation (outcome 6) and optional named
@@ -344,11 +376,10 @@ not interchangeable. No runtime root cause is established by this plan.
   explicitly marks carried-over rankings `ASSUMPTION (UNVERIFIED)` after model
   changes. Requalification and measured preference are separate from permission
   and actual execution availability.
-- Kimi is explicit-only through fixed `kimi-code/k3`, for policy-admitted read work
-  or scoped engineering mapped to the existing external worker. It remains
-  independently verified, nonauthorizing and outside `auto`. Grok is a
-  classifier-only policy realization with execution unavailable, not an enabled
-  worker. The [external dispatch contract](../src.codex/skills/lead/external-dispatch.md)
+- Kimi is explicit-only: fixed `kimi-code/k3` for policy-admitted read-only work or scoped `external-worker` engineering.
+  Kimi results remain independently verified and nonauthorizing; Kimi stays outside `auto`.
+  Grok is classifier-only and unavailable for execution; no launch or probe is permitted.
+  The [external dispatch contract](../src.codex/skills/lead/external-dispatch.md)
   controls real paths. A native-profile comparator cannot automatically cover them.
 - [PR62](https://github.com/applicate2628/Orchestrarium/pull/62), merged on
   November 24, reconciled the `externalProvider` comment in
@@ -649,6 +680,38 @@ This documentation change is accepted only after scope review, local-link checks
 diff-surface inspection and preservation of existing release-note bytes/line endings.
 These checks do not prove runtime behavior, installed compatibility or benchmarks.
 Later implementation needs the probes under its own outcome and current gates.
+
+## Workflow qualification matrix
+
+The [versioned fixture](../tests/fixtures/workflow-qualification-matrix-20261127.json)
+owns the inventory through `logical_runs` and unique `run_ids`. The original
+96 offline checks and 160 local Qwen 14B non-thinking requests gained eight
+policy pairs: 272 planned positions (96 offline, 176 model), not completed runs.
+The portable probe covers seven original workflow pairs plus those eight
+policy pairs, which require an explicit `--policy-root` snapshot. [PR #71](https://github.com/applicate2628/Orchestrarium/pull/71) reports an eight-request
+replacement pilot at b7049b41: first read, two diagnosis cases and installed assignment.
+The original diagnosis/inventory selection was not run. Score only
+complete matched pairs, reusing matching evidence before any new run.
+Keep historical inputs and receipts fixed; verify
+current role, skill and hook coverage against the current owners separately.
+A fixture, synthetic reply or source hook replay is not installed behavior.
+Do not publish benchmark results or change defaults before real acceptance.
+This workflow evaluation does not block the scanner, Rust hooks or SDK release.
+
+For the historical policy pairs, point `--policy-root` to a snapshot containing the exact
+[plan](https://github.com/applicate2628/Orchestrarium/blob/8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed/docs/orchestrarium-2.0-plan.md#L455-L529)
+and [shared rules](https://github.com/applicate2628/Orchestrarium/blob/15c563a4d72a38f07f5056ebdc54953af245b16e/shared/AGENTS.shared.md#L100-L132)
+at their original relative paths. This is historical input, not live policy.
+
+The [Wave policy-delta record](../tests/evidence/workflow-qualification/20261203-wave-policy-delta-settled.json)
+binds all 16 retained responses in the added cases to their exact historical
+fixture and policy excerpts. All requests returned; no arm met its full
+acceptance rubric. This is not a claim about the original 160, installed
+behavior, or the current policy. Preserve these results rather than rerunning
+them to fill a ledger. For a new policy comparison, bind the exact current
+rule owners and inputs, then score only comparable complete pairs. Only the
+recorded behavior, not selection, file opening or a successful tool return,
+demonstrates application of a skill.
 
 ## Terms and Abbreviations
 

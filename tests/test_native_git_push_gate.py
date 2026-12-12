@@ -217,10 +217,12 @@ def test_native_main_redacts_failure_and_does_not_invent_callback_success():
     with mock.patch.object(owner, "_normalize_repository_workdir", return_value="/repo"), \
          mock.patch.object(owner, "_resolve_executable", return_value="git"), \
          mock.patch.object(owner, "_prove_repository_root", return_value="/repo"), \
-         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)), \
+         mock.patch.object(owner, "_native_callback_currentness", return_value=(b"synthetic-bound",)), \
+         mock.patch.object(owner, "_run_authoritative_scan", side_effect=ValueError(secret)) as scan, \
          mock.patch.object(owner.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b""))), \
          mock.patch.object(owner.sys, "stdout", stdout), mock.patch.object(owner.sys, "stderr", stderr):
-        assert owner._native_pre_push_main(["origin", secret]) != 0
+        assert owner._native_pre_push_main(["origin", "https://example.invalid/synthetic.git"]) == 2
+    scan.assert_called_once()
     assert stdout.getvalue() == ""
     assert secret not in stderr.getvalue()
     assert "PGG-SCAN-EXECUTION" in stderr.getvalue()
@@ -498,6 +500,7 @@ def synthetic_review_payload(owner):
     ).encode()
     scanner_source = (
         "import base64,sys\n"
+        "assert sys.flags.isolated and sys.dont_write_bytecode\n"
         "if '--native-push' in sys.argv:\n"
         " assert __injected_native_push__['inputSha256']\n"
         " assert base64.b64decode(__injected_native_push__['wireBase64']) == b'opaque\\nbytes'\n"
@@ -510,6 +513,7 @@ def synthetic_review_payload(owner):
         "gate": b"gate", "hook_common": b"", "classifier": b"def find_machine_paths(value): return []\n",
         "posix_helper": b"", "windows_job": b"", "scanner": scanner_source,
         "publication_review_policy": policy_source, "linked_runtime_subroots": b"", "receiver_scope": b"", "matcher_wire": b"",
+        "private_object_namespace": b"def publication_blob_stage_owner(): raise AssertionError('unexpected stage acquisition')\n",
     }
     interpreter = owner._interpreter_identity()
     root = owner.PathComponentIdentity(".", "directory", (1,))
@@ -532,7 +536,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
     _, request, _ = selected(owner, wire=b"opaque\nbytes", endpoint="native-endpoint-" + chr(0xDCFF))
     payload = owner._closure_payload(closure, review, owner._native_canonical_bytes, native_push=request)
     for arguments, expected in ((("--native-push",), 0), (("--range", "origin", "main"), 1)):
-        result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
+        result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", *arguments], input=payload, capture_output=True, timeout=20)
         assert (result.returncode == 0) == (expected == 0)
         if expected == 0:
             assert result.stdout.splitlines() == [b"native-transport-received"]
@@ -543,7 +547,7 @@ def test_native_bootstrap_injects_only_captured_opaque_wire_without_reading_scan
         "review": review,
     }
     assert original == owner._native_canonical_bytes(expected_payload)
-    result = subprocess.run([sys.executable, "-B", "-I", "-c", owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
+    result = subprocess.run([sys.executable, *owner._SCAN_CHILD_PYTHON_FLAGS, owner._SCAN_BOOTSTRAP, "--gate-git-executable", "git", "--range", "origin", "main"], input=original, capture_output=True, timeout=20)
     assert result.returncode == 0 and result.stdout.splitlines() == [b"legacy-transport-received"]
 
 
@@ -1277,7 +1281,7 @@ for unit in range(1, 8):
     sys.stderr.buffer.flush()
     time.sleep(.22)
 """
-    argv = (sys.executable, "-B", "-c", emitter, mode, token,
+    argv = (sys.executable, *gate._SCAN_CHILD_PYTHON_FLAGS, emitter, mode, token,
             "--gate-progress-attempt", token, "--native-push")
     pending = gate.PendingScanInvocation(
         "synthetic-native-watchdog", token, binding, None, gate._interpreter_identity(), argv,
@@ -1300,3 +1304,96 @@ for unit in range(1, 8):
         assert pending._consumption_deadline() > time.monotonic()
     else:
         assert pending._consumption_deadline() == pending.authorization_deadline
+
+
+@pytest.mark.parametrize(
+    "probe_result, expected_code, expected_detail",
+    [
+        ("none", "PGG-NATIVE-CONFIGURATION", True),
+        ("exit", "PGG-NATIVE-CONFIGURATION", True),
+        ("missing-registration", "PGG-NATIVE-DISABLED", False),
+        ("other-query", "PGG-NATIVE-CONFIGURATION", False),
+    ],
+)
+def test_target_local_hook_inventory_refusal_is_actionable_without_external_text(
+    native_repository, monkeypatch, capsys, probe_result, expected_code, expected_detail,
+):
+    owner = module()
+    receiver = native_repository.parent / (native_repository.name + "-receiving")
+    subprocess.run(["git", "init", "-q", "--bare", str(receiver)], check=True, timeout=20)
+    try:
+        subprocess.run(
+            ["git", "-C", str(native_repository), "remote", "add", "origin", str(receiver)],
+            check=True, timeout=20,
+        )
+        source = subprocess.check_output(
+            ["git", "-C", str(native_repository), "rev-parse", "HEAD"], timeout=20,
+        ).decode().strip()
+        git_query = owner._run_process
+        seen = []
+        canary = b"SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT"
+
+        def failed_query(argv, *args, **kwargs):
+            selected_query = tuple(argv[-4:])
+            if selected_query == ("hook", "list", "-z", "--show-scope"):
+                pytest.fail("unexpected hook list operand layout")
+            if tuple(argv[-5:]) == ("hook", "list", "-z", "--show-scope", "pre-push"):
+                seen.append("hook-list")
+                if probe_result == "none":
+                    return None
+                if probe_result == "exit":
+                    return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+                if probe_result == "missing-registration":
+                    return SimpleNamespace(returncode=0, stdout=b"command\tunrelated\0", stderr=canary)
+            if probe_result == "other-query" and selected_query[-2:] == ("check-ref-format", "refs/heads/main"):
+                seen.append("other")
+                return SimpleNamespace(returncode=129, stdout=b"", stderr=canary)
+            return git_query(argv, *args, **kwargs)
+
+        run_child = subprocess.run
+
+        def no_push(argv, *args, **kwargs):
+            assert "push" not in argv, "a failed qualification started Git push"
+            return run_child(argv, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_run_process", failed_query)
+            patch.setattr(owner.subprocess, "run", no_push)
+            assert owner._target_local_push_main(
+                ["--dry-run", str(native_repository), "origin", source, "refs/heads/main"],
+            ) == 2
+        out, err = capsys.readouterr()
+        assert not out and err.startswith(expected_code + ":")
+        assert ("git hook list -z --show-scope pre-push" in err) is expected_detail
+        assert "SYNTHETIC_PRIVATE_GIT_ERROR_CONTEXT" not in err
+        assert seen == (["other"] if probe_result == "other-query" else ["hook-list"])
+        assert not subprocess.check_output(
+            ["git", "-C", str(receiver), "for-each-ref"], timeout=20,
+        )
+    finally:
+        shutil.rmtree(receiver)
+
+def test_receiver_inventory_progress_is_separate_from_blob_acquisition():
+    gate = module()
+    token = "a" * 32
+    advances = []
+    frames = gate._ScanProgressFrames(token, on_advance=lambda: advances.append(1))
+
+    def frame(phase, count, attempt=token):
+        return b"\x1eORCHE-SCAN-PROGRESS-V1 " + attempt.encode() + b" " + phase + b" " + count + b"\n"
+
+    assert frames.feed(frame(b"objects", b"3")) == b""
+    assert frames.feed(frame(b"range-selection", b"16")) == b""
+    part = frame(b"receiver-objects", b"1")
+    assert frames.feed(part[:-3]) == b""
+    assert frames.feed(part[-3:]) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67")) == b""
+    assert frames.feed(frame(b"receiver-objects", b"67") + frame(b"objects", b"4")) == b""
+    foreign = frame(b"receiver-objects", b"78", "b" * 32)
+    assert frames.feed(foreign) == foreign
+    assert frames.completed == 0
+    assert frames.feed(frame(b"acquired", b"2") + frame(b"receiver-objects", b"99")) == b""
+    assert frames.feed(frame(b"range-selection", b"30")) == b""
+    assert frames.phase_counts == (("objects", 3), ("range-selection", 16), ("receiver-objects", 67), ("acquired", 2))
+    assert frames.completed == 2
+    assert len(advances) == 5

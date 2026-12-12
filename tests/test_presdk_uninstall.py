@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from installation import ownership, uninstall
+from installation.clients import get_client
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -105,7 +106,7 @@ class PhysicalTests(unittest.TestCase):
         ) as tx:
             owner = self.backend._CreateOnlyMutablePath(home, tx, dry_run=False)
             self.backend._merge_claude_docs(
-                ROOT, ROOT / "src.claude", guide, False, mutable_owner=owner
+                ROOT, ROOT / get_client("claude")["source_root"], guide, False, mutable_owner=owner
             )
             owner.create_file(payload.relative_to(home), b"owned payload")
             self.backend._record_fresh_provider_receipt("claude", "global", receipt, owner)

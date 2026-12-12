@@ -10,6 +10,8 @@ import tempfile
 from unittest.mock import Mock, patch
 from contextlib import redirect_stderr
 import io
+import os
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -128,6 +130,200 @@ class SdkDistributionTests(unittest.TestCase):
         path.write_bytes(raw)
         return raw
 
+    def test_retained_copy_namespace_must_match_on_both_sides_of_copy(self):
+        import hashlib
+
+        namespace = "scripts/private_object_namespace.py"
+        bridge = "scripts/distribution/native_retained_output.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, _, output, notices, _ = self._bundle_inputs(root)
+            runtime = root / "windows-runtime-fixture"
+            runtime.mkdir()
+            (runtime / "python.exe").write_bytes(b"not an executable")
+            for relative in (bridge, namespace):
+                (source / relative).write_bytes((ROOT / relative).read_bytes())
+            exact_namespace = (ROOT / namespace).read_bytes()
+            altered = exact_namespace + b"\n# different ordinary fixture bytes\n"
+
+            evidence = root / "evidence.json"
+            target = "windows-x64"
+            evidence.write_text(json.dumps({
+                "schemaVersion": 2, "target": target, "runtimeProfile": "cpython-stdlib-only",
+                "runtime": self.builder._payload_inventory(runtime),
+                "notices": self.builder._payload_inventory(
+                    notices, self.builder._notice_selection(notices, target)),
+            }), encoding="utf-8")
+            image = root / "inert-image.bin"
+            image_bytes = b"ordinary data; never load as a DLL"
+            image.write_bytes(image_bytes)
+            notice = root / "retained-notices.txt"
+            notice.write_bytes(b"fixture notices\n")
+            image_digest = hashlib.sha256(image_bytes).hexdigest()
+            opts = {
+                "target": target, "release": "development", "runtime_evidence": evidence,
+                "retained_copy": image, "retained_copy_sha256": image_digest,
+                "retained_copy_notices": notice,
+                "retained_copy_notices_sha256": hashlib.sha256(notice.read_bytes()).hexdigest(),
+            }
+
+            def inert_image_check(path, expected):
+                self.assertEqual((path.read_bytes(), expected), (image_bytes, image_digest))
+                return path
+
+            launcher = self.builder._launcher_module()
+            with patch.object(self.builder, "_launcher_module", return_value=launcher), \
+                    patch.object(launcher, "verify_retained_copy", side_effect=inert_image_check):
+                (source / namespace).write_bytes(altered)
+                with self.assertRaisesRegex(ValueError, "Unified bundle source owner differs: " + namespace):
+                    self.builder.build(source, runtime, output, **opts)
+                self.assertFalse(output.exists())
+
+                (source / namespace).write_bytes(exact_namespace)
+                self.builder.build(source, runtime, output, **opts)
+                self.assertEqual((output / "app" / namespace).read_bytes(), exact_namespace)
+                self.assertEqual(json.loads((output / "bundle.json").read_bytes())["schemaVersion"], 6)
+
+                corrupt = root / "isolated-postcopy-fixture"
+                projected = corrupt / "app" / namespace
+                copy_leaf = self.builder._copy_leaf
+
+                def ordinary_copy_with_drift(source_path, destination):
+                    copied = copy_leaf(source_path, destination)
+                    if Path(destination) == projected:
+                        projected.write_bytes(altered)
+                    return copied
+
+                with patch.object(self.builder, "_copy_leaf", side_effect=ordinary_copy_with_drift):
+                    with self.assertRaisesRegex(ValueError, "Unified bundle copied owner differs: app/" + namespace):
+                        self.builder.build(source, runtime, corrupt, **opts)
+                self.assertFalse((corrupt / "bundle.json").exists())
+
+    @staticmethod
+    def _supplier_environment(root):
+        home = root / "fixture-home"
+        config = home / ".config"
+        (config / "git").mkdir(parents=True)
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(config),
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+                   GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+        return env
+
+    @staticmethod
+    def _supplier_commit(source, env, *, initialize=False):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "core.autocrlf=false", *args],
+                                           cwd=source, env=env)
+        if initialize:
+            git("init", "-q", "--template=", "--object-format=sha1")
+        git("add", "--", ".")
+        git("-c", "user.name=Bundle Test", "-c", "user.email=bundle@example.invalid",
+            "commit", "-qm", "Supplier fixture")
+        return git("rev-parse", "HEAD").decode("ascii").strip()
+
+    @staticmethod
+    def _supplier_arguments(source, runtime, evidence, output, commit=None):
+        args = ["--source", str(source), "--runtime", str(runtime),
+                "--runtime-evidence", str(evidence), "--output", str(output),
+                "--target", "linux-x64", "--release", "supplier-fixture"]
+        return args if commit is None else [*args, "--source-commit", commit]
+
+    def test_committed_supplier_preserves_archive_and_directory_contracts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, runtime, output, notices, _ = self._bundle_inputs(root)
+            env = self._supplier_environment(root)
+            evidence = root / "evidence.json"
+            self._profile_record(runtime, notices, evidence)
+
+            manifest = "shared/provider-prompt-projections.v1.json"
+            records = json.loads((ROOT / manifest).read_bytes())["files"]
+            for relative in (manifest, "shared/AGENTS.shared.md", *(row["source"] for row in records.values())):
+                destination = source / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((ROOT / relative).read_bytes())
+            for name in self.builder.APP_INPUTS:
+                directory = source / name
+                if directory.is_dir() and not any(directory.iterdir()):
+                    (directory / "fixture.txt").write_bytes(b"tracked directory fixture\n")
+
+            readme = source / "README.md"
+            readme.write_bytes(b"committed supplier fixture\n")
+            (source / "docs" / "committed-ignored.txt").write_bytes(b"committed attribute fixture\n")
+            (source / "docs" / "user-ignored.txt").write_bytes(b"ordinary retained document\n")
+            (source / ".gitattributes").write_bytes(b"docs/committed-ignored.txt export-ignore\n")
+            commit = self._supplier_commit(source, env, initialize=True)
+            (Path(env["XDG_CONFIG_HOME"]) / "git" / "attributes").write_bytes(
+                b"docs/user-ignored.txt export-ignore\n")
+            readme.write_bytes(b"dirty supplier fixture\n")
+            member = source / records["provider_prompt.py"]["source"]
+            member_bytes = member.read_bytes()
+            stale_bytes = member_bytes + b"\n# ordinary supplier fixture change\n"
+            member.write_bytes(stale_bytes)
+
+            def run(destination, revision=None):
+                return subprocess.run(
+                    [sys.executable, "-I", "-B", "-S", str(ROOT / "scripts/distribution/build.py"),
+                     *self._supplier_arguments(source, runtime, evidence, destination, revision)],
+                    cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                )
+
+            result = run(output, commit)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            packaged = output / "app"
+            self.assertEqual((packaged / readme.name).read_bytes(), b"committed supplier fixture\n")
+            self.assertEqual((packaged / "docs" / "user-ignored.txt").read_bytes(), b"ordinary retained document\n")
+            self.assertFalse((packaged / "docs" / "committed-ignored.txt").exists())
+
+            stale_commit = self._supplier_commit(source, env)
+            member.write_bytes(member_bytes)
+            refused = root / "no-stale-bundle"
+            stale = run(refused, stale_commit)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn(b"E_TRANSPORT_PROJECTION_PARITY", stale.stderr)
+            self.assertFalse(refused.exists())
+
+            member.write_bytes(stale_bytes)
+            directory = root / "directory-bundle"
+            direct = run(directory)
+            self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+            self.assertEqual((directory / "app" / readme.name).read_bytes(), b"dirty supplier fixture\n")
+            self.assertEqual((directory / "app" / member.relative_to(source)).read_bytes(), stale_bytes)
+
+    def test_committed_supplier_refuses_occupied_or_contained_output_before_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            source, runtime, _, notices, _ = self._bundle_inputs(root)
+            evidence = root / "evidence.json"
+            self._profile_record(runtime, notices, evidence)
+            env = self._supplier_environment(root)
+            commit = self._supplier_commit(source, env, initialize=True)
+            subdir = source / "nested-source"
+            subdir.mkdir()
+            occupied = root / "occupied"
+            occupied.mkdir()
+            cases = [
+                (occupied, FileExistsError),
+                (source / "sibling" / "bundle", ValueError),
+                (runtime / "nested" / "bundle", ValueError),
+            ]
+            if os.name == "posix":
+                dangling = root / "dangling-output"
+                dangling.symlink_to(root / "not-created", target_is_directory=True)
+                cases.append((dangling, FileExistsError))
+            for output, refusal in cases:
+                argv = ["build.py", *self._supplier_arguments(subdir, runtime, evidence, output, commit)]
+                with self.subTest(output=output), patch.dict(os.environ, env, clear=True), \
+                        patch.object(sys, "argv", argv), \
+                        patch.object(self.builder.tempfile, "TemporaryDirectory") as stage:
+                    stage.side_effect = AssertionError("Output must be refused before source staging")
+                    with self.assertRaises(refusal) as observed:
+                        self.builder.main()
+                    if refusal is ValueError:
+                        self.assertIn("outside the source repository and runtime", str(observed.exception))
+                    stage.assert_not_called()
+
     def test_bundle_retains_exact_standard_library_and_only_qualified_notices(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -244,186 +440,6 @@ class SdkDistributionTests(unittest.TestCase):
                 self.launcher, "_exec_child", return_value=0) as child:
             self.assertEqual(self.launcher.main(["--permanent-runtime", "--dry-run"]), 0)
             self.assertEqual(child.call_args.args[1], ["python", "-I", "-B", "install.py", "--dry-run"])
-
-    def _windows_distribution_inputs(self, root):
-        import hashlib
-
-        source, runtime, output, notices, _ = self._bundle_inputs(root)
-        (runtime / "bin" / "python3").rename(runtime / "python.exe")
-        evidence = root / "evidence.json"
-        evidence.write_text(json.dumps({
-            "schemaVersion": 2, "target": "windows-x64",
-            "runtimeProfile": "cpython-stdlib-only",
-            "runtime": self.builder._payload_inventory(runtime),
-            "notices": self.builder._payload_inventory(
-                notices, self.builder._notice_selection(notices, "windows-x64")
-            ),
-        }), encoding="utf-8")
-        binary = root / "compiled.exe"
-        image = windows_x64_test_image()
-        binary.write_bytes(image)
-        digest = hashlib.sha256(image).hexdigest()
-        notice = root / "notice.txt"
-        notice.write_bytes(f"Combined operations fixture\nArtifact SHA-256: {digest}\n".encode())
-        return source, runtime, output, evidence, binary, digest, notice
-
-    def test_combined_package_retains_one_executable_with_bound_notices(self):
-        import hashlib
-
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
-            notice_digest = hashlib.sha256(notice.read_bytes()).hexdigest()
-            self.builder.build(source, runtime, output, target="windows-x64", release="development",
-                               runtime_evidence=evidence, native_operations=(binary, digest, notice, notice_digest))
-            with patch.object(self.launcher, "current_target", return_value="windows-x64"):
-                manifest = self.launcher._manifest(output)
-                self.assertEqual(manifest["schemaVersion"], 6)
-                self.assertEqual(manifest["nativeOperations"], {
-                    "path": self.launcher.REMINDER_PATH, "sha256": digest, "noticesSha256": notice_digest,
-                })
-                self.assertTrue({"publicationMatcher", "nativeReminder"}.isdisjoint(manifest))
-                self.launcher.resolve_launch(output, output / "python/python.exe")
-                retained = root / "retained"
-                self.launcher.retain_bundle(output, retained)
-                self.assertEqual(self.launcher._manifest(retained), manifest)
-                self.assertEqual({p.name for p in (retained / "native").iterdir()},
-                                 {"orche-native.exe", "THIRD-PARTY-NOTICES.txt"})
-                self.assertEqual((retained / "native/THIRD-PARTY-NOTICES.txt").read_bytes(), notice.read_bytes())
-                select = self.launcher.resolve_retained_reminder
-                self.assertEqual(select(retained, release="development", digest=digest),
-                                 retained / "native/orche-native.exe")
-                with self.assertRaisesRegex(ValueError, "explicit release and digest"):
-                    select(retained, release="development", digest="0" * 64)
-                (retained / "native/THIRD-PARTY-NOTICES.txt").write_bytes(b"changed notice")
-                with self.assertRaisesRegex(ValueError, "notices"):
-                    select(retained, release="development", digest=digest)
-                with self.assertRaisesRegex(ValueError, "notices"):
-                    self.launcher.resolve_launch(retained, retained / "python/python.exe")
-
-    def test_combined_package_refuses_wrong_notice_binding_and_mixed_modes_before_output(self):
-        import hashlib
-
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            source, runtime, output, evidence, binary, digest, notice = self._windows_distribution_inputs(root)
-            good = hashlib.sha256(notice.read_bytes()).hexdigest()
-            with self.assertRaisesRegex(ValueError, "standalone"):
-                self.builder.build(source, runtime, output, target="windows-x64", release="development",
-                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, good),
-                                   native_reminder=binary, native_reminder_sha256=digest)
-            self.assertFalse(output.exists())
-            notice.write_bytes(f"Other build\nArtifact SHA-256: {'0'*64}\n".encode())
-            different = hashlib.sha256(notice.read_bytes()).hexdigest()
-            with self.assertRaisesRegex(ValueError, "different executable"):
-                self.builder.build(source, runtime, output, target="windows-x64", release="development",
-                                   runtime_evidence=evidence, native_operations=(binary, digest, notice, different))
-            self.assertFalse(output.exists())
-
-
-def windows_x64_test_image():
-    image = bytearray(90)
-    image[:2] = b"MZ"
-    image[60:64] = (64).to_bytes(4, "little")
-    image[64:68] = b"PE\x00\x00"
-    image[68:70] = (0x8664).to_bytes(2, "little")
-    image[84:86] = (2).to_bytes(2, "little")
-    image[86:88] = (2).to_bytes(2, "little")
-    image[88:90] = (0x20B).to_bytes(2, "little")
-    return image
-
-
-class NativeReminderPreviewTests(unittest.TestCase):
-    def test_aliased_native_member_reports_its_actual_role(self):
-        import os
-
-        launcher = load("launch")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            member = root / "artifact"
-            member.write_bytes(b"fixture")
-            os.link(member, root / "alias")
-            for role in ("Native reminder", "Publication matcher", "Future operation"):
-                with self.subTest(role=role):
-                    with self.assertRaisesRegex(ValueError, role + " is not a direct ordinary file"):
-                        launcher.verify_windows_x64_native_executable(member, "0" * 64, label=role)
-            with self.assertRaisesRegex(ValueError, "Publication matcher notices is not a direct ordinary file"):
-                launcher.verify_publication_matcher_notices(member, "0" * 64)
-
-    def test_retained_bundle_binds_release_digest_and_fixed_member(self):
-        import hashlib
-
-        launcher = load("launch")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            executable = root / launcher.REMINDER_PATH
-            executable.parent.mkdir()
-            image = windows_x64_test_image()
-            executable.write_bytes(image)
-            digest = hashlib.sha256(image).hexdigest()
-            evidence = b"fixture evidence"
-            (root / "runtime-evidence.json").write_bytes(evidence)
-            manifest = {
-                "schemaVersion": 5, "product": "Orche", "release": "fixture",
-                "target": "windows-x64", "python": "python/python.exe",
-                "entry": "app/install.py", "runtimeProfile": "cpython-stdlib-only",
-                "runtimeEvidence": "runtime-evidence.json",
-                "runtimeEvidenceSha256": hashlib.sha256(evidence).hexdigest(),
-                "nativeReminder": {"path": launcher.REMINDER_PATH, "sha256": digest},
-            }
-            path = root / "bundle.json"
-            path.write_text(json.dumps(manifest), encoding="utf-8")
-            select = launcher.resolve_retained_reminder
-            with patch.object(launcher, "current_target", return_value="windows-x64"):
-                self.assertEqual(select(root, release="fixture", digest=digest), executable)
-                for release, actual in (("other", digest), ("fixture", "0" * 64)):
-                    with self.subTest(release=release, actual=actual):
-                        with self.assertRaisesRegex(ValueError, "explicit release and digest"):
-                            select(root, release=release, digest=actual)
-                executable.write_bytes(image + b"drift")
-                with self.assertRaisesRegex(ValueError, "SHA-256"):
-                    select(root, release="fixture", digest=digest)
-                executable.write_bytes(image)
-                manifest["nativeReminder"]["path"] = "native/other.exe"
-                path.write_text(json.dumps(manifest), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "Invalid native reminder record"):
-                    select(root, release="fixture", digest=digest)
-
-    def test_native_apply_refuses_before_loading_any_hook_owner(self):
-        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
-            installer = __import__("production_installer")
-        with patch.object(installer, "_hook_health_module") as health:
-            with self.assertRaisesRegex(ValueError, "explicit predecessor"):
-                installer._apply_shared_hooks_only(
-                    ROOT, ROOT, dry_run=False, native_selection=("fixture", "a" * 64),
-                )
-        health.assert_not_called()
-
-
-    def test_native_apply_refuses_unsupported_host_with_explicit_predecessor(self):
-        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
-            installer = __import__("production_installer")
-        with (
-            patch.object(installer, "os", SimpleNamespace(name="posix")),
-            patch.object(installer, "_hook_health_module") as health,
-        ):
-            with self.assertRaisesRegex(ValueError, "requires Windows"):
-                installer._apply_shared_hooks_only(
-                    ROOT, ROOT, dry_run=False, previous_release=ROOT,
-                    native_selection=("fixture", "a" * 64),
-                )
-        health.assert_not_called()
-
-    def test_native_predecessor_does_not_enable_implicit_replacement(self):
-        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
-            installer = __import__("production_installer")
-        with patch.object(installer, "_hook_health_module") as health:
-            with self.assertRaisesRegex(ValueError, "requires a native successor"):
-                installer._apply_shared_hooks_only(
-                    ROOT, ROOT, dry_run=False, previous_release=ROOT,
-                    previous_native_selection=("fixture", "a" * 64),
-                )
-        health.assert_not_called()
 
 class RootInstallerDispatchTests(unittest.TestCase):
     def test_production_dispatch_inherits_caller_directory_and_preserves_arguments(self):

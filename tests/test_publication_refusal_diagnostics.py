@@ -81,6 +81,38 @@ class TestRefusalDiagnostics(unittest.TestCase):
                 first_only = asyncio.run(select(with_input, True))
                 self.assertEqual(first_only.failure_id, "PS-MSG-FRAME")
 
+    def test_unbound_remote_names_the_supported_next_action(self):
+        gate = self.gate
+        envelope = gate.PreflightResult(
+            "DEFER", "PFP-DENY-KNOWN", "RENDER_DENY",
+            failure_id="PGG-REMOTE-EXECUTION-UNBOUND",
+        )
+        with (
+            mock.patch.object(gate, "evaluate_heavy") as heavy,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            gate.compose_gate_result(envelope)
+        heavy.assert_not_called()
+        hook = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(hook["permissionDecision"], "deny")
+        reason = hook["permissionDecisionReason"]
+        self.assertTrue(
+            reason.startswith(
+                "PGG-REMOTE-EXECUTION-UNBOUND: This invocation did not send a push."
+            )
+        )
+        refusal = reason.index("do not retry through this unbound carrier")
+        target = reason.index("authorized execution context on the target machine")
+        verified = reason.index("verify the actual host, session, and repository there")
+        preview = reason.index("--target-local-push --dry-run")
+        self.assertLess(refusal, target)
+        self.assertLess(target, verified)
+        self.assertLess(verified, preview)
+        self.assertIn(
+            "NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH", reason
+        )
+        self.assertIn("A successful dry-run is not permission to push", reason)
+
     def test_field_orders_and_line_endings(self):
         g = self.gate
         for identifier in g._ScannerRefusalDenied._IDS:
@@ -96,6 +128,44 @@ class TestRefusalDiagnostics(unittest.TestCase):
                         )
                         self.assertEqual(g._format_scanner_refusal(exc),
                             f" Scanner diagnostic: id={identifier}.{guidance}")
+
+    def test_range_refusal_explains_verified_failure_without_exposing_raw_input(self):
+        g = self.gate
+        for reason, remedy in (
+            ("remote-binding", "configured push destination"),
+            ("remote-ref-type", "receiver ref types and peeled tags"),
+            ("object-format", "repository object format"),
+            ("graft-overlay", "ordinary complete Git history"),
+            ("source", "exact local source commit"),
+            ("selection-child", "local Git history read"),
+            ("tag-destination-exists", "tag destination and receiver state"),
+        ):
+            for ordering in (f"phase=selection reason={reason}", f"reason={reason} phase=selection"):
+                with self.subTest(reason=reason, ordering=ordering):
+                    exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                        f"publication-safety: refusing id=PS-MSG-RANGE {ordering}")
+                    self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                    self.assertIn(f"Range reason: {reason}.", g._format_scanner_refusal(exc))
+                    self.assertIn(remedy, g._format_scanner_refusal(exc))
+        for fields in ("phase=selection reason=uncatalogued-private-token",
+                       "phase=reader reason=remote-binding"):
+            exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                f"publication-safety: refusing id=PS-MSG-RANGE {fields}")
+            self.assertEqual(g._format_scanner_refusal(exc), " Scanner diagnostic: id=PS-MSG-RANGE.")
+
+    def test_long_line_refusal_explains_incomplete_scan_without_widening_details(self):
+        g = self.gate
+        for phase, expected in (
+            ("limit", " A historical line exceeds the scanner's current size limit."
+                      " The content check is incomplete; this is not a leak finding."),
+            ("reader", ""),
+        ):
+            with self.subTest(phase=phase):
+                exc = g._ScannerRefusalDenied("PGG-SCAN-REFUSAL",
+                    f"publication-safety: refusing id=PS-MSG-LIMIT phase={phase} reason=line-bytes")
+                self.assertEqual(exc.failure_id, "PGG-SCAN-REFUSAL")
+                self.assertEqual(g._format_scanner_refusal(exc),
+                                 " Scanner diagnostic: id=PS-MSG-LIMIT." + expected)
 
     def test_redaction_and_unknown_ids(self):
         g = self.gate

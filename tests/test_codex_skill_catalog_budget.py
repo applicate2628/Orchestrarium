@@ -7,6 +7,7 @@ evidence remains unverified. The live test requires explicit authorization.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import runpy
 import subprocess
@@ -489,6 +490,9 @@ def test_main_runtime_policy_warns_on_shortening_and_fails_closed(
     repo_skills = tmp_path / "repo-skills"
     _write_skill(repo_skills, "alpha", "alpha description")
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC", "1")
     module = _module()
     runtime_globals = module["main"].__globals__
     original_which = runtime_globals["shutil"].which
@@ -650,16 +654,267 @@ def test_warn_band_is_inclusive_and_non_failing(tmp_path: Path) -> None:
 # --- Ownership attribution --------------------------------------------------
 
 
+def _write_provider_receipt(profile: Path, members: list[Path], *, provider: str = "codex") -> None:
+    codec = _module()["ownership"]
+    paths = {p.relative_to(profile).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in members}
+    home = profile / ".codex"
+    home.mkdir(exist_ok=True)
+    (home / codec.RECEIPT_NAME).write_bytes(codec.encode_record(paths, provider, "global"))
+
+
+def test_canonical_only_and_mixed_catalogs_use_exact_installed_members(tmp_path: Path) -> None:
+    source, canonical, home = tmp_path / "source", tmp_path / ".agents" / "skills", tmp_path / ".codex"
+    _write_skill(source, "review-loop", "pack review")
+    member = _write_skill(canonical, "review-loop", "pack review")
+    _write_provider_receipt(tmp_path, [member])
+    _write_skill(canonical, "personal", "foreign skill")
+    result = _run("--codex-home", str(home), "--agents-skills-home", str(canonical),
+                  "--repo-skills", str(source), "--context-window", "272000")
+    assert result.returncode == 0 and "RESULT: ESTIMATE" in result.stdout
+    assert "pack             :    1 entries" in result.stdout
+    assert "Total: 2 entries" in result.stdout
+
+    duplicate_name = _write_skill(home / "skills", "review-loop", "personal, same directory name")
+    personal = _write_skill(home / "skills", "legacy-personal", "user content")
+    entries = _module()["discover_entries"](home, canonical, source)
+    assert {e.path: e.group for e in entries} == {
+        member: "pack", canonical / "personal" / "SKILL.md": "cross-tool",
+        duplicate_name: "other-codex-home", personal: "other-codex-home",
+    }
+
+
+def _saved_audit(profile: Path, source: Path, rendered: str, *, config: Path | None = None,
+                 live: bool = True, during_discovery=None, before_parse=None, during=None) -> tuple[int, str]:
+    """Exercise the normal CLI selection with a captured frame, never a subprocess."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    m = _module()
+    discover = m["discover_entries"]
+    def discover_fixture(*args):
+        entries = discover(*args)
+        if during_discovery is not None:
+            during_discovery()
+        return entries
+
+    def saved(_exe, ref, binding):
+        assert live
+        if before_parse is not None:
+            before_parse()
+        observation = m["parse_runtime_prompt_input"](rendered, ref, binding)
+        if during is not None:
+            during()
+        return observation
+
+    console = StringIO()
+    env = {"CODEX_HOME": str(config or profile / ".codex"), "HOME": str(profile),
+           "USERPROFILE": str(profile), "ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC": "1" if live else "0"}
+    with (patch.dict(os.environ, env),
+          patch.dict(m["main"].__globals__, {"DEFAULT_REPO_SKILLS": source, "observe_runtime_catalog": saved,
+                                                "discover_entries": discover_fixture}),
+          patch.object(m["shutil"], "which", return_value="fixture", side_effect=None if live else
+                       AssertionError("offline estimate resolved an executable")),
+          patch("subprocess.Popen", side_effect=AssertionError("process launch forbidden")),
+          redirect_stdout(console)):
+        code = m["main"]([])
+    return code, console.getvalue()
+
+
+def test_runtime_selection_uses_saved_observation_without_calling_codex(tmp_path: Path) -> None:
+    source, canonical, home = tmp_path / "source", tmp_path / ".agents" / "skills", tmp_path / ".codex"
+    _write_skill(source, "review-loop", "pack review")
+    member = _write_skill(canonical, "review-loop", "pack review")
+    _write_provider_receipt(tmp_path, [member])
+    rendered = _prompt_input(_skills_text(canonical, [("review-loop", "pack review")]))
+    assert "RESULT: ESTIMATE" in _saved_audit(tmp_path, source, rendered, live=False)[1]
+    personal = _write_skill(home / "skills", "my-skill", "mine")
+    assert "RESULT: ESTIMATE" in _saved_audit(tmp_path, source, rendered, live=False)[1]
+    absent = _prompt_input(_skills_text(personal.parent.parent, [("my-skill", "mine")]))
+    assert "PASS: CATALOG-COMPLETE" in _saved_audit(tmp_path, source, rendered)[1]
+    assert "FAIL: CATALOG-PACK-IDENTITY-OMITTED" in _saved_audit(tmp_path, source, absent)[1]
+    def change():
+        member.write_text(member.read_text(encoding="utf-8") + "drift", encoding="utf-8")
+    assert "FAIL: CATALOG-RUNTIME-BINDING" in _saved_audit(tmp_path, source, absent, during=change)[1]
+    assert "FAIL: CATALOG-RUNTIME-BINDING" in _saved_audit(tmp_path, source, rendered)[1]
+
+
+def test_runtime_cannot_shrink_the_original_expected_source_set(tmp_path: Path) -> None:
+    source, canonical = tmp_path / "source", tmp_path / ".agents/skills"
+    members = []
+    for name in ("alpha", "beta"):
+        _write_skill(source, name, name)
+        members.append(_write_skill(canonical, name, name))
+    _write_provider_receipt(tmp_path, members)
+    only_alpha = _prompt_input(_skills_text(canonical, [("alpha", "alpha")]))
+    def move_beta():
+        (source / "beta").rename(tmp_path / "retained-beta")
+    code, output = _saved_audit(tmp_path, source, only_alpha, before_parse=move_beta)
+    assert code == 1 and "FAIL: CATALOG-RUNTIME-BINDING" in output
+
+
+def test_one_source_snapshot_covers_installed_discovery_and_runtime(tmp_path: Path) -> None:
+    for change in ("removed", "renamed"):
+        profile = tmp_path / change
+        source, canonical = profile / "source", profile / ".agents/skills"
+        members = []
+        for name in ("alpha", "beta"):
+            _write_skill(source, name, name)
+            members.append(_write_skill(canonical, name, name))
+        rows = [("alpha", "alpha")]
+        if change == "renamed":
+            members[1].write_text(members[1].read_text(encoding="utf-8").replace(
+                "name: beta", "name: replacement"), encoding="utf-8")
+            rows.append(("replacement", "beta"))
+        _write_provider_receipt(profile, members)
+        frame = _skills_text(canonical, rows).replace("r0/replacement/", "r0/beta/")
+        def change_source():
+            if change == "removed":
+                (source / "beta").rename(profile / "retained-beta")
+            else:
+                (source / "beta/SKILL.md").write_bytes(members[1].read_bytes())
+        code, output = _saved_audit(profile, source, _prompt_input(frame), during_discovery=change_source)
+        assert code == 1 and "FAIL: CATALOG-RUNTIME-BINDING" in output, change
+
+
+def test_unresolved_profile_is_not_evidence_that_a_catalog_is_absent(tmp_path: Path) -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    profile, conflicting = tmp_path / "profile", tmp_path / "other"
+    conflicting.mkdir()
+    canonical = profile / ".agents/skills"
+    source = tmp_path / "source"
+    _write_skill(source, "alpha", "alpha")
+    _write_provider_receipt(profile, [_write_skill(canonical, "alpha", "alpha")])
+    m = _module()
+    scope = {"DEFAULT_REPO_SKILLS": source}
+    if os.name != "nt":
+        # The production selector's disagreement rule is Windows-specific.
+        def unresolved():
+            raise ValueError("E_GLOBAL_HOME_AMBIGUOUS")
+        scope["_global_home"] = unresolved
+    env = {"USERPROFILE": str(profile), "HOME": str(conflicting),
+           "CODEX_HOME": str(profile / ".codex"), "ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC": "0"}
+    def audit(expected_code=0):
+        out = StringIO()
+        with (patch.dict(os.environ, env), patch.dict(m["main"].__globals__, scope),
+              patch.object(m["shutil"], "which", side_effect=AssertionError("offline")),
+              patch("subprocess.Popen", side_effect=AssertionError("offline")),
+              redirect_stdout(out)):
+            assert m["main"]([]) == expected_code
+        return out.getvalue()
+    unknown = audit()
+    assert "RESULT: UNVERIFIED" in unknown and "RESULT: SKIP" not in unknown
+    _write_skill(profile / ".codex/skills", "user-only", "mine")
+    partial = audit()
+    assert "RESULT: ESTIMATE" in partial and "UNVERIFIED: canonical" in partial
+    assert "Total: 1 entries" in partial and "pack             :    0 entries" in partial
+    env["ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC"] = "1"
+    assert "RESULT: UNVERIFIED" in audit(1)  # explicit live request, no proof and no launch
+
+
+def test_unrelated_codex_home_preserves_the_canonical_profile_witness(tmp_path: Path) -> None:
+    source, canonical = tmp_path / "source", tmp_path / ".agents" / "skills"
+    _write_skill(source, "review-loop", "pack")
+    member = _write_skill(canonical, "review-loop", "pack")
+    _write_provider_receipt(tmp_path, [member])
+    rendered = _prompt_input(_skills_text(canonical, [("review-loop", "pack")]))
+    for other in (tmp_path / "different-profile" / ".codex", tmp_path / ".codex" / "native-config"):
+        personal = _write_skill(other / "skills", "review-loop", "personal copy")
+        entries = _module()["discover_entries"](other, canonical, source)
+        assert {e.path: e.group for e in entries} == {member: "pack", personal: "other-codex-home"}
+        assert "PASS: CATALOG-COMPLETE" in _saved_audit(tmp_path, source, rendered, config=other)[1]
+
+
+def test_a_receipted_legacy_duplicate_cannot_substitute_for_the_canonical_slot(tmp_path: Path) -> None:
+    source, canonical, legacy = tmp_path / "source", tmp_path / ".agents/skills", tmp_path / ".codex/skills"
+    _write_skill(source, "alpha", "pack")
+    new = _write_skill(canonical, "alpha", "pack")
+    old = _write_skill(legacy, "alpha", "old")
+    _write_provider_receipt(tmp_path, [new, old])
+    rendered_old = _prompt_input(_skills_text(legacy, [("alpha", "old")]))
+    assert "FAIL: CATALOG-PACK-IDENTITY-OMITTED" in _saved_audit(tmp_path, source, rendered_old)[1]
+    m = _module()
+    known, _ = m["_catalog_ownership"](legacy.parent, canonical, {"alpha"})
+    new.write_text("changed", encoding="utf-8")
+    assert "FAIL: CATALOG-RUNTIME-BINDING" in _saved_audit(tmp_path, source, rendered_old)[1]
+    # A changed file between the ownership check and metadata read is not pack-owned.
+    entries = m["discover_entries"](legacy.parent, canonical, source, known)
+    assert next(e for e in entries if e.path == new).group == "cross-tool"
+    _write_provider_receipt(tmp_path, [old])
+    assert "PASS: CATALOG-COMPLETE" in _saved_audit(tmp_path, source, rendered_old)[1]
+
+
+def test_unproven_paths_are_visible_but_not_pack_owned(tmp_path: Path) -> None:
+    source, canonical, home = tmp_path / "source", tmp_path / ".agents" / "skills", tmp_path / ".codex"
+    _write_skill(source, "review-loop", "pack review")
+    member = _write_skill(canonical, "review-loop", "pack review")
+    m = _module()
+
+    def groups(root):
+        return {entry.path: entry.group for entry in m["discover_entries"](home, root, source)}
+
+    assert groups(canonical) == {member: "cross-tool"}  # no ownership receipt
+    _write_provider_receipt(tmp_path, [], provider="claude")
+    assert groups(canonical) == {member: "cross-tool"}  # different client
+    _write_provider_receipt(tmp_path, [member])
+    custom = tmp_path / "alternate"
+    copy = _write_skill(custom, "review-loop", "pack review")
+    assert groups(custom) == {copy: "cross-tool"}  # equal bytes at a different explicit root
+    member.write_text(member.read_text(encoding="utf-8") + "modified", encoding="utf-8")
+    assert groups(canonical) == {member: "cross-tool"}  # correct name, wrong installed bytes
+
+
+def _directory_alias(target: Path, link: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_aliases_do_not_duplicate_files_or_grant_ownership(tmp_path: Path) -> None:
+    source, canonical, home = tmp_path / "source", tmp_path / ".agents" / "skills", tmp_path / ".codex"
+    _write_skill(source, "review-loop", "pack review")
+    member = _write_skill(canonical, "review-loop", "pack review")
+    _write_provider_receipt(tmp_path, [member])
+    _directory_alias(canonical, home / "skills")
+    discover = _module()["discover_entries"]
+    entries = discover(home, canonical, source)
+    assert len(entries) == 1 and entries[0].group == "pack"
+    other = tmp_path / "foreign"
+    _write_skill(other, "review-loop", "pack review")
+    member.parent.rename(tmp_path / "original")
+    _directory_alias(other / "review-loop", member.parent)
+    assert not any(e.group == "pack" for e in discover(home, canonical, source))
+
+
+def test_receipt_through_foreign_provider_root_cannot_claim_profile_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    local, foreign = tmp_path / "A", tmp_path / "B"
+    _write_skill(source, "review-loop", "same")
+    leaf = _write_skill(local / ".agents/skills", "review-loop", "same")
+    other = _write_skill(foreign / ".agents/skills", "review-loop", "same")
+    _write_provider_receipt(foreign, [other])
+    _directory_alias(foreign / ".codex", local / ".codex")
+    result = _module()["discover_entries"](local / ".codex", local / ".agents/skills", source)
+    assert {e.path: e.group for e in result} == {leaf: "cross-tool"}
+
+
 def test_ownership_attribution_separates_pack_from_external(tmp_path: Path) -> None:
-    codex_home = tmp_path / "codex_home"
+    codex_home = tmp_path / ".codex"
     skills_root = codex_home / "skills"
     repo_skills = tmp_path / "repo_skills"
     repo_skills.mkdir(parents=True)
     agents_skills = tmp_path / "agents_skills"
 
-    # Pack-owned: name matches something under repo_skills.
+    # The selected Codex receipt covers this exact legacy path and content.
     _write_skill(repo_skills, "owned-skill", "pack description")
-    _write_skill(skills_root, "owned-skill", "pack description")
+    member = _write_skill(skills_root, "owned-skill", "pack description")
+    _write_provider_receipt(tmp_path, [member])
 
     # Personal/marketplace skill installed under CODEX_HOME but NOT shipped by
     # the pack -- must be attributed as "other-codex-home", not "pack".
@@ -794,7 +1049,7 @@ def test_pack_own_skill_set_produces_estimate(tmp_path: Path) -> None:
 
 def test_live_installed_environment_when_present_stays_quiet() -> None:
     """Optional live check: when this machine has an actual installed Codex
-    catalog (CODEX_HOME/skills exists), run the real validator against it and
+    catalog (canonical or legacy skills exist), run the real validator against it and
     confirm production stays quiet -- the "confirm it stays quiet on the real
     one" half of fail-first verification, using genuine installed data instead
     of a synthetic stand-in. Skips when no live install is present (that is an
@@ -802,9 +1057,9 @@ def test_live_installed_environment_when_present_stays_quiet() -> None:
     if os.environ.get("ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC") != "1":
         pytest.skip("live Codex diagnostic requires explicit authorization and opt-in")
     home = Path.home()
-    codex_home = home / ".codex" if (home / ".codex" / "skills").is_dir() else None
-    if codex_home is None:
-        pytest.skip("no live ~/.codex/skills install on this machine")
+    codex_home = Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
+    if not (codex_home / "skills").is_dir() and not (home / ".agents" / "skills").is_dir():
+        pytest.skip("neither a canonical nor a legacy skill catalog is installed")
 
     result = _run(
         "--codex-home", str(codex_home),

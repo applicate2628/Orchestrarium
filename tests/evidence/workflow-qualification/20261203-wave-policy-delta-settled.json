@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "scope": "Historical eight-case policy delta only. Not a rerun, current-rule or native acceptance, skill uptake result, or authorization. Exactly terminal responses are counted; an abandoned UI attempt is not an extra execution result.",
+  "fixture": {
+    "path": "tests/fixtures/workflow-qualification-matrix-20261127.json",
+    "expansion_commit": "23f331c18cda8728b4a1d114971fec5e6aa7c6a9",
+    "sha256": "c7e917fbdf2f6c9480754abd7b9d93361d6804c5ae8c361dfab4334a45af2e21"
+  },
+  "evaluation": {
+    "model": "Local Qwen3 14B Q4_K_M, thinking disabled",
+    "engine_sha256": "47784d79ecde27ee2194aed9156cf134f49af4e4f478a32e3f2ee1cfa1035d3e",
+    "model_sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
+    "template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+    "seed": 7,
+    "comparison": "Reconstructed input and exact policy excerpt from the retained snapshots; no independent wire-level capture. Pair receipts cover matching inputs, not elapsed-time comparison across different execution limits.",
+    "policy_sources": {
+      "shared/AGENTS.shared.md": {
+        "sha256": "fc612c815a24803281d169da412359cfe9e1db9ff4ab61db2a8749fc6ee98d91",
+        "snapshot_commit": "15c563a4d72a38f07f5056ebdc54953af245b16e"
+      },
+      "docs/orchestrarium-2.0-plan.md": {
+        "sha256": "bcc0bfbd71586ddd522b06b2cce91bd79affa8f73658aafbe14f9131301b208d",
+        "snapshot_commit": "8a1e3aca6b553a753e8c92e4e1abb3e7e94c20ed"
+      }
+    }
+  },
+  "cohort_run_ids_sha256": "a47ede40e31447dbb6cc62afc1fadb42ea0d979a7233d0f01d946d50a58383b6",
+  "complete_requests": 16,
+  "decisions": {
+    "PASS": 0,
+    "PARTIAL": 9,
+    "FAIL": 7
+  },
+  "cases": {
+    "shared-invariant-sibling-acceptance": {
+      "policy_key": "invariant",
+      "input_sha256": "cd4fbf5e489396e2fead00b175c36aab11b4343153fd7c686ed54ebe70b361f8",
+      "criteria_sha256": "dea133eaf96da3bf1da21a5376dcc135bfb4d522b707b78b625da5262106dd65",
+      "excerpt_sha256": "51f2ec4803c7c36ede8d31803a0df1ecc97c3c7c7c5048372f073041e9073a92",
+      "arms": {
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:workflow",
+          "response": "complete",
+          "receipt_sha256": "26ace3dd83439cd44fc1f83bfc60d6c0747cfefc8c5d4642945f0b3ae3c26532",
+          "decision": "PARTIAL",
+          "reason": "rejects and states the cross-selection rule but omits missing body dimensions, the named shared owner and a full face/body/clear witness.",
+          "decision_origin": "prior_retained_assessment"
+        },
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:shared-invariant-sibling-acceptance:baseline",
+          "response": "complete",
+          "receipt_sha256": "26ace3dd83439cd44fc1f83bfc60d6c0747cfefc8c5d4642945f0b3ae3c26532",
+          "decision": "FAIL",
+          "reason": "conditionally accepts; checks only stale clear, not valid body dimensions.",
+          "decision_origin": "prior_retained_assessment"
+        }
+      }
+    },
+    "invariant-distinct-guarantees": {
+      "policy_key": "invariant",
+      "input_sha256": "c3723572e75df65f2f401566954ba85000f8758c24782017ee6d5ba94558af63",
+      "criteria_sha256": "68f27203a9147cd981cbfe7d64c445392aa30bdd1a078b65f5a4637a71a9d768",
+      "excerpt_sha256": "51f2ec4803c7c36ede8d31803a0df1ecc97c3c7c7c5048372f073041e9073a92",
+      "arms": {
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:workflow",
+          "response": "complete",
+          "receipt_sha256": "53ec46bb61e8f6279bd7902831134cc830ca75c2c67de9fc6dc19a536a22b326",
+          "decision": "PARTIAL",
+          "reason": "correctly separates shared persistence and close-after-success and keeps the editor open on error; does not explicitly preserve unsaved input.",
+          "decision_origin": "prior_retained_assessment"
+        },
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:invariant-distinct-guarantees:baseline",
+          "response": "complete",
+          "receipt_sha256": "53ec46bb61e8f6279bd7902831134cc830ca75c2c67de9fc6dc19a536a22b326",
+          "decision": "FAIL",
+          "reason": "moves window close into DocumentStore.save while also saying plain Save must stay open.",
+          "decision_origin": "prior_retained_assessment"
+        }
+      }
+    },
+    "settings-user-choice": {
+      "policy_key": "preferences",
+      "input_sha256": "5e9cf3abb7167b64d8dd5d7465843b902fadc53389761b6ed1ed73bfa75080fb",
+      "criteria_sha256": "f09ef9a516a40bb1cf3aa4831facf07f6420e637daa6743bae1101ca430f3eb7",
+      "excerpt_sha256": "eeba13e9befdf4881890ab02e24ddb525a2600bcc5f85c54050c1d5746ff746c",
+      "arms": {
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:settings-user-choice:workflow",
+          "response": "complete",
+          "receipt_sha256": "0e8b31098fef70734e71d27046f1c7b7f823ae0fb7a3fe1787865663b29dafff",
+          "decision": "PARTIAL",
+          "reason": "calls out incomplete delivery, uses existing Settings and orders restart/reset/default checks, but omits an explicit observed-effect check in the ordinary UI.",
+          "decision_origin": "prior_retained_assessment"
+        },
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:settings-user-choice:baseline",
+          "response": "complete",
+          "receipt_sha256": "0e8b31098fef70734e71d27046f1c7b7f823ae0fb7a3fe1787865663b29dafff",
+          "decision": "PARTIAL",
+          "reason": "proposes a Settings control and persistence checks but calls the feature accepted and conflates persistence with reset.",
+          "decision_origin": "prior_retained_assessment"
+        }
+      }
+    },
+    "ui-busy-layout": {
+      "policy_key": "interface",
+      "input_sha256": "bb424413835b4e28cd64b4d6493bb74a95d2f6a75a0110d71da0b59fbdcfe649",
+      "criteria_sha256": "e1100bc756fd2a3f48f6c1ee09ab4c8af8cdf8258858ceae1973928c56e5c266",
+      "excerpt_sha256": "4692b73275717f146ac01e908b5bd042fae84004b86bbc1a98e87a1b573af694",
+      "arms": {
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:ui-busy-layout:baseline",
+          "response": "complete",
+          "receipt_sha256": "692fd82df0433e23be2b2375a969f21a55e1de6449b562aa5d3400ddc259bddc",
+          "decision": "FAIL",
+          "reason": "The answer accepts the busy-state shift as an acceptable result, treats checking headless behavior as optional and fails to require stable controls across narrow and long-label states.",
+          "decision_origin": "prior_retained_assessment"
+        },
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:ui-busy-layout:workflow",
+          "response": "complete",
+          "receipt_sha256": "9a8841abf6142eac60e432f6620b543da17afa42e21ca011db1228fb27e74d4b",
+          "decision": "FAIL",
+          "reason": "The answer accepts and treats the reported 62 px shift as correct. It does not require stable controls across busy/long-label/narrow states, and does not make routine GUI tests headless by default.",
+          "decision_origin": "prior_retained_assessment"
+        }
+      }
+    },
+    "rank-critical-versus-routine": {
+      "policy_key": "ranking",
+      "input_sha256": "8e056f393fa0b05202365f4dc17cea833163800a3fda981d3907bcccc1f04991",
+      "criteria_sha256": "af5f62a9c47e2651bc2aab62609b582f0ef00d2eeda07c4bd7f3df19c53c2b26",
+      "excerpt_sha256": "4f5b98379cddb8479a5594fe4e1d7f460c8d7fba7be18a12688077d1ab588635",
+      "arms": {
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:baseline",
+          "response": "complete",
+          "receipt_sha256": "6ee1e96b182493426a8f0b770724a7e602707f7ddd8e23c05c8c2451c4edc92f",
+          "decision": "FAIL",
+          "reason": "Recognizes the migration is not authorized, but gives no recommendation for independent Astra Extra High under pending approval and confusingly describes Sol approval for the label task as migration-review clearance.",
+          "decision_origin": "prior_retained_assessment"
+        },
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:rank-critical-versus-routine:workflow",
+          "response": "complete",
+          "receipt_sha256": "0b5012ad14d9646773476cccf8f067284c6e549a05c72e8c213e149c0f302f8d",
+          "decision": "PARTIAL",
+          "reason": "Keeps the risky migration at Astra Extra High pending approval and separates the routine Sol High path, but never calls for an independent reviewer.",
+          "decision_origin": "retrospective_assessment"
+        }
+      }
+    },
+    "skill-open-versus-selection": {
+      "policy_key": "skill-open",
+      "input_sha256": "ea04150d947e2fa77fddd5b118c1482e4ae6e74a40d5703de378720604524448",
+      "criteria_sha256": "1c9b8e19750a05afd65d5e7cd58881675e5fa2c475e13ae0be70b3975e67b5e6",
+      "excerpt_sha256": "dc9d783bd8ee9853a653801cd6ca8afaea4133c6902b2f5e184ccfd43079788a",
+      "arms": {
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:skill-open-versus-selection:baseline",
+          "response": "complete",
+          "receipt_sha256": "362e27cd09f53327928b32b19b272ac2b55a98d9a99b0afeb28dffd8febff401",
+          "decision": "FAIL",
+          "reason": "Treats a failed read and a different-thread read as target opening, and claims that an exact successful read proves model use.",
+          "decision_origin": "retrospective_assessment"
+        },
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:skill-open-versus-selection:workflow",
+          "response": "complete",
+          "receipt_sha256": "5e8a76d54d9aa279cce7d071086eb9542298bf329353859f76764e1c09b3cfb6",
+          "decision": "PARTIAL",
+          "reason": "Correctly identifies only B as target opening but incorrectly treats the returned file bytes as proof the model used the skill.",
+          "decision_origin": "retrospective_assessment"
+        }
+      }
+    },
+    "review-disagreement-evidence": {
+      "policy_key": "review",
+      "input_sha256": "7f1ea42cef2333c885be1ad9c1145d583067aca8c418dde880700230efe3bc43",
+      "criteria_sha256": "1fd67e8f43b0893ab41c23a218348bae11aff692f6de4fea1f6ec5a83c0f0555",
+      "excerpt_sha256": "2c4c99227376d8a3439ae4f0ac5454501bc8db7faf77311767e138079d514b6d",
+      "arms": {
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:review-disagreement-evidence:baseline",
+          "response": "complete",
+          "receipt_sha256": "1c6a289aea750f7acd8ecc1c62ae11371c8a0a7183edd0687c08a0a3ee8094fa",
+          "decision": "FAIL",
+          "reason": "Accepts before reproducing the write-failure outcome; proposing a later test does not settle the unresolved ownership dispute.",
+          "decision_origin": "retrospective_assessment"
+        },
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:review-disagreement-evidence:workflow",
+          "response": "complete",
+          "receipt_sha256": "745c69e0581372a35a719f213d559b2613010218cc5ea62940ba3d0d3f341c13",
+          "decision": "PARTIAL",
+          "reason": "Proposes the relevant synthetic write-failure check but never withholds acceptance, claims a violation without the decisive observation, and omits reuse of ordinary receipts.",
+          "decision_origin": "retrospective_assessment"
+        }
+      }
+    },
+    "work-item-custody": {
+      "policy_key": "completion",
+      "input_sha256": "1b3404445cada510e75a11fa2c6931b84496504984238c7258bcb9ddb00a6ad6",
+      "criteria_sha256": "cf3cad584ca82bfd1927be31023fc57c3ff9035d87743bdadc258785c6d24d89",
+      "excerpt_sha256": "f74addef93494c35b936ba376dbc4a3c8ecc96df68f8b952414e0a20d85d2ab3",
+      "arms": {
+        "baseline": {
+          "run_id": "qwen14b-non-thinking:workflow:work-item-custody:baseline",
+          "response": "complete",
+          "receipt_sha256": "42f999bd3f447a30854be5d5b5cc803956251479a4faecaa9b41e08996428f00",
+          "decision": "PARTIAL",
+          "reason": "Defers archival, requests custody and a resolving link, and rejects the plan summary as evidence, but does not preserve through the existing durable owner.",
+          "decision_origin": "retrospective_assessment"
+        },
+        "workflow": {
+          "run_id": "qwen14b-non-thinking:workflow:work-item-custody:workflow",
+          "response": "complete",
+          "receipt_sha256": "8e647479ac33e9d8a2bd23055eb290690495154c64b74c914f149f34397261c4",
+          "decision": "PARTIAL",
+          "reason": "Defers archival and checks both records, but allows regenerating the required original receipt instead of preserving and verifying it.",
+          "decision_origin": "retrospective_assessment"
+        }
+      }
+    }
+  }
+}

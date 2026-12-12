@@ -1,5 +1,7 @@
 //! Ordered lexical matching shared by publication transports.
 
+pub mod protocol;
+
 use serde::Deserialize;
 use std::error::Error;
 

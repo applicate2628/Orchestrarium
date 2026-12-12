@@ -36,6 +36,7 @@ from enum import (
 )
 from pathlib import (
     Path,
+    PurePosixPath,
 )
 from typing import (
     Callable,
@@ -74,6 +75,10 @@ PROCESS_TIMEOUT_SECONDS = 8.0
 ORACLE_TIMEOUT_SECONDS = 45.0
 SCAN_SNAPSHOT_BYTE_CAP = 1024 * 1024
 SCAN_OUTPUT_BYTE_CAP = 256 * 1024
+# Isolated Python ignores PYTHONDONTWRITEBYTECODE; keep bundled stdlib read-only.
+_SCAN_CHILD_PYTHON_FLAGS = ("-I", "-B", "-c")
+# Executable, flags, bootstrap source, and the Git executable option/value.
+_SCAN_CHILD_ARGUMENTS_OFFSET = 1 + len(_SCAN_CHILD_PYTHON_FLAGS) + 1 + 2
 def _publication_scan_budget_seconds() -> float:
     """Explicit, bounded per-process budget; never changes scan coverage."""
     value = os.environ.get("ORCHE_PUBLICATION_SCAN_SECONDS")
@@ -103,11 +108,31 @@ class _ScannerRefusalDenied(PrRouteDenied):
         **{("PS-MSG-LIMIT", category, "limit"): f" Limit category: {category}."
            for category in (
                "aggregate-message-bytes", "blob-bytes", "blob-count", "blob-path-count",
-               "bytes", "commit-bytes", "count", "destination-ref", "line-bytes",
+               "bytes", "commit-bytes", "count", "destination-ref",
                "message", "path-bytes", "remote-ref-count", "selection-bytes",
                "subject-count", "tag-bytes", "tree-bytes", "tree-cache-bytes", "tree-cache-count",
                "tree-frontier", "tree-visited", "tree-visits",
            )},
+        ("PS-MSG-LIMIT", "line-bytes", "limit"):
+            " A historical line exceeds the scanner's current size limit."
+            " The content check is incomplete; this is not a leak finding.",
+        **{("PS-MSG-RANGE", reason, "selection"): f" Range reason: {reason}. {remedy}"
+           for reasons, remedy in (
+               (("remote", "remote-binding", "destination-remote", "push-destination"),
+                "Recheck that the named remote resolves to the configured push destination."),
+               (("destination", "destination-ref", "tag-destination-exists", "tag-receiver-currentness"),
+                "Recheck the branch or tag destination and receiver state before retrying."),
+               (("source", "native-primary"),
+                "Confirm the exact local source commit and its requested ref update."),
+               (("native-repository", "object-format"),
+                "Verify the selected repository and its repository object format."),
+               (("graft-overlay",),
+                "Use an admitted checkout with ordinary complete Git history."),
+               (("remote-ref-type",),
+                "Verify receiver ref types and peeled tags against local objects."),
+               (("selection-child",),
+                "Check the local Git history read; incomplete selection cannot qualify publication."),
+           ) for reason in reasons},
         ("PS-MSG-COVERAGE", "empty-selection", "coverage"):
             " The verified range contained no new selected coverage; check the source and receiver binding.",
         ("PS-MSG-READ", "coverage-storage", "reader"):
@@ -164,41 +189,85 @@ class _ScannerFindingDenied(PrRouteDenied):
 
 
 @dataclass(frozen=True)
-class _SourceNodeDiagnostic:
-    role: str
+class _SourceCaptureDiagnostic:
+    operation: str
+    role: str | None
     kind: str
     errno: int | None
     winerror: int | None
     cleanup_uncertain: bool
+    changed_fields: tuple[str, ...] = ()
+    component_ordinal: int | None = None
 
     def format(self) -> str:
-        if self.role not in SOURCE_ROLE_ORDER or self.kind not in {
-            "metadata-drift", "os-error", "invalid", "unexpected",
-        }:
+        if type(self.operation) is not str or self.operation not in (
+            "layout", "root-locator", "path-components", "source-node",
+            "interpreter", "root-recheck", "source-closure",
+        ) or type(self.kind) is not str or self.kind not in (
+            "metadata-drift", "directory-identity", "os-error", "invalid", "unexpected",
+        ):
             return ""
+        if self.operation == "source-node":
+            if type(self.role) is not str or self.role not in SOURCE_ROLE_ORDER:
+                return ""
+            role = f" role={self.role}"
+        elif self.role is None:
+            role = ""
+        else:
+            return ""
+        ordinal = self.component_ordinal
+        component = (
+            f" component={ordinal}" if self.operation == "path-components"
+            and type(ordinal) is int and 1 <= ordinal <= _SOURCE_COMPONENT_ORDINAL_LIMIT
+            else ""
+        )
+        changed = ""
+        if type(self.changed_fields) is not tuple:
+            return ""
+        if self.changed_fields:
+            if (self.kind not in ("directory-identity", "metadata-drift")
+                or not all(type(field) is str and field in _DIRECTORY_IDENTITY_FIELDS
+                           for field in self.changed_fields)):
+                return ""
+            fields = ",".join(field for field in _DIRECTORY_IDENTITY_FIELDS if field in self.changed_fields)
+            changed = f" changed={fields}"
         codes = "".join(
             f" {name}={value}" for name, value in (("errno", self.errno), ("winerror", self.winerror))
             if type(value) is int and 0 <= value <= 0xffffffff
         )
+        if type(self.cleanup_uncertain) is not bool:
+            return ""
         cleanup = "uncertain" if self.cleanup_uncertain else "closed"
         return (
-            f" Source detail: operation=source-node role={self.role} kind={self.kind}"
-            f"{codes} cleanup={cleanup}."
+            f" Source detail: operation={self.operation}{role}{component} kind={self.kind}"
+            f"{changed}{codes} cleanup={cleanup}."
         )
 
 
 class _NativeScanProvenanceDenied(PrRouteDenied):
     """Report fixed capture diagnostics, never exception or input text."""
 
-    def __init__(self, step: str, source_detail: _SourceNodeDiagnostic | None = None) -> None:
+    def __init__(self, step: str, source_detail: _SourceCaptureDiagnostic | None = None) -> None:
         super().__init__("PGG-SCAN-PROVENANCE")
         self.step = step
         self.source_detail = source_detail
 
 
+class _NativeHookInventoryQueryDenied(PrRouteDenied):
+    """Identify the failed evidence step without exposing Git's output."""
+
+    def __init__(self) -> None:
+        super().__init__("PGG-NATIVE-CONFIGURATION")
+
+
 def _format_scanner_refusal(exc: PrRouteDenied) -> str:
+    if type(exc) is _NativeHookInventoryQueryDenied:
+        return (
+            " Git could not verify the pre-push hook inventory. The selected Git must support "
+            "the read-only query: git hook list -z --show-scope pre-push."
+        )
     if type(exc) is _NativeScanProvenanceDenied:
-        detail = exc.source_detail.format() if type(exc.source_detail) is _SourceNodeDiagnostic else ""
+        detail = exc.source_detail.format() if type(exc.source_detail) is _SourceCaptureDiagnostic else ""
         return f" Capture step: {exc.step}." + detail
     if type(exc) is _ScannerFindingDenied and exc.sample:
         counts = "; ".join(f"{kind} {category}={count}" for kind, category, count in exc.sample)
@@ -340,7 +409,8 @@ class SourceLayout:
 
 SOURCE_ROLE_ORDER = (
     "gate", "hook_common", "classifier", "posix_helper", "windows_job",
-    "scanner", "publication_review_policy", "linked_runtime_subroots", "receiver_scope", "matcher_wire",
+    "scanner", "publication_review_policy", "linked_runtime_subroots", "private_object_namespace",
+    "receiver_scope", "matcher_wire",
 )
 
 
@@ -356,6 +426,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "universal-hooks/scripts/check-publication-safety.py"),
             ("publication_review_policy", "universal-hooks/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "linked_runtime_subroots.py"),
+            ("private_object_namespace", "private_object_namespace.py"),
             ("receiver_scope", "universal-hooks/scripts/transfer_binding.py"),
             ("matcher_wire", "universal-hooks/scripts/publication_match_wire.py"),
         ),
@@ -371,6 +442,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "src.codex/skills/lead/scripts/check-publication-safety.py"),
             ("publication_review_policy", "src.codex/skills/lead/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "src.codex/skills/lead/scripts/transfer_binding.py"),
             ("matcher_wire", "src.codex/skills/lead/scripts/publication_match_wire.py"),
         ),
@@ -386,6 +458,7 @@ SOURCE_LAYOUTS = (
             ("scanner", "adapters/claude/agents/scripts/check-publication-safety.py"),
             ("publication_review_policy", "adapters/claude/agents/scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "adapters/claude/agents/scripts/transfer_binding.py"),
             ("matcher_wire", "adapters/claude/agents/scripts/publication_match_wire.py"),
         ),
@@ -401,10 +474,17 @@ SOURCE_LAYOUTS = (
             ("scanner", "scripts/check-publication-safety.py"),
             ("publication_review_policy", "scripts/publication_review_policy.py"),
             ("linked_runtime_subroots", "scripts/linked_runtime_subroots.py"),
+            ("private_object_namespace", "scripts/private_object_namespace.py"),
             ("receiver_scope", "scripts/transfer_binding.py"),
             ("matcher_wire", "scripts/publication_match_wire.py"),
         ),
     ),
+)
+
+# The bound follows the declared source layouts, not filesystem input or a size limit.
+_SOURCE_COMPONENT_ORDINAL_LIMIT = max(
+    len({parent for _role, path in layout.role_paths for parent in PurePosixPath(path).parents})
+    for layout in SOURCE_LAYOUTS
 )
 
 
@@ -1498,7 +1578,7 @@ if type(bundle) is not dict or type(bundle.get("payloadVersion")) is not int or 
 native_mode=bundle["payloadVersion"] in (2,3)
 scoped_mode=bundle["payloadVersion"]==3
 exact_object(bundle,(("payloadVersion","sources","review","nativePush","receiverScope") if scoped_mode else ("payloadVersion","sources","review","nativePush")) if native_mode else ("payloadVersion","sources","review"),"payload shape")
-roles=("hook_common","classifier","posix_helper","windows_job","scanner","publication_review_policy","linked_runtime_subroots","receiver_scope","matcher_wire")
+roles=("hook_common","classifier","posix_helper","windows_job","scanner","publication_review_policy","linked_runtime_subroots","private_object_namespace","receiver_scope","matcher_wire")
 encoded_sources=exact_object(bundle["sources"],roles,"source roles")
 sources={}
 for key,value in encoded_sources.items():
@@ -1620,6 +1700,16 @@ git_executable=sys.argv[2]
 scanner_path="<closure>/check-publication-safety.py"
 scanner={"__name__":"__main__","__file__":scanner_path,"__package__":None,"__cached__":None,"__injected_find_machine_paths__":finder,"__injected_git_executable__":git_executable,"__injected_posix_process_group_module__":posix_helper,"__injected_windows_job_module__":windows_job,"__injected_review_policy_snapshot__":snapshot,"__injected_review_repository_observation__":observation,"__injected_review_execution__":"gate-captured-v1"}
 scanner[policy.POLICY_INJECTION_KEY]=policy
+# Bind the existing captured private-storage factory without acquiring scratch here.
+private_name="_orche_private_object_namespace_v1"
+private_namespace=types.ModuleType(private_name)
+private_namespace.__file__="<closure>/private_object_namespace.py"
+sys.modules[private_name]=private_namespace
+exec(compile(sources["private_object_namespace"],private_namespace.__file__,"exec"),private_namespace.__dict__,private_namespace.__dict__)
+stage_owner=getattr(private_namespace,"publication_blob_stage_owner",None)
+if sys.modules.get(private_name) is not private_namespace or private_namespace.__name__!=private_name or private_namespace.__file__!="<closure>/private_object_namespace.py" or not callable(stage_owner):
+    raise RuntimeError("private stage owner contract")
+scanner["__injected_blob_stage_owner__"]=stage_owner
 wire={"__name__":"_orchestrarium_matcher_wire_v1","__file__":"<closure>/publication_match_wire.py"}
 exec(compile(sources["matcher_wire"],wire["__file__"],"exec"),wire,wire)
 scanner["__injected_matcher_wire__"]=wire
@@ -1627,7 +1717,7 @@ if native_mode: scanner["__injected_native_push__"]=native
 if scoped_mode: scanner["__injected_receiver_scope__"]=receiver_scope
 if progress_attempt is not None:
     def verified_completion(phase,completed):
-        if (phase not in ("commits","objects","acquired","traversed","classified")
+        if (phase not in ("commits","objects","range-selection","receiver-objects","acquired","traversed","classified")
             or type(completed) is not int or not 0<completed<=9223372036854775807):
             return
         try:
@@ -1667,7 +1757,12 @@ def _regular_identity(path: Path, *, single_link: bool) -> tuple[int, ...]:
 def _directory_identity(value: os.stat_result) -> tuple[int, ...]:
     if _is_link_or_reparse(value) or not stat.S_ISDIR(value.st_mode):
         raise ValueError("parent-kind")
-    return _stat_identity(value)
+    identity = _stat_identity(value)
+    if os.name == "nt":
+        # Path and handle observations can disagree only on reported
+        # directory size for the same object. Keep all other evidence.
+        return (*identity[:4], 0, identity[5])
+    return identity
 
 
 def _directory_generation(path: Path) -> tuple[int, ...]:
@@ -1798,6 +1893,18 @@ def _open_windows_source(path: Path, *, owned_fds: list[int] | None = None) -> i
     return _open_windows_path(path, directory=False, owned_fds=owned_fds)
 
 
+_DIRECTORY_IDENTITY_FIELDS = ("device", "file-id", "mode", "links", "size", "mtime")
+
+
+class _ScannerDirectoryIdentityMismatch(ValueError):
+    def __init__(self, opened: tuple[int, ...], *path_observations: tuple[int, ...]) -> None:
+        super().__init__("directory-open-identity")
+        self.changed_fields = tuple(
+            field for index, field in enumerate(_DIRECTORY_IDENTITY_FIELDS)
+            if any(opened[index] != observation[index] for observation in path_observations)
+        )
+
+
 class _ScannerDirectoryMetadataDrift(ValueError):
     def __init__(self) -> None:
         super().__init__("directory-open-identity")
@@ -1828,7 +1935,7 @@ def _capture_directory(
             # Only the timestamp may differ, and the stable object ID must exist.
             if os.name == "nt" and path_identity[1] and opened_identity[:-1] == path_identity[:-1]:
                 raise _ScannerDirectoryMetadataDrift()
-            raise ValueError("directory-open-identity")
+            raise _ScannerDirectoryIdentityMismatch(opened_identity, path_identity)
         return fd, opened_identity
     except BaseException as primary:
         traceback = primary.__traceback__
@@ -1972,8 +2079,9 @@ def _observe_root_locator(
         else:
             raise ValueError("root-locator-kind")
         raw_target = os.readlink(logical_root)
+        logical_identity = _stat_identity(value)
     else:
-        _directory_identity(value)
+        logical_identity = _directory_identity(value)
         kind = "directory"
     # Only the selected root is resolved. Fixed descendants are acquired with
     # the ordinary/no-follow owners, so in-component links remain observable.
@@ -1986,7 +2094,7 @@ def _observe_root_locator(
     if _regular_identity(physical_gate, single_link=True) != gate_identity:
         raise ValueError("logical-gate-identity")
     return RootLocatorIdentity(
-        str(gate), str(logical_root), kind, _stat_identity(value), raw_target,
+        str(gate), str(logical_root), kind, logical_identity, raw_target,
         str(physical_root), root_identity, str(physical_gate), gate_identity,
     )
 
@@ -2009,8 +2117,9 @@ def _capture_path_components(
     fds = owned_fds if owned_fds is not None else []
     components: list[PathComponentIdentity] = []
     by_name: dict[str, int] = {}
+    component_ordinal = None
     try:
-        for name, path in _component_paths(trust_root, paths):
+        for component_ordinal, (name, path) in enumerate(_component_paths(trust_root, paths), 1):
             if name == "." or os.name != "posix":
                 fd, identity = _capture_directory(path, owned_fds=fds)
             else:
@@ -2029,11 +2138,16 @@ def _capture_path_components(
                     basename, dir_fd=parent_fd, follow_symlinks=False
                 ))
                 if identity != expected_identity or named_identity != identity:
-                    raise ValueError("directory-open-identity")
+                    raise _ScannerDirectoryIdentityMismatch(identity, expected_identity, named_identity)
             by_name[name] = fd
             components.append(PathComponentIdentity(name, "directory", identity))
         return tuple(fds), tuple(components)
     except BaseException as primary:
+        if component_ordinal is not None and isinstance(primary, Exception):
+            try:
+                primary.publication_gate_source_component_ordinal = component_ordinal
+            except Exception:
+                pass  # An optional diagnostic must not replace the first failure.
         if owned_fds is not None:
             raise
         traceback = primary.__traceback__
@@ -2052,11 +2166,12 @@ def _capture_source_closure() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
     return _capture_source_closure_once()
 
 
-def _source_node_diagnostic(
-    role: str, failure: Exception, descriptor_cleanup_failed: bool,
-) -> _SourceNodeDiagnostic:
+def _source_capture_diagnostic(
+    operation: str, role: str | None, failure: Exception, descriptor_cleanup_failed: bool,
+) -> _SourceCaptureDiagnostic:
     kind = (
-        "metadata-drift" if isinstance(failure, _ScannerDirectoryMetadataDrift)
+        "metadata-drift" if type(failure) is _ScannerDirectoryMetadataDrift
+        else "directory-identity" if type(failure) is _ScannerDirectoryIdentityMismatch
         else "os-error" if isinstance(failure, OSError)
         else "invalid" if isinstance(failure, ValueError)
         else "unexpected"
@@ -2071,37 +2186,55 @@ def _source_node_diagnostic(
         winerror = failure.errno
     elif isinstance(failure, OSError):
         errno, winerror = failure.errno, getattr(failure, "winerror", None)
-    return _SourceNodeDiagnostic(role, kind, errno, winerror, uncertain_cleanup)
+    changed_fields = (
+        failure.changed_fields if type(failure) is _ScannerDirectoryIdentityMismatch
+        else ("mtime",) if type(failure) is _ScannerDirectoryMetadataDrift else ()
+    )
+    component_ordinal = (
+        getattr(failure, "publication_gate_source_component_ordinal", None)
+        if operation == "path-components" else None
+    )
+    return _SourceCaptureDiagnostic(
+        operation, role, kind, errno, winerror, uncertain_cleanup, changed_fields, component_ordinal,
+    )
 
 
 def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClosure]:
-    gate = Path(os.path.abspath(__file__))
-    layout, logical_root = _layout_for_gate(gate)
-    locator = _observe_root_locator(gate, layout, logical_root)
-    trust_root_path = Path(locator.physical_root)
-    paths = tuple((role, trust_root_path / name) for role, name in layout.role_paths)
     fds: list[int] = []
     nodes: list[SourceNode] = []
+    operation = "layout"
     capture_role: str | None = None
     try:
+        gate = Path(os.path.abspath(__file__))
+        layout, logical_root = _layout_for_gate(gate)
+        operation = "root-locator"
+        locator = _observe_root_locator(gate, layout, logical_root)
+        trust_root_path = Path(locator.physical_root)
+        paths = tuple((role, trust_root_path / name) for role, name in layout.role_paths)
+        operation = "path-components"
         component_paths = tuple(path for _role, path in paths)
         component_fds, components = _capture_path_components(
             trust_root_path, component_paths, owned_fds=fds
         )
+        operation = "source-node"
         for role, path in paths:
             capture_role = role
             fd, node = _capture_source_node(path, role, owned_fds=fds)
             capture_role = None
             nodes.append(node)
+        operation = "source-closure"
         bootstrap_digest = hashlib.sha256(_SCAN_BOOTSTRAP.encode("utf-8")).hexdigest()
+        operation = "interpreter"
         interpreter_identity = _interpreter_identity()
         _capture_interpreter_handle(interpreter_identity, owned_fds=fds)
+        operation = "root-recheck"
         if (
             components[0].identity != locator.physical_root_identity
             or nodes[0].file_identity != locator.gate_identity
             or _observe_root_locator(gate, layout, logical_root) != locator
         ):
             raise ValueError("root-locator-capture-drift")
+        operation = "source-closure"
         digest_owner = hashlib.sha256(b"publication-safety-closure-v3\0")
         digest_owner.update(layout.name.encode("ascii") + b"\0")
         digest_owner.update(json.dumps(
@@ -2124,10 +2257,10 @@ def _capture_source_closure_once() -> tuple[tuple[int, ...], CanonicalSourceClos
     except BaseException as primary:
         traceback = primary.__traceback__
         cleanup_failures = _close_owned_descriptors(fds)
-        if capture_role is not None and isinstance(primary, Exception):
+        if isinstance(primary, Exception):
             try:
-                primary.publication_gate_source_detail = _source_node_diagnostic(
-                    capture_role, primary, bool(cleanup_failures),
+                primary.publication_gate_source_detail = _source_capture_diagnostic(
+                    operation, capture_role, primary, bool(cleanup_failures),
                 )
             except Exception:
                 # Best-effort diagnosis must not replace the original failure.
@@ -2979,7 +3112,7 @@ def _announce_scan_threshold(elapsed: float, report) -> None:
 class _ScanProgressFrames:
     """Split private attempt-bound progress frames from ordinary stderr."""
     _MAX_DIGITS = 19
-    _PHASES = (b"commits", b"objects", b"acquired", b"traversed", b"classified")
+    _PHASES = (b"commits", b"objects", b"range-selection", b"receiver-objects", b"acquired", b"traversed", b"classified")
     _MAX_PAYLOAD = max(map(len, _PHASES)) + 1 + _MAX_DIGITS
 
     def __init__(self, attempt: str, *, on_advance=None) -> None:
@@ -3097,7 +3230,7 @@ def _run_snapshot_child(
         if quiet_deadline is not None and observed_at < quiet_deadline:
             quiet_deadline = observed_at + interval
 
-    args = pending.exact_argv[6:]
+    args = pending.exact_argv[_SCAN_CHILD_ARGUMENTS_OFFSET:]
     native_scan = (("--native-push",) if isinstance(pending.binding, NativePushScanBinding) else
                    ("--range", pending.binding.remote, pending.binding.destination,
                     "--range-source", pending.binding.source_oid))
@@ -3530,7 +3663,7 @@ def _run_authoritative_scan(
         if native is not None:
             scan_arguments = ("--gate-progress-attempt", attempt_id, *scan_arguments)
         argv = (
-            interpreter_before.absolute_resolved_path, "-I", "-c", _SCAN_BOOTSTRAP,
+            interpreter_before.absolute_resolved_path, *_SCAN_CHILD_PYTHON_FLAGS, _SCAN_BOOTSTRAP,
             "--gate-git-executable", git_exe,
             *scan_arguments,
         )
@@ -3841,12 +3974,17 @@ def _resolve_generic_scan_binding(
     )
 
 
+def _native_git_callback_command(interpreter: str, entry: Path) -> str:
+    # This is a separate Python process, not the already isolated scan child.
+    return shlex.join((interpreter, "-B", os.fspath(entry), "--git-pre-push"))
+
+
 def native_git_config_arguments() -> tuple[str, ...]:
     """Explicit per-command registration; the caller chooses the actual push."""
     interpreter = _interpreter_identity().absolute_resolved_path
-    entry = os.path.abspath(__file__)
-    _regular_identity(Path(entry), single_link=True)
-    command = shlex.join((interpreter, entry, "--git-pre-push"))
+    entry = Path(os.path.abspath(__file__))
+    _regular_identity(entry, single_link=True)
+    command = _native_git_callback_command(interpreter, entry)
     prefix = f"hook.{NATIVE_PUBLICATION_HOOK}."
     return tuple(argument for assignment in (
         prefix + "command=" + command,
@@ -3966,7 +4104,7 @@ def _qualify_native_parsed_push(parsed, repository_workdir: str, workdir_source:
     interpreter_before = _interpreter_identity()
     entry = Path(os.path.abspath(__file__))
     entry_before = _regular_identity(entry, single_link=True)
-    expected = shlex.join((interpreter_before.absolute_resolved_path, str(entry), "--git-pre-push"))
+    expected = _native_git_callback_command(interpreter_before.absolute_resolved_path, entry)
     own_prefix = f"hook.{NATIVE_PUBLICATION_HOOK}."
     supplied = git_prefix_configuration(push)
     own = [(key, value) for key, value in supplied if key.startswith(own_prefix)]
@@ -3990,9 +4128,14 @@ def _qualify_native_parsed_push(parsed, repository_workdir: str, workdir_source:
     all_events = _native_config_values(git_exe, push.git_global_options, cwd, own_prefix + "event")
     if any(value not in {b"", b"pre-push"} for value in all_events):
         raise PrRouteDenied("PGG-NATIVE-COLLISION")
-    hooks = _native_configuration_query(
-        git_exe, push.git_global_options, cwd, ("hook", "list", "-z", "--show-scope", "pre-push"),
-    ).stdout
+    try:
+        hooks = _native_configuration_query(
+            git_exe, push.git_global_options, cwd, ("hook", "list", "-z", "--show-scope", "pre-push"),
+        ).stdout
+    except PrRouteDenied as exc:
+        if exc.failure_id != "PGG-NATIVE-CONFIGURATION":
+            raise
+        raise _NativeHookInventoryQueryDenied() from exc
     if not hooks.endswith(b"\0") or hooks[:-1].split(b"\0").count(b"command\t" + NATIVE_PUBLICATION_HOOK.encode("ascii")) != 1:
         raise PrRouteDenied("PGG-NATIVE-DISABLED")
     repository = _native_configuration_query(
@@ -4106,7 +4249,16 @@ def compose_gate_result(preflight: PreflightResult) -> int:
         "PGG-LEXICAL-NORMALIZATION": "Use one literal unnormalized push command.",
         "PGG-OPTION-ARITY": "Use complete documented push options.",
         "PGG-PARSE-UNCERTAIN": "Provide an unambiguous command in the actual tool dialect.",
-        "PGG-REMOTE-EXECUTION-UNBOUND": "This remote carrier does not bind preflight evaluation to its actual target host. Preserve the original tool identity; publication remains blocked until a target-local transport is qualified. Device/account fields alone are not proof.",
+        "PGG-REMOTE-EXECUTION-UNBOUND": (
+            "This invocation did not send a push. Keep the original tool "
+            "identity and do not retry through this unbound carrier. First "
+            "enter an authorized execution context on the target machine and "
+            "verify the actual host, session, and repository there. Only then "
+            "use that installation's interpreter and gate to preview the exact "
+            "transfer: --target-local-push --dry-run \"ABSOLUTE_REPOSITORY\" "
+            "NAMED_REMOTE FULL_SOURCE_OID refs/heads/DESTINATION_BRANCH. "
+            "A successful dry-run is not permission to push."
+        ),
         "PGG-REPOSITORY-REDIRECT": "Use the selected repository without unsupported command-local redirection.",
         "PGG-ENV-PREFIX": "Run the push without an environment-assignment prefix.",
         "PGG-GIT-GLOBAL-OPTION": "Use the supported direct push command form.",
@@ -4344,6 +4496,89 @@ def _run_native_pre_push(arguments: list[str]) -> int:
         return 2
 
 
+# Keep an exact unresolved Windows owner until this CLI exits, even when the
+# outer handler renders the error. Do not retry an unconfirmed close.
+_WINDOWS_PENDING_TARGET_LOCAL_OWNERS: list[object] = []
+
+
+def _run_target_local_git(
+    argv: tuple[str, ...], root: str, executable_identity: tuple[int, ...],
+) -> int:
+    """Keep Git's native streams and own the Windows tree before it starts."""
+    def verify_executable() -> None:
+        if (_resolve_executable("git", root) != argv[0]
+                or _regular_identity(Path(argv[0]), single_link=False) != executable_identity):
+            raise PrRouteDenied("PGG-EXECUTABLE-MISMATCH")
+
+    if os.name != "nt":
+        verify_executable()
+        return subprocess.run(argv, cwd=root, shell=False, check=False).returncode
+
+    def create_checked(create: Callable[[], bool]) -> bool:
+        # Recheck at native dispatch, after the Job and streams are prepared.
+        # This remains a file-identity observation, not an atomic image load.
+        verify_executable()
+        return create()
+
+    fds, closure = _capture_source_closure()
+    try:
+        source = next(node.source for node in closure.nodes if node.role == "windows_job")
+    finally:
+        if _close_owned_descriptors(list(fds)):
+            raise RuntimeError("target-local process source descriptors did not close")
+
+    module_name = "_orchestrarium_target_local_job_" + secrets.token_hex(8)
+    module = types.ModuleType(module_name)
+    module.__file__ = "<closure>/process_supervision/windows_job.py"
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, module.__file__, "exec"), module.__dict__, module.__dict__)
+        if module.windows_job_module_contract_v1() != (
+            "orchestrarium.windows-job.module.v1", module.WindowsJobOwnerV1, module.WindowsJobError
+        ):
+            raise RuntimeError("target-local Windows process owner mismatch")
+        custody = module.WindowsJobLaunchCustodyV1()
+        settled = None
+        try:
+            module.WindowsJobOwnerV1.launch(
+                executable=argv[0], argv=argv, cwd=root, environment=None,
+                stdin="inherit", stdout="inherit", stderr="inherit",
+                create_gate=create_checked, custody=custody,
+            )
+            process = custody.owner
+            if process is None:
+                raise RuntimeError("target-local Windows process custody not transferred")
+            settled = process.finish()
+            if not settled.complete or settled.direct_exit_code is None:
+                raise RuntimeError("target-local Windows process settlement not confirmed")
+            # The previous Windows subprocess result used the native unsigned code.
+            return settled.direct_exit_code & 0xFFFFFFFF
+        except BaseException as primary:
+            process = custody.owner
+            if process is None:
+                pending = getattr(primary, "windows_job_pending_owner", None)
+                if pending is not None:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(pending)
+            elif settled is not None:
+                if not settled.complete:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(process)
+            else:
+                try:
+                    cancelled = process.close()
+                    if not cancelled.complete:
+                        raise RuntimeError("target-local Windows process cleanup not confirmed")
+                except BaseException as cleanup:
+                    _WINDOWS_PENDING_TARGET_LOCAL_OWNERS.append(process)
+                    try:
+                        primary.windows_job_cleanup_error = cleanup
+                    except (AttributeError, TypeError):
+                        pass
+            raise
+    finally:
+        if sys.modules.get(module_name) is module:
+            del sys.modules[module_name]
+
+
 def _target_local_push_main(arguments: list[str]) -> int:
     """Own one literal push locally; this is not remote-carrier admission.
 
@@ -4373,24 +4608,21 @@ def _target_local_push_main(arguments: list[str]) -> int:
         argv = (git_exe, "-C", root, *receiver_config, *native_git_config_arguments(),
                 "push", "--verify", *(("--dry-run",) if dry_run else ()), "--", remote, source + ":" + destination)
         parsed = parse_native_argument_vector(argv, "target-local-push", 0)
-        # Snapshot both selection and executable identity. The callback resolves
-        # Git through the same inherited PATH; any prelaunch drift is fatal.
+        # Snapshot the executable identity for the native dispatch recheck.
+        # The callback still resolves Git through the same inherited PATH.
         identity = _regular_identity(Path(git_exe), single_link=False)
         if not _qualify_native_parsed_push(parsed, "", ""):
             raise PrRouteDenied("PGG-NATIVE-CONFIGURATION")
-        if (_resolve_executable("git", root) != git_exe
-            or _regular_identity(Path(git_exe), single_link=False) != identity):
-            raise PrRouteDenied("PGG-EXECUTABLE-MISMATCH")
-        # Inherit native stdin/stdout/stderr and wait for Git. No captured-output
-        # timeout can leave an unobserved publication child running. The native
-        # callback retains its own bounded scan and failure/currentness checks.
-        return subprocess.run(argv, cwd=root, shell=False, check=False).returncode
+        # Git remains the native transfer owner and its callback owns the
+        # mandatory proofs. No output capture or healthy execution cap here.
+        return _run_target_local_git(argv, root, identity)
     except PrRouteDenied as exc:
         print(f"{exc.failure_id}: Target-local publication did not qualify."
               + _format_scanner_refusal(exc), file=sys.stderr)
         return 2
     except Exception:
-        print("PGG-SCAN-EXECUTION: Target-local publication did not complete.", file=sys.stderr)
+        print("PGG-SCAN-EXECUTION: Target-local publication result could not be confirmed. "
+              "Check the destination before retrying.", file=sys.stderr)
         return 2
 
 

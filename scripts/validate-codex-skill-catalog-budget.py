@@ -10,7 +10,8 @@ not version gates or evidence of the current session's effective limits.
 Estimates are diagnostic only: a high estimate warns but
 does not require changing skill descriptions or establish actual omission.
 
-When explicitly authorized, the default installed-runtime path can inspect
+Offline estimation is the default. ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC=1
+enables an explicitly authorized installed-runtime inspection of
 the selected client's prompt-input output. A successfully parsed observation
 reports actual missing pack identities as failure and description shortening
 as a warning. Unavailable or malformed observation is unverified and fails
@@ -24,6 +25,7 @@ errors or skips. The optional live test must not be run without authorization.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -31,6 +33,15 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    from installation import ownership
+    from installation.clients import get_client
+except ModuleNotFoundError as error:
+    if error.name != "installation":
+        raise
+    from scripts.installation import ownership
+    from scripts.installation.clients import get_client
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -147,7 +158,8 @@ def _parse_frontmatter_scalars(
     return result
 
 
-def _read_name_description(skill_md: Path, *, strict: bool = False) -> tuple[str, str]:
+def _read_name_description(skill_md: Path, *, strict: bool = False,
+                           expected_digest: str | None = None) -> tuple[str, str]:
     """Read metadata; runtime evidence needs readable frontmatter/description.
 
     Strict mode is not a general YAML validator. It prevents the historical
@@ -157,11 +169,15 @@ def _read_name_description(skill_md: Path, *, strict: bool = False) -> tuple[str
     codex-rs/skills/src/parser.rs and codex-rs/ext/skills/src/loader/host.rs.
     """
     try:
-        text = skill_md.read_text(
-            encoding="utf-8", errors="strict" if strict else "replace"
-        )
+        if expected_digest is None:
+            text = skill_md.read_text(encoding="utf-8", errors="strict" if strict else "replace")
+        else:
+            payload = skill_md.read_bytes()
+            if hashlib.sha256(payload).hexdigest() != expected_digest:
+                raise ValueError("Catalog member changed from the installation receipt")
+            text = payload.decode("utf-8", errors="strict" if strict else "replace").replace("\r\n", "\n").replace("\r", "\n")
     except OSError:
-        if strict:
+        if strict or expected_digest is not None:
             raise
         return skill_md.parent.name, ""
     if strict:
@@ -198,10 +214,17 @@ class CatalogEntry:
     name: str
     description: str
     path: Path
+    owner: tuple[Path, str] | None = None
 
     @property
     def cost(self) -> int:
         return len(self.name) + len(self.description) + len(str(self.path)) + PER_ENTRY_OVERHEAD_CHARS
+
+
+@dataclass(frozen=True)
+class RuntimeBinding:
+    identities: dict[str, str]
+    members: dict[Path, str]
 
 
 @dataclass(frozen=True)
@@ -228,7 +251,7 @@ def _runtime_failure(status: str, diagnostic: str) -> RuntimeCatalogObservation:
 
 
 def parse_runtime_prompt_input(
-    encoded: str, repo_skills: Path, pack_runtime_root: Path
+    encoded: str, repo_skills: Path, pack_runtime_root: Path | RuntimeBinding
 ) -> RuntimeCatalogObservation:
     def unique_fields(pairs):
         value = {}
@@ -278,11 +301,22 @@ def parse_runtime_prompt_input(
         return _runtime_failure("malformed", "CATALOG-RUNTIME-MALFORMED")
 
     try:
-        expected_pack = _pack_identities(repo_skills)
-        pack_runtime_resolved = pack_runtime_root.resolve()
+        if isinstance(pack_runtime_root, Path):
+            expected_pack = _pack_identities(repo_skills)
+            # Explicit parser input binds a known root (e.g. an isolated fixture).
+            root = pack_runtime_root.resolve(strict=True)
+            if not root.is_dir():
+                return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
+            members = {root / directory / "SKILL.md": None for directory in expected_pack}
+        else:
+            expected_pack = pack_runtime_root.identities
+            members = pack_runtime_root.members
+            if set(expected_pack) != {p.parent.name for p in members}:
+                # A missing ownership witness is not an observed runtime omission.
+                return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
     except (OSError, UnicodeError, ValueError):
         return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
-    if not expected_pack or not pack_runtime_resolved.is_dir():
+    if not expected_pack:
         return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
     rendered_pack: set[str] = set()
     seen_paths: set[Path] = set()
@@ -314,7 +348,8 @@ def parse_runtime_prompt_input(
             return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
         seen_paths.add(path)
         try:
-            name, source_description = _read_name_description(path, strict=True)
+            name, source_description = _read_name_description(
+                path, strict=True, expected_digest=members.get(path))
         except (OSError, UnicodeError, ValueError):
             return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
         header = match.group("header")
@@ -332,8 +367,9 @@ def parse_runtime_prompt_input(
             return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
         total_entries += 1
         skill_directory = path.parent.name
-        if path.parent.parent == pack_runtime_resolved and skill_directory in expected_pack:
-            if plugin_entry or name != expected_pack[skill_directory]:
+        if path in members and skill_directory in expected_pack:
+            if (plugin_entry or name != expected_pack[skill_directory]
+                    or root_resolved / relative != path):
                 return _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
             rendered_pack.add(skill_directory)
         if prompt_description != source_description:
@@ -369,7 +405,7 @@ def parse_runtime_prompt_input(
 def observe_runtime_catalog(
     codex_executable: str,
     repo_skills: Path,
-    pack_runtime_root: Path,
+    pack_runtime_root: Path | RuntimeBinding,
     *,
     runner=subprocess.run,
     timeout_seconds: float = 20.0,
@@ -421,40 +457,106 @@ def _pack_identities(repo_skills: Path) -> dict[str, str]:
     return identities
 
 
-def discover_entries(
-    codex_home: Path, agents_skills_home: Path, repo_skills: Path
-) -> list[CatalogEntry]:
-    pack_names = _pack_names(repo_skills)
-    entries: list[CatalogEntry] = []
+def _global_home() -> Path:
+    # Use the installer's read-only profile selection. CODEX_HOME selects
+    # client configuration, not the profile that owns the canonical skills.
+    try:
+        from production_installer import _resolve_global_home
+    except ModuleNotFoundError as error:
+        if error.name != "production_installer":
+            raise
+        from scripts.production_installer import _resolve_global_home
+    return _resolve_global_home()
 
-    codex_skills_root = codex_home / "skills"
-    if codex_skills_root.is_dir():
-        for child in sorted(codex_skills_root.iterdir()):
+
+def _catalog_ownership(codex_home: Path, agents_skills_home: Path | None,
+                       pack_names: set[str]) -> tuple[dict[Path, tuple[Path, str]], dict[Path, str]]:
+    """Bind exact regular members to one profile; prefer the declared canonical slot."""
+    client = get_client("codex")
+    canonical_suffix = Path(client["canonical_runtime"]).parent
+    canonical = agents_skills_home.absolute() if agents_skills_home is not None else None
+    legacy = codex_home.absolute() / "skills"
+    base = legacy.parent.parent
+    if canonical is not None:
+        base = next((p for p in canonical.parents if p / canonical_suffix == canonical), base)
+    # Do not bind explicit nonstandard skills directories, or a different
+    # CODEX_HOME, to the real profile by directory or filename coincidence.
+    roots = {base / path for pair in client["legacy_shared_roots"] for path in pair} & {legacy, canonical}
+    if not roots:
+        return {}, {}
+    provider = base / client["provider_root"]
+    receipt = provider / ownership.RECEIPT_NAME
+    try:
+        if (not receipt.is_file()
+                or receipt.resolve(strict=True) != base.resolve(strict=True) / client["provider_root"] / receipt.name):
+            return {}, {}
+        with receipt.open("rb") as src:
+            record = ownership.decode_record(src.read(ownership.MAX_BYTES + 1), "codex", "global")
+    except (OSError, RuntimeError, ValueError):
+        return {}, {}
+
+    owned: dict[Path, tuple[Path, str]] = {}
+    selected: dict[str, Path] = {}
+    for relative, digest in record["files"].items():
+        path = base / relative
+        root, name = path.parent.parent, path.parent.name
+        if path.name != "SKILL.md" or name not in pack_names or root not in roots:
+            continue
+        if name not in selected or root == canonical:
+            # A stale declared canonical slot is not a license to substitute
+            # a surviving legacy copy for it in a runtime visibility verdict.
+            selected[name] = path
+        try:
+            physical = path.resolve(strict=True)
+            if (physical == root.resolve(strict=True) / name / path.name and physical.is_file()
+                    and hashlib.sha256(physical.read_bytes()).hexdigest() == digest):
+                owned[path] = (physical, digest)
+        except (OSError, RuntimeError):
+            continue
+    return owned, dict(owned[path] for path in selected.values() if path in owned)
+
+
+def discover_entries(
+    codex_home: Path, agents_skills_home: Path | None, repo_skills: Path,
+    owned: dict[Path, tuple[Path, str]] | None = None,
+) -> list[CatalogEntry]:
+    if owned is None:
+        owned, _ = _catalog_ownership(codex_home, agents_skills_home, _pack_names(repo_skills))
+    entries: dict[Path, CatalogEntry] = {}
+
+    def add(skill_dir: Path, group: str) -> None:
+        path = skill_dir / "SKILL.md"
+        if not path.is_file():
+            return
+        key = path.resolve()
+        witness = owned.get(path.absolute())
+        if witness is not None and witness[0] != key:
+            witness = None
+        if key in entries and (witness is None or entries[key].owner is not None):
+            return
+        try:
+            if witness is None:
+                name, desc = _read_name_description(path)
+            else:
+                name, desc = _read_name_description(key, expected_digest=witness[1])
+        except (OSError, ValueError):
+            witness = None
+            name, desc = _read_name_description(path)
+        entries[key] = CatalogEntry(skill_dir.name, "pack" if witness else group,
+                                    name, desc, path, witness)
+
+    for root, group in ((codex_home / "skills", "other-codex-home"), (agents_skills_home, "cross-tool")):
+        if root is None or not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
             if not child.is_dir():
                 continue
-            if child.name == ".system":
+            if child.name == ".system" and group == "other-codex-home":
                 for sub in sorted(child.iterdir()):
-                    sub_md = sub / "SKILL.md"
-                    if sub.is_dir() and sub_md.is_file():
-                        name, desc = _read_name_description(sub_md)
-                        entries.append(
-                            CatalogEntry(sub.name, "system-builtin", name, desc, sub_md)
-                        )
-                continue
-            skill_md = child / "SKILL.md"
-            if skill_md.is_file():
-                group = "pack" if child.name in pack_names else "other-codex-home"
-                name, desc = _read_name_description(skill_md)
-                entries.append(CatalogEntry(child.name, group, name, desc, skill_md))
-
-    if agents_skills_home.is_dir():
-        for child in sorted(agents_skills_home.iterdir()):
-            skill_md = child / "SKILL.md"
-            if child.is_dir() and skill_md.is_file():
-                name, desc = _read_name_description(skill_md)
-                entries.append(CatalogEntry(child.name, "cross-tool", name, desc, skill_md))
-
-    return entries
+                    add(sub, "system-builtin")
+            else:
+                add(child, group)
+    return list(entries.values())
 
 
 def estimate_catalog(
@@ -482,9 +584,9 @@ def estimate_catalog(
         "Runtime visibility is not verified by this estimate.",
         "",
         f"pack             : {counts['pack']:4d} entries, {totals['pack']:7d} chars (pack-owned, can shrink)",
-        f"other-codex-home : {counts['other-codex-home']:4d} entries, {totals['other-codex-home']:7d} chars (not pack-owned)",
-        f"system-builtin   : {counts['system-builtin']:4d} entries, {totals['system-builtin']:7d} chars (not pack-owned)",
-        f"cross-tool       : {counts['cross-tool']:4d} entries, {totals['cross-tool']:7d} chars (not pack-owned)",
+        f"other-codex-home : {counts['other-codex-home']:4d} entries, {totals['other-codex-home']:7d} chars (no matching pack ownership evidence)",
+        f"system-builtin   : {counts['system-builtin']:4d} entries, {totals['system-builtin']:7d} chars (no matching pack ownership evidence)",
+        f"cross-tool       : {counts['cross-tool']:4d} entries, {totals['cross-tool']:7d} chars (no matching pack ownership evidence)",
         f"external (sum)   : {external_count:4d} entries, {external_chars:7d} chars",
         "",
         f"Total: {total_count} entries, {total_chars} rendered chars",
@@ -516,14 +618,14 @@ def main(argv: list[str] | None = None) -> int:
         "--codex-home",
         type=Path,
         default=Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))),
-        help="Codex home directory whose skills/ subdirectory holds the installed catalog "
-        "(default: $CODEX_HOME or ~/.codex).",
+        help="Client configuration and any personal or legacy skills/ (default: $CODEX_HOME or ~/.codex). "
+        "This does not relocate the canonical installation.",
     )
     parser.add_argument(
         "--agents-skills-home",
         type=Path,
-        default=Path.home() / ".agents" / "skills",
-        help="Cross-tool skills alias root (default: ~/.agents/skills).",
+        default=None,
+        help="Canonical Codex skills root, which may also contain external skills (default: ~/.agents/skills).",
     )
     parser.add_argument(
         "--repo-skills",
@@ -557,10 +659,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.high_fraction is None:
         args.high_fraction = HIGH_WARNING_FRACTION
 
+    live_opt_in = os.environ.get("ORCHE_ALLOW_LIVE_CODEX_DIAGNOSTIC") == "1"
+    default_agents_home = None
+    if args.agents_skills_home is None or (live_opt_in and not explicit_estimate):
+        try:
+            default_agents_home = _global_home() / ".agents" / "skills"
+        except (OSError, ValueError):
+            pass  # Unresolved profile is not evidence for attributing files.
+    if args.agents_skills_home is None:
+        args.agents_skills_home = default_agents_home
+
     print(f"=== Codex skill catalog budget validation ===")
     print(f"CODEX_HOME: {args.codex_home}")
     print(f"agents-skills-home: {args.agents_skills_home}")
-    print(f"repo-skills (ownership reference): {args.repo_skills}")
+    print(f"repo-skills (expected identities): {args.repo_skills}")
 
     if not args.repo_skills.is_dir():
         print(f"FAIL: repo-skills ownership reference not found: {args.repo_skills}")
@@ -568,25 +680,40 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     codex_skills_root = args.codex_home / "skills"
-    if not codex_skills_root.is_dir():
-        print(f"SKIP: no installed Codex skills catalog found at {codex_skills_root}")
+    default_codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+    live_requested = (live_opt_in and not explicit_estimate
+                      and args.codex_home.resolve() == default_codex_home.resolve()
+                      and args.repo_skills.resolve() == DEFAULT_REPO_SKILLS.resolve())
+    if args.agents_skills_home is None:
+        print("UNVERIFIED: canonical installation profile could not be resolved; "
+              "only the selected client directory can be estimated.")
+        if not codex_skills_root.is_dir():
+            print("RESULT: UNVERIFIED")
+            return 1 if live_requested else 0
+    if not codex_skills_root.is_dir() and not (args.agents_skills_home and args.agents_skills_home.is_dir()):
+        print(f"SKIP: no installed Codex skills catalog found at {codex_skills_root} or {args.agents_skills_home}")
         print("RESULT: SKIP")
         return 0
 
-    entries = discover_entries(args.codex_home, args.agents_skills_home, args.repo_skills)
-    default_codex_home = Path(
-        os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
-    )
-    default_agents_home = Path.home() / ".agents" / "skills"
-    runtime_target = (
-        not explicit_estimate
-        and args.codex_home.resolve() == default_codex_home.resolve()
-        and args.agents_skills_home.resolve() == default_agents_home.resolve()
-        and args.repo_skills.resolve() == DEFAULT_REPO_SKILLS.resolve()
-        and args.context_window == REFERENCE_CONTEXT_WINDOW_TOKENS
-        and args.warn_fraction == WARN_FRACTION
-        and args.high_fraction == HIGH_WARNING_FRACTION
-    )
+    runtime_target = (live_requested and default_agents_home is not None
+                      and args.agents_skills_home.resolve() == default_agents_home.resolve())
+    identities = None
+    if runtime_target:
+        try:
+            identities = _pack_identities(args.repo_skills)
+        except (OSError, ValueError):
+            pass
+        expected_names = set(identities or {})
+    else:
+        expected_names = _pack_names(args.repo_skills)
+
+    def binding():
+        if args.agents_skills_home is None:
+            return {}, {}
+        return _catalog_ownership(args.codex_home, args.agents_skills_home, expected_names)
+
+    owned, selected = binding()
+    entries = discover_entries(args.codex_home, args.agents_skills_home, args.repo_skills, owned)
     messages = estimate_catalog(
         entries,
         context_window=args.context_window,
@@ -595,12 +722,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     ok = True
     if runtime_target:
-        executable = shutil.which("codex")
-        observation = (
-            observe_runtime_catalog(executable, args.repo_skills, codex_skills_root)
-            if executable
-            else _runtime_failure("unavailable", "CATALOG-RUNTIME-UNAVAILABLE")
-        )
+        before = RuntimeBinding(identities, selected) if identities is not None else None
+        if before is None:
+            observation = _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
+        else:
+            executable = shutil.which("codex")
+            observation = (observe_runtime_catalog(executable, args.repo_skills, before)
+                           if executable else _runtime_failure("unavailable", "CATALOG-RUNTIME-UNAVAILABLE"))
+            if observation.status in {"complete", "shortened", "omitted-pack"}:
+                try:
+                    after = RuntimeBinding(_pack_identities(args.repo_skills), binding()[1])
+                except (OSError, ValueError):
+                    after = None
+                if after != before:
+                    observation = _runtime_failure("binding-failure", "CATALOG-RUNTIME-BINDING")
         messages.extend(
             (
                 "",
@@ -644,6 +779,9 @@ def main(argv: list[str] | None = None) -> int:
             )
     for message in messages:
         print(message)
+    if live_requested and args.agents_skills_home is None:
+        print("RESULT: UNVERIFIED")
+        return 1
     print("RESULT:", ("PASS" if ok else "FAIL") if runtime_target else "ESTIMATE")
     return 0 if ok else 1
 

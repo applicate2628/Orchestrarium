@@ -1,6 +1,6 @@
 """Converting links alone does not complete a legacy shared-runtime upgrade."""
 from pathlib import Path
-import hashlib,json
+import errno,hashlib,json,os,stat,subprocess
 import pytest
 from _module_loading_support import load_module
 ROOT=Path(__file__).resolve().parents[1]
@@ -55,3 +55,153 @@ def test_layout_refusal_has_safe_actionable_public_id(tmp_path):
     assert text.startswith('E_SHARED_LAYOUT_MIGRATION_REQUIRED |')
     assert 'context=migration' in text
     assert str(tmp_path) not in text
+    assert 'primary-cause=kind:filesystem-error;id:unavailable;context:unavailable;errno:2;' in text
+    if os.name == 'nt':
+        assert ';winerror:2' in text
+        assert 'peer=claude' in text.split(' | ')
+        assert 'peer-receipt=lookup-file-not-found' in text.split(' | ')
+        assert 'provider-ownership-missing' not in text
+    else:
+        assert 'peer-receipt=' not in text
+    assert not (tmp_path / '.claude/.orche-install.v1.json').exists()
+    assert not (tmp_path / '.agents').exists()
+
+
+@pytest.mark.parametrize(('payload', 'kind'), [
+    (b'{malformed private receipt data', 'unsupported'),
+    (b'{"unexpected_key":"malformed private receipt data"}', 'validation-error'),
+])
+def test_malformed_peer_receipt_is_not_reported_as_missing(tmp_path, payload, kind):
+    peer(tmp_path)
+    receipt = tmp_path / '.claude/.orche-install.v1.json'
+    receipt.write_bytes(payload)
+    with pytest.raises(INSTALL._InstallFailure) as caught:
+        check(tmp_path)
+    text = INSTALL._installer_failure_text(caught.value)
+    assert text.startswith('E_SHARED_LAYOUT_MIGRATION_REQUIRED |')
+    assert f'primary-cause=kind:{kind};' in text
+    assert 'peer-receipt=' not in text
+    assert 'malformed private receipt data' not in text and str(receipt) not in text
+    assert receipt.read_bytes() == payload
+
+
+@pytest.mark.parametrize('code', [errno.EACCES, errno.ENOENT])
+def test_peer_receipt_read_failure_is_not_reported_as_missing(tmp_path, monkeypatch, code):
+    peer(tmp_path, current=True)
+    receipt = tmp_path / '.claude/.orche-install.v1.json'
+    read_bytes = Path.read_bytes
+    before = read_bytes(receipt)
+
+    def fail_read(path):
+        if path == receipt:
+            raise OSError(code, 'private receipt read failure', str(receipt))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, 'read_bytes', fail_read)
+    with pytest.raises(INSTALL._InstallFailure) as caught:
+        check(tmp_path)
+    text = INSTALL._installer_failure_text(caught.value)
+    assert text.startswith('E_SHARED_LAYOUT_MIGRATION_REQUIRED |')
+    assert 'primary-cause=kind:filesystem-error;' in text
+    assert f';errno:{code};' in text
+    assert 'peer-receipt=' not in text
+    assert 'private receipt read failure' not in text and str(receipt) not in text
+    assert read_bytes(receipt) == before
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='stable Win32 path-not-found code')
+def test_missing_peer_receipt_does_not_claim_win32_ancestor_loss(tmp_path, monkeypatch):
+    peer(tmp_path)
+    receipt = tmp_path / '.claude/.orche-install.v1.json'
+    stat = Path.stat
+
+    def missing_ancestor(path, *args, **kwargs):
+        if path == receipt:
+            raise FileNotFoundError(0, 'private missing path', str(receipt), 3)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', missing_ancestor)
+    with pytest.raises(INSTALL._InstallFailure) as caught:
+        check(tmp_path)
+    text = INSTALL._installer_failure_text(caught.value)
+    assert text.startswith('E_SHARED_LAYOUT_MIGRATION_REQUIRED |')
+    assert ';errno:2;winerror:3' in text
+    assert 'peer-receipt=' not in text and str(receipt) not in text
+
+
+def test_public_missing_receipt_field_accepts_only_catalog_peer(tmp_path):
+    outside = tmp_path / 'private receipt material'
+    error = INSTALL._InstallFailure('E_SHARED_LAYOUT_MIGRATION_REQUIRED', 'migration',
+                                    FileNotFoundError(errno.ENOENT, 'private', str(outside)),
+                                    peer_receipt_lookup_not_found=str(outside))
+    text = INSTALL._installer_failure_text(error)
+    assert 'peer-receipt=' not in text and 'peer=' not in text
+    assert 'private' not in text and str(outside) not in text
+    assert ';errno:2;' in text
+
+
+def test_ambiguous_enoent_after_parent_disappears_does_not_claim_missing_leaf(tmp_path, monkeypatch):
+    peer(tmp_path)
+    receipt = tmp_path / '.claude/.orche-install.v1.json'
+    displaced = tmp_path / 'isolated-moved-peer'
+    original_reparse = INSTALL._contains_reparse
+    original_stat = Path.stat
+
+    def lose_parent_after_probe(path):
+        has_reparse = original_reparse(path)
+        if path == receipt:
+            assert not has_reparse
+            receipt.parent.rename(displaced)
+        return has_reparse
+
+    def lookup_after_loss(path, *args, **kwargs):
+        if path == receipt and displaced.exists():
+            # Unlike WinError 2, bare ENOENT describes ancestor loss as well.
+            raise FileNotFoundError(errno.ENOENT, 'private missing ancestor', str(receipt))
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(INSTALL, '_contains_reparse', lose_parent_after_probe)
+    monkeypatch.setattr(Path, 'stat', lookup_after_loss)
+    with pytest.raises(INSTALL._InstallFailure) as caught:
+        check(tmp_path)
+    text = INSTALL._installer_failure_text(caught.value)
+    assert displaced.is_dir() and not receipt.parent.exists()
+    assert text.startswith('E_SHARED_LAYOUT_MIGRATION_REQUIRED |')
+    assert ';errno:2;winerror:unavailable' in text
+    assert 'peer-receipt=' not in text and str(receipt) not in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows junction and lookup error")
+def test_peer_receipt_reports_lookup_not_found_when_late_junction_still_exists(tmp_path, monkeypatch):
+    peer(tmp_path)
+    receipt = tmp_path / ".claude/.orche-install.v1.json"
+    destination = tmp_path / "private junction destination"
+    destination.mkdir()
+    moved = tmp_path / "private moved junction destination"
+    cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+    original_reparse = INSTALL._contains_reparse
+
+    def introduce_dangling_junction(path):
+        result = original_reparse(path)
+        if path == receipt:
+            assert not result
+            subprocess.run(
+                [str(cmd), "/d", "/c", "mklink", "/J", str(receipt), str(destination)],
+                check=True, capture_output=True,
+            )
+            destination.rename(moved)
+        return result
+
+    monkeypatch.setattr(INSTALL, "_contains_reparse", introduce_dangling_junction)
+    with pytest.raises(INSTALL._InstallFailure) as caught:
+        check(tmp_path)
+
+    assert receipt.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    assert caught.value.stable_id == "E_SHARED_LAYOUT_MIGRATION_REQUIRED"
+    text = INSTALL._installer_failure_text(caught.value)
+    fields = text.split(" | ")
+    assert "context=migration" in fields and ";errno:2;winerror:2" in text
+    assert "peer=claude" in fields and "peer-receipt=lookup-file-not-found" in fields
+    assert "provider-ownership-missing" not in text
+    assert str(receipt) not in text and str(destination) not in text and "fixture owned bytes" not in text
+    assert moved.is_dir() and not (tmp_path / ".agents").exists()

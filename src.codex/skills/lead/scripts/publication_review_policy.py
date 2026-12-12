@@ -109,7 +109,9 @@ class _JSONObject:
 
 
 def _is_unicode_scalar_text(value: str) -> bool:
-    return type(value) is str and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    return type(value) is str and (
+        value.isascii() or not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    )
 
 
 def _int_to_decimal(value: int) -> str:
@@ -1279,7 +1281,8 @@ def read_policy_snapshot(trusted_origin: OriginSelection, selected_root: Path) -
     if not _origin_outside_selected_root(selection, selected_root):
         snapshot = _snapshot("unavailable", None, None, "invalid-origin")
         return _policy_read_from_snapshot(snapshot.object())
-    captured = _capture_policy_file(selection)
+    # The snapshot reader validates the envelope before decoding the document.
+    captured = _capture_policy_file(selection, decode=False)
     if not captured.resourcesSettled:
         _raise_policy_error("POLICY-IO", "settlement")
     return _policy_read_from_snapshot(captured.snapshot.object())
@@ -2618,7 +2621,10 @@ def revoke_decision(
     return _commit_policy_change(trusted_origin, repository, result, proposed_bytes)
 
 
-def _capture_policy_file(selection: OriginSelection | None) -> PolicyCapture:
+def _capture_policy_file(
+    selection: OriginSelection | None, *, decode: bool = True
+) -> PolicyCapture:
+    """Capture settled policy bytes, optionally deferring document decoding."""
     if selection is None or selection.status == "unavailable":
         diagnostic = selection.diagnostic if selection is not None else "invalid-origin"
         snapshot = _snapshot("unavailable", None, None, diagnostic)
@@ -2708,7 +2714,7 @@ def _capture_policy_file(selection: OriginSelection | None) -> PolicyCapture:
     generation = _file_generation(opened)
     origin = _origin_object(selection, generation)
     snapshot = _snapshot("captured", origin, raw, "none")
-    decoded = decode_document(raw)
+    decoded = decode_document(raw) if decode else None
     return PolicyCapture(snapshot, decoded, settled)
 
 

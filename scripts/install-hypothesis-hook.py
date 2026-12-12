@@ -459,14 +459,6 @@ def _check_retained_slot(platform: str, original: int, planned: int) -> None:
         )
 
 
-def _matches_native(owner, native, event, group, handler, platform, host_os):
-    try:
-        argv = owner._command_argv(handler, platform, host_os)
-    except ValueError:
-        return False
-    return native.matches(event, group.get("matcher"), argv, host_os)
-
-
 def install(
     data: dict[str, Any],
     new_entry: dict[str, Any],
@@ -489,51 +481,38 @@ def install(
         sys.exit(1)
     selected_argv = owner._command_argv(new_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
     native = native_invocation
-    selected_targets = set((managed_targets or {}).get(script_marker, ()))
-    if native is None:
+    if native is not None:
+        if (platform != "codex" or script_marker != native.marker
+                or len(new_entry["hooks"]) != 1 or new_entry["hooks"][0].get("type") != "command"
+                or "args" in new_entry["hooks"][0]
+                or not native.matches(hook_event, new_entry.get("matcher"), selected_argv, host_os)):
+            raise ValueError("selected retained hook command differs from its binding")
+        native.recheck()
+        positions = [
+            (group_index, handler_index)
+            for _, group_index, handler_index, group, _, invocation in owner._owned_records(
+                {"hooks": {hook_event: hook_entries}}, {script_marker}, platform, host_os,
+                managed_targets, native_invocation=previous_native_invocation,
+            )
+            if group.get("matcher") == native.matcher and invocation.kind in {"current-owned", "native-owned"}
+        ]
+        if len(positions) != 1:
+            raise ValueError("retained hook replacement requires one exact predecessor slot")
+    else:
+        if previous_native_invocation is not None:
+            raise ValueError("native predecessor requires an explicit native successor")
         selected_target, _ = owner._invoked_script(selected_argv)
         if selected_target is None:
             raise ValueError("selected managed hook target is invalid")
-        selected_targets.add(selected_target)
-    else:
-        if native.marker != script_marker or not native.matches(
-            hook_event, new_entry.get("matcher"), selected_argv, host_os
-        ):
-            raise ValueError("selected native hook target is invalid")
-        native.recheck()
-        selected_targets.discard(str(native.executable))
-    managed_targets = {script_marker: selected_targets}
-
-    previous_native = previous_native_invocation
-    if previous_native is not None:
-        if native is None or previous_native.marker != script_marker:
-            raise ValueError("native predecessor requires the selected native operation")
-        previous_native.recheck()
-
-    def owns(group, handler):
-        for candidate in (native, previous_native):
-            if candidate is not None and _matches_native(
-                owner, candidate, hook_event, group, handler, platform, host_os,
-            ):
-                return True
-        return _hook_contains_marker(
-            handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets
-        )
-
-    positions = [
-        (group_index, handler_index)
-        for group_index, group in enumerate(hook_entries)
-        if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-        for handler_index, handler in enumerate(group["hooks"])
-        if isinstance(handler, dict)
-        and owns(group, handler)
-    ]
-    if previous_native is not None and sum(
-        _matches_native(owner, previous_native, hook_event, hook_entries[g],
-                        hook_entries[g]["hooks"][h], platform, host_os)
-        for g, h in positions
-    ) != 1:
-        raise ValueError("native predecessor must match exactly one registration")
+        managed_targets = {script_marker: {selected_target} | set((managed_targets or {}).get(script_marker, ()))}
+        positions = [
+            (group_index, handler_index)
+            for group_index, group in enumerate(hook_entries)
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for handler_index, handler in enumerate(group["hooks"])
+            if isinstance(handler, dict)
+            and _hook_contains_marker(handler, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
+        ]
     compatible = next((position for position in positions
                        if hook_entries[position[0]].get("matcher") == new_entry.get("matcher")), None)
     retained_metadata = (
@@ -581,7 +560,6 @@ def remove(
     expected_entry: dict[str, Any] | None = None,
     platform: str = "claude", host_os: str = "posix",
     managed_targets: dict[str, set[str]] | None = None,
-    native_invocation=None,
 ) -> bool:
     """Remove owned entries, or exact handlers when a retirement identity is supplied."""
     hooks = data.get("hooks")
@@ -591,31 +569,12 @@ def remove(
     if not isinstance(hook_entries, list):
         return False
     owner = _hook_health_owner()
-    native = native_invocation
-    if native is not None:
-        if expected_entry is None or native.marker != script_marker or not _matches_native(
-            owner, native, hook_event, expected_entry, expected_entry["hooks"][0], platform, host_os,
-        ):
-            raise ValueError("native retirement requires the exact selected registration")
-        native.recheck()
-        selected = [
-            index for index, group in enumerate(hook_entries)
-            if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-            for handler in group["hooks"]
-            if isinstance(handler, dict) and _matches_native(
-                owner, native, hook_event, group, handler, platform, host_os,
-            )
-        ]
-        if len(selected) != 1:
-            return False
-        indices = selected
-    else:
-        if expected_entry is not None:
-            selected_argv = owner._command_argv(expected_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
-            selected_target, _ = owner._invoked_script(selected_argv)
-            if selected_target is not None:
-                managed_targets = {script_marker: {selected_target}}
-        indices = find_our_entry_indices(hook_entries, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
+    if expected_entry is not None:
+        selected_argv = owner._command_argv(expected_entry["hooks"][0], "claude" if platform == "generic" else platform, host_os)
+        selected_target, _ = owner._invoked_script(selected_argv)
+        if selected_target is not None:
+            managed_targets = {script_marker: {selected_target}}
+    indices = find_our_entry_indices(hook_entries, script_marker, platform, host_os, owner=owner, managed_targets=managed_targets)
     if not indices:
         return False
     updated = []

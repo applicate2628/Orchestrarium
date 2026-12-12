@@ -18,7 +18,11 @@ CHECKS = {
     "frontend-engineer": ("stale completion", "semantic locators"),
     "model-view-engineer": ("destructive mutation", "stable identity"),
     "qt-ui-engineer": ("native mixed-DPI transition", "after close and reopen", "native capture"),
-    "ui-test-engineer": ("measured window device pixel ratio", "offscreen", "native capture"),
+    "ui-test-engineer": (
+        "measured window device pixel ratio", "offscreen",
+        "For a native display check, use native capture",
+        "An unavailable native probe remains `UNVERIFIED`",
+    ),
     "ux-designer": ("user-visible completion", "participant evidence"),
     "ux-reviewer": ("unassisted walkthrough", "participant evidence", "native capture"),
     "analyzing-video-bugs": ("fps_mode passthrough", "Equal file lengths", "source presentation timestamps", "UNVERIFIED"),

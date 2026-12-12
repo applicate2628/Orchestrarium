@@ -1,24 +1,37 @@
 # Native operations receiving components
 
-The Rust plan owns these source-only receiving components in the
-`orche-native-operations` Cargo package. The optional reminder dispatcher
-below is not installed or activated by this source tree. The pre-SDK publication matcher
-keeps its separate runtime owner and wire protocol; its lexical engine is
-extracted into the library in `native/publication-match/src/lib.rs`.
+The `orche-native-operations` package is for source qualification. The standalone
+matcher and Python SessionStart hook keep their production roles. Keep the sibling
+`native/publication-match` source available for Cargo dependency resolution.
+The optional `publication-match` library feature reuses its existing protocol.
 
-## MCP usage reminder
+## Optional dispatcher (Windows x64 qualification)
 
-Build the `orche-native` release binary with `--features reminder-cli --bin
-orche-native --locked`. Set `ORCHE_REMINDER_PAYLOAD` to the absolute path
-of a local build artifact containing the raw stdout of the canonical Python
-`scripts/universal-hooks/scripts/mcp-usage-reminder.py` from the same
-source and target output convention. Capture bytes without shell text
-re-encoding. In particular, Linux uses LF and Windows uses CRLF.
-The executable reads no stdin and performs no filesystem or provider action.
+The separate `native-dispatcher` feature builds `orche-native` for source
+qualification only. Neither the default build nor installation selects it.
+Selectors are case sensitive and checked before any input is read:
 
-Use the existing retained-package installer and registration owner. The
-feature does not select or trust the hook and does not change the Python
-production default. Linux standalone parity is not Linux installation proof.
+- `publication-match [--serial]` uses the same ordered matcher protocol.
+- `mcp-usage-reminder` is Windows-only. It writes the embedded SessionStart context
+  without reading stdin. On a known Windows pipe a disconnected reader is harmless;
+  other write or flush errors propagate. Other output keeps the advisory
+  write and gets no pipe-specific flush or close. Other platforms reject
+  this selector without claiming success.
+- Missing, unknown or extra arguments return 2 with a usage message on
+  stderr and nothing on stdout.
+
+Before building this binary on Windows (including tests with all features), capture
+the target's raw stdout from `scripts/universal-hooks/scripts/mcp-usage-reminder.py`
+with the same revision of `hook_common.py` and `mcp_continuity_policy.py`.
+Require a clean exit, empty stderr and a SessionStart event with nonempty
+context. Keep the original bytes and line ending, not a shell text copy.
+Set `ORCHE_REMINDER_PAYLOAD` to the absolute path of this build input.
+
+From the repository root, use `cargo build --manifest-path native/operations/Cargo.toml --locked --offline --release --features native-dispatcher --bin orche-native`.
+Compare the executable's reminder output with a fresh canonical emission.
+Record source, payload, executable, dependency and notice identities together.
+This does not register or trust a hook. Requalify the separate journal
+against the final native source and lockfile before packaging.
 
 ## Publication tree walk
 

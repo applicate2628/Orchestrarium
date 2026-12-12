@@ -4,17 +4,17 @@
   "files": {
     "model_routing/launch_policy.py": {
       "source": "scripts/model_routing/launch_policy.py",
-      "sha256": "eaf751a2d6347e01a78f38d0946b06296e1c596aeb78c761bc491795f7a12c78",
+      "sha256": "5c38b2345010431c7164818f7a49a3e5c03f68b26a07529fb75326a924965b6f",
       "destination": "scripts/model_routing/launch_policy.py"
     },
     "provider_prompt.py": {
       "source": "scripts/provider_prompt.py",
-      "sha256": "3725ff447395c1c5050d8a1ac7976a09bce7770368344c90800e892a6710820b",
+      "sha256": "b60d3f0d3f42bfe226123b32b4753cee3317bd2d1f0f35f234aeb5b33fcdb29e",
       "destination": "scripts/provider_prompt.py"
     },
     "process_supervision/process_runner.py": {
       "source": "scripts/process_supervision/process_runner.py",
-      "sha256": "e6d3fc06ebc493a24402a43a044052d1453e45d56acdc3a49f7501f04ecd4b90",
+      "sha256": "f47a9f8e6a457135b4c2b9102e785aa5a3a66c244968c639cac30b536459752c",
       "destination": "scripts/process_supervision/process_runner.py"
     },
     "invoke-codex-prompt.py": {
@@ -44,7 +44,7 @@
     },
     "external-prompt-governance.md": {
       "source": "shared/external-prompt-governance.md",
-      "sha256": "eac074f31532dd68e167075f43cdf1eafdb7b25b82cdaf4649d43b51f5039260",
+      "sha256": "f299f36bb928c4bce4a0cc45c278889266de7fa17dcc767fa69d0594455aa403",
       "destination": "scripts/external-prompt-governance.md"
     },
     "external-role-taxonomy.v1.json": {

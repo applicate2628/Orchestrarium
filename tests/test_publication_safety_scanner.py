@@ -81,6 +81,10 @@ def _join(*parts: str) -> str:
     return "".join(parts)
 
 
+def _fixture_object_id(kind: str, data: bytes) -> str:
+    return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
 def _git() -> str | None:
     from shutil import which
     return which("git")
@@ -1042,7 +1046,8 @@ class TestPublicationSafetyScanner(unittest.TestCase):
         response = subprocess.CompletedProcess([], 0, stdout=b"M\0node\0", stderr=b"")
         for blob, expected in ((b"old\r\nnew\n", frozenset({2})),
                                (b"old\x0bmore\nnew\n", None)):
-            with self.subTest(expected=expected), (
+            with (
+                self.subTest(expected=expected),
                 mock.patch.object(module, "_run_git", return_value=response),
                 mock.patch.object(module, "_staged_index_binding", return_value=("100644", "b" * 40, b"node")),
                 mock.patch.object(module, "_staged_post_image", return_value=blob),
@@ -2006,6 +2011,67 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                              report["otherFindingsShown"])
             self.assertIn("machine-path", report["otherFindingClassesShown"])
 
+    def test_history_diagnostics_separates_matching_paths_in_distinct_blobs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            label = "synthetic-report-source.txt"
+            oids = set()
+            for suffix in ("first", "second"):
+                self._commit_file(repo, label, self._synthetic_history_message() + "\n" + suffix)
+                oids.add(subprocess.check_output(
+                    [_git(), "-C", str(repo), "rev-parse", "HEAD:" + label], text=True,
+                ).strip())
+            argv = [sys.executable, str(CANONICAL_SCANNER), "--range", "origin",
+                    "main", "--range-source", "claude"]
+            # Keep receiver discovery on the local Git fixture. Fail even
+            # if an optional Python lookup catches the denial.
+            offline = r"""
+import runpy
+import sys
+
+attempts = []
+
+def guard(event, args):
+    if event not in {"socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
+                     "socket.gethostbyname_ex", "socket.sendto"}:
+        return
+    address = args[1] if event in {"socket.connect", "socket.sendto"} else args[0]
+    host = address[0] if isinstance(address, tuple) else address
+    if host not in {"127.0.0.1", "::1"}:
+        attempts.append(event)
+        raise OSError("test denied non-loopback network access")
+
+sys.addaudithook(guard)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    if attempts:
+        raise SystemExit(29)
+"""
+            env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+            regular = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:]], cwd=repo, env=env, capture_output=True, text=True,
+            )
+            diag = subprocess.run(
+                [argv[0], "-c", offline, *argv[1:], "--history-diagnostics"],
+                cwd=repo, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual((regular.returncode, diag.returncode), (1, 1))
+            report = json.loads(diag.stdout)
+            self.assertFalse(report["publicationAuthority"])
+            self.assertEqual(report["receiverObjectAttribution"]["externalApiVisibility"], "not-checked")
+            findings = report["historyMachinePathObjects"]
+            self.assertEqual({row["blobOid"] for row in findings}, oids)
+            self.assertEqual(len(findings), 2)
+            self.assertEqual({row["line"] for row in findings}, {1})
+            self.assertEqual(len({row["pathSha256"] for row in findings}), 1)
+            self.assertEqual(report["unattributedHistoryMachinePathFindingsShown"], 0)
+            self.assertTrue(all(row["class"] == "machine-path" for row in findings))
+            self.assertNotIn(label, diag.stdout + diag.stderr)
+            self.assertNotIn("synthetic", diag.stdout + diag.stderr)
+            self.assertTrue(all(oid not in regular.stdout + regular.stderr for oid in oids))
+
     def test_range_mode_clean_scan_reports_remote_dst_tip_receipt(self) -> None:
         # The exact receipt shape check-git-push-gate.py's SCAN_CLEAN_RANGE_
         # REGEX matches: mode word "range", a non-empty examined count, and
@@ -2086,6 +2152,84 @@ class TestPublicationSafetyScannerRangeMode(unittest.TestCase):
                 self.assertEqual(outcome.refusal.failure_id, "PS-MSG-READ-TIMEOUT")
                 stdout, _, exit_code = scanner._format_outcome(outcome)
                 self.assertEqual((stdout, exit_code), ("", 2))
+
+    def test_sustained_scan_warns_once_and_never_revives_stalled_work(self) -> None:
+        scanner = _load_canonical_scanner("scanner_inactivity_advisory")
+        clock = mock.Mock(return_value=10.0)
+        warning = io.StringIO()
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(warning):
+            for tick in (10.75, 11.5, 12.0):
+                clock.return_value = tick
+                self.assertEqual(budget.observe_unit(), tick)
+            clock.return_value = 13.0
+            self.assertIsNone(budget.observe_unit())
+            self.assertEqual(budget.remaining(), 0.0)
+        self.assertEqual(warning.getvalue().count("verified work continues"), 1)
+
+        failed_stderr = mock.Mock()
+        failed_stderr.write.side_effect = OSError("closed")
+        clock.return_value = 10.0
+        budget = scanner._ScanInactivity(11.0, 1.0, clock=clock, warn=True)
+        with contextlib.redirect_stderr(failed_stderr):
+            self.assertEqual(budget.observe_unit(), 10.0)
+            clock.return_value = 10.5
+            self.assertEqual(budget.observe_unit(), 10.5)
+            clock.return_value = 11.0
+            self.assertEqual(budget.observe_unit(), 11.0)
+        failed_stderr.write.assert_called_once()
+        self.assertEqual(budget.remaining(), 1.0)
+
+    def test_productive_standalone_range_survives_elapsed_budget(self) -> None:
+        scanner = _load_canonical_scanner("scanner_productive_standalone_range")
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_range_repo(Path(td))
+            for number in range(4):
+                self._commit_file(repo, f"new-{number}.txt", f"ordinary text {number}")
+            elapsed = 0.0
+            acquisition_deadline = None
+            original_step = scanner._VerifiedWorkPhase.step
+            original_time_left = scanner._time_left
+            original_budget_init = scanner._ScanInactivity.__init__
+            original_acquisition = scanner._acquire_indexed_history
+
+            def time_left(deadline, clock=None):
+                if deadline is acquisition_deadline and isinstance(deadline, float) and clock is not None:
+                    return original_time_left(deadline, lambda: clock() + elapsed)
+                return original_time_left(deadline, clock)
+
+            def budget_init(budget, initial, interval, **options):
+                original_budget_init(budget, initial, interval,
+                                     clock=lambda: time.monotonic() + elapsed, **options)
+
+            async def acquire(*args, **kwargs):
+                nonlocal acquisition_deadline
+                acquisition_deadline = args[4]
+                try:
+                    return await original_acquisition(*args, **kwargs)
+                finally:
+                    acquisition_deadline = None
+
+            def consume_work(phase):
+                nonlocal elapsed
+                if phase._name == "acquired":
+                    elapsed += 2.0
+                original_step(phase)
+
+            before = Path.cwd()
+            try:
+                os.chdir(repo)
+                with mock.patch.object(scanner._ScanInactivity, "__init__", budget_init), \
+                        mock.patch.object(scanner._VerifiedWorkPhase, "step", consume_work), \
+                        mock.patch.object(scanner, "_acquire_indexed_history", acquire), \
+                        mock.patch.object(scanner, "_time_left", time_left):
+                    outcome = asyncio.run(scanner._scan_range_async(
+                        "origin", "main", lambda _: (), source_revision="HEAD", scan_timeout=5.0,
+                    ))
+            finally:
+                os.chdir(before)
+            self.assertGreater(elapsed, 5.0)
+            self.assertEqual(outcome.kind, "clean", outcome.refusal)
 
     def test_range_acquisition_verifies_object_bytes_before_indexing(self) -> None:
         scanner = _load_canonical_scanner("scanner_range_object_identity")
@@ -3098,14 +3242,26 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
     def test_history_metadata_volume_does_not_stop_individually_valid_commits(self):
         module = _load_canonical_scanner("_scanner_metadata_volume")
-        ids = tuple(f"{index:040x}" for index in range(1, 34))
-        tree = hashlib.sha1(b"tree 0\0").hexdigest()
-        parents = tuple((oid, ids[i + 1:i + 2]) for i, oid in enumerate(ids))
+        tree = _fixture_object_id("tree", b"")
+        message = b"synthetic fixture data\n" * 24_000
+        commits = {}
+        parent_edges = []
+        prior = ()
+        for _ in range(33):
+            prefix = b"tree " + tree.encode("ascii") + b"\n"
+            if prior:
+                prefix += b"parent " + prior[0].encode("ascii") + b"\n"
+            raw = prefix + b"\n" + message
+            oid = _fixture_object_id("commit", raw)
+            commits[oid] = raw
+            parent_edges.append((oid, prior))
+            prior = (oid,)
+        parents = tuple(reversed(parent_edges))
+        ids = tuple(oid for oid, _ in parents)
         selection = module.RangeSelection(
             "origin", "main", "main", ids[0], ids, (*ids, tree),
             expected_parents=parents,
         )
-        message = b"synthetic fixture data\n" * 24_000
         self.assertGreater(len(message) * len(ids), 16 * 1024 * 1024)
         self.assertLess(len(message) + 100, 1024 * 1024)
 
@@ -3113,10 +3269,7 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
             async def read(self, oid, _object_type, *, scan_deadline):
                 if oid == tree:
                     return module.ObjectReadSuccess(oid, oid, "tree", b"")
-                prefix = b"tree " + tree.encode() + b"\n"
-                for parent in dict(parents)[oid]:
-                    prefix += b"parent " + parent.encode() + b"\n"
-                return module.ObjectReadSuccess(oid, oid, "commit", prefix + b"\n" + message)
+                return module.ObjectReadSuccess(oid, oid, "commit", commits[oid])
 
         seen = []
 
@@ -3141,50 +3294,100 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_history_line_bound_is_checked_once_per_verified_blob(self):
-        module = _load_canonical_scanner("_scanner_line_bound_owner")
-        commit, tree = "1" * 40, "2" * 40
+    def test_history_passes_whole_admitted_blob_to_each_policy_path(self):
+        module = _load_canonical_scanner("_scanner_whole_line_owner")
         paths = (b"a.txt", b"b.txt")
-        for payload, clean in ((b"clean\nlines\n", True), (b"unbroken\n", False)):
-            with self.subTest(clean=clean):
-                blob = hashlib.sha1(f"blob {len(payload)}\0".encode() + payload).hexdigest()
+        former_cap = 8 * 1024 * 1024
+        for size, binary in (
+            (former_cap, False), (former_cap + 1, False),
+            (former_cap + 1, True), (module._MAX_BLOB_BYTES, True),
+        ):
+            with self.subTest(size=size, binary=binary):
+                payload = (b"\0" if binary else b"X") * (size - 4) + b"TAIL"
+                blob = _fixture_object_id("blob", payload)
                 raw_tree = b"".join(b"100644 " + path + b"\0" + bytes.fromhex(blob)
                                     for path in paths)
+                tree = _fixture_object_id("tree", raw_tree)
+                raw_commit = b"tree " + tree.encode("ascii") + b"\n\nsynthetic"
+                commit = _fixture_object_id("commit", raw_commit)
                 records = {
-                    commit: ("commit", b"tree " + tree.encode() + b"\n\nsynthetic"),
+                    commit: ("commit", raw_commit),
                     tree: ("tree", raw_tree), blob: ("blob", payload),
                 }
                 selection = module.RangeSelection(
                     "origin", "main", "main", commit, (commit,), (commit, tree, blob)
                 )
+                seen = []
 
                 class Reader:
                     async def read(self, oid, _object_type, *, scan_deadline):
                         kind, raw = records[oid]
                         return module.ObjectReadSuccess(oid, oid, kind, raw)
 
+                def observe_text(text, path, _machine_paths, *, subject_kind, **_):
+                    if subject_kind == "history-blob":
+                        number, offset, line = next(module._selected_text_lines(text, path, subject_kind))
+                        self.assertEqual((number, offset, len(line), line[-4:]), (1, 0, size, "TAIL"))
+                        seen.append(path)
+                    return []
+
+                def observe_binary(raw, path, _machine_paths, **_):
+                    self.assertEqual((len(raw), raw[-4:]), (size, b"TAIL"))
+                    seen.append(path)
+                    return []
+
                 async def exercise():
-                    with (mock.patch.object(module, "_line_limit_refusal",
-                                            wraps=module._line_limit_refusal) as bounds,
-                          mock.patch.object(module, "_MAX_LINE_BYTES", 7),
-                          mock.patch.object(module, "_content_hits", return_value=()) as detector):
+                    with (mock.patch.object(module, "_content_hits", side_effect=observe_text),
+                          mock.patch.object(module, "_binary_content_hits", side_effect=observe_binary)):
                         result = await module._acquire_history(
                             selection, Reader(), None, module.CoverageRecorder((commit,)),
-                            asyncio.get_running_loop().time() + 10,
+                            asyncio.get_running_loop().time() + 15,
                         )
-                    bounds.assert_called_once_with(payload)
-                    if not clean:
-                        self.assertEqual((result.failure_id, result.reason),
-                                         ("PS-MSG-LIMIT", "line-bytes"))
-                        return
-                    history, _coverage, findings = result
-                    self.assertEqual({call.args[1] for call in detector.call_args_list
-                                      if call.kwargs["subject_kind"] == "history-blob"},
-                                     {path.decode() for path in paths})
+                    self.assertNotIsInstance(result, module.Refusal)
+                    history, coverage, findings = result
+                    self.assertEqual(seen, [path.decode() for path in paths])
                     self.assertEqual(len(history.subjects), len(paths))
+                    self.assertEqual(coverage.scanned_message_oids, (commit,))
                     self.assertEqual(findings, ())
 
                 asyncio.run(exercise())
+
+    def test_oversize_transport_subject_is_classified_locally_without_native_failure_fallback(self):
+        module = _load_canonical_scanner("_scanner_large_matcher_subject")
+        native_inputs = []
+        short = ("fixture small", False)
+        large = ("x" * (2 * 1024 * 1024) + " suffix", True)
+        candidate = (short, large, ("tail", False))
+
+        class NativeMatcher:
+            async def match(self, rows, deadline):
+                native_inputs.append(tuple(rows))
+                if any(len(text) > 2 * 1024 * 1024 for text, _ in rows):
+                    raise ValueError("fixture native engine cannot classify this subject")
+                return tuple((("native evidence", text),) for text, _ in rows)
+
+        async def probe():
+            owner = module._HistoryProcesses(None, None)
+            owner._serial = False
+            owner._matcher_context = object()
+            owner._matcher = NativeMatcher()
+            deadline = asyncio.get_running_loop().time() + 10
+            matched = await owner.match(candidate, deadline)
+            self.assertEqual(native_inputs, [(short, candidate[2])])
+            self.assertEqual(matched, ((("native evidence", "fixture small"),),
+                                       None, (("native evidence", "tail"),)))
+            self.assertIsNone((await owner.match((large,), deadline))[0])
+            self.assertEqual(len(native_inputs), 1)
+
+            class BrokenMatcher:
+                async def match(self, rows, deadline):
+                    raise ValueError("fixture existing worker failure")
+
+            owner._matcher = BrokenMatcher()
+            with self.assertRaisesRegex(ValueError, "existing worker failure"):
+                await owner.match(candidate, deadline)
+
+        asyncio.run(probe())
 
     def test_range_first_push_empty_remote_scans_clean_initial_commit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4433,7 +4636,10 @@ class TestPublicationSafetyScannerV3(unittest.TestCase):
                 "import pathlib,subprocess,sys;"
                 "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
                 "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-                "pathlib.Path(sys.argv[1]).write_text(str(child.pid),encoding='ascii');"
+                "pid_file=pathlib.Path(sys.argv[1]);"
+                "pending=pid_file.with_suffix('.pending');"
+                "pending.write_text(str(child.pid),encoding='ascii');"
+                "pending.replace(pid_file);"
                 "sys.stdin.buffer.read()"
             )
 
@@ -6348,6 +6554,71 @@ class TestReviewedCandidateProjection(unittest.TestCase):
         empty = dataclasses.replace(outcome, review=dataclasses.replace(evidence, applied=0))
         self.assertEqual(scanner._format_outcome(empty)[2], 2)
 
+    def _captured_policy_fixture(self):
+        scanner, policy = self._owners()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            leaf = home / ".agents" / "publication" / "reviewed-exceptions.json"
+            leaf.parent.mkdir(parents=True)
+            leaf.write_bytes(policy.canonical_document(1, []))
+            with mock.patch.object(policy.Path, "home", return_value=home):
+                read = policy.read_policy_snapshot(policy.resolve_trusted_origin(), repo)
+        self.assertEqual(read.snapshot["status"], "captured")
+        return scanner, policy, read
+
+    def _prepare_captured(self, scanner, policy, snapshot, observation):
+        # Synthetic child closure only; use the real policy decoder, not an
+        # approval, live policy file or publication operation.
+        injection = {
+            "__injected_review_policy_module__": policy,
+            "__injected_review_execution__": "gate-captured-v1",
+            "__injected_review_policy_snapshot__": snapshot,
+            "__injected_review_repository_observation__": observation,
+        }
+        with (
+            mock.patch.object(policy, "__file__", "<closure>/publication_review_policy.py"),
+            mock.patch.dict(scanner.__dict__, injection),
+        ):
+            return scanner._prepare_review_evaluation(REPO_ROOT, time.monotonic() + 10)
+
+    def test_captured_child_decodes_its_snapshot_once_per_evaluation(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        observation = {"status": "not-requested", "repository": None, "diagnostic": "not-needed"}
+        with mock.patch.object(policy, "decode_policy_snapshot", wraps=policy.decode_policy_snapshot) as decode:
+            for count in (1, 2):
+                evaluation, exchanges = self._prepare_captured(scanner, policy, supplied.snapshot, observation)
+                self.assertEqual(decode.call_count, count)
+                self.assertIs(decode.call_args.args[0], supplied.snapshot)
+                self.assertEqual(evaluation.read, supplied)
+                self.assertIsNot(evaluation.read.snapshot, supplied.snapshot)
+                self.assertEqual(evaluation.execution, "gate-captured-v1")
+                self.assertEqual(exchanges, [])
+        observation.clear()
+        self.assertIsNone(evaluation.repository)
+
+    def test_captured_child_refuses_invalid_snapshot_before_invalid_observation(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        corrupted = dict(supplied.snapshot, rawSha256="0" * 64)
+        with self.assertRaisesRegex(policy.PolicyInputError, "^snapshot-raw-digest$"):
+            self._prepare_captured(scanner, policy, corrupted, {})
+        with self.assertRaisesRegex(RuntimeError, "^review-policy-repository$"):
+            self._prepare_captured(scanner, policy, supplied.snapshot, {})
+
+    def test_explicit_policy_read_is_compared_to_its_decoded_snapshot(self):
+        scanner, policy, supplied = self._captured_policy_fixture()
+        mismatches = {"snapshot_id": "0" * 64, "usable_records": ({"id": "different"},)}
+        for execution in ("standalone-v1", "gate-captured-v1"):
+            for field, value in mismatches.items():
+                with self.subTest(execution=execution, field=field), self.assertRaisesRegex(
+                    RuntimeError, "^review-policy-snapshot$"
+                ):
+                    scanner.ReviewEvaluation(
+                        policy_module=policy, policy_read=dataclasses.replace(supplied, **{field: value}),
+                        repository_observation={}, execution=execution,
+                    )
+
     def test_absent_policy_does_not_request_repository_metadata(self):
         scanner, policy = self._owners()
         policy_read = policy.decode_policy_snapshot({
@@ -6515,3 +6786,212 @@ def test_binary_matcher_batches_preserve_complete_findings_and_reject_short_outp
             )
 
     asyncio.run(verify())
+
+
+@unittest.skipUnless(os.name == "nt", "Windows scanner launch custody")
+def test_windows_scanner_keeps_pending_launch_owner_for_both_callers(monkeypatch):
+    import asyncio
+    import gc
+    import weakref
+
+    module = _load_canonical_scanner("_launch_custody_scanner")
+    references = []
+    retries = []
+
+    class Pending:
+        def close(self):
+            retries.append("close")
+
+        def settle(self, *_args, **_kwargs):
+            retries.append("settle")
+
+    def launch(**_kwargs):
+        pending = Pending()
+        references.append(weakref.ref(pending))
+        error = module.WindowsJobError("WJOB-RESUME", "process-resume")
+        error.windows_job_pending_owner = pending
+        raise error
+
+    monkeypatch.setattr(module.WindowsJobOwnerV1, "launch", staticmethod(launch))
+    argv = (sys.executable, "-c", "pass")
+    case = unittest.TestCase()
+    with case.assertRaises(module.WindowsJobError) as caught:
+        module._run_windows_owned_process(list(argv), text=False, timeout=5.0, env=None)
+    assert caught.exception.failure_id == "WJOB-RESUME"
+    del caught
+    with case.assertRaises(module.WindowsJobError) as caught:
+        asyncio.run(module._create_windows_owned_async_process(argv))
+    assert caught.exception.failure_id == "WJOB-RESUME"
+    del caught
+    gc.collect()
+    assert len(references) == 2 and all(ref() is not None for ref in references)
+    assert not retries
+
+
+def test_standalone_history_diagnostic_retains_verified_inactivity_budget(monkeypatch, capsys):
+    scanner = _load_canonical_scanner("_orche_standalone_inactivity_test")
+    root = Path("ordinary-diagnostic-fixture")
+    policy = SimpleNamespace(repository_digest=lambda repository: "fixture",
+                             C=lambda value: json.dumps(value, sort_keys=True).encode("ascii"))
+    observation = {"status": "captured", "repository": "fixture"}
+    selection = scanner.RangeSelection("origin", "destination", "source", "a" * 40, (),
+                                       destination_endpoint_sha256="b" * 64)
+    settled = scanner.ScanOutcome("clean", "range", selection=selection, coverage=object(),
+                                  history=SimpleNamespace(commit_ids=(), commit_set="c" * 64))
+    earlier = scanner.ScanOutcome("refusal", "range",
+                                  refusal=scanner._refusal("PS-MSG-READ", "reader"))
+
+    for state in ("settled", "expired-during-formatting", "earlier-refusal"):
+        with monkeypatch.context() as local:
+            tick = [10.0]
+            captures = []
+            refusals = []
+
+            def capture(actual_policy, actual_root, budget):
+                assert actual_policy is policy and actual_root == root
+                assert isinstance(budget, scanner._ScanInactivity)
+                captures.append(budget)
+                return observation, ()
+
+            def range_scan(remote, destination, finder, *, source_revision, work_budget, diagnostic_objects):
+                assert (remote, destination, source_revision, finder) == ("origin", "destination", "source", None)
+                assert work_budget is captures[0]
+                assert diagnostic_objects is True
+                if state == "earlier-refusal":
+                    tick[0] = 12.0
+                    return earlier
+                tick[0] = 10.75
+                scanner._VerifiedWorkPhase("classified", budget=work_budget).step()
+                tick[0] = 11.25  # Past the original cutoff; the completed unit renewed it.
+                assert work_budget.remaining() == 0.5
+                return settled
+
+            def format_report(value, **kwargs):
+                if state == "expired-during-formatting":
+                    tick[0] = 11.75
+                return json.dumps(value, **kwargs)
+
+            def emit_refusal(outcome):
+                refusals.append(outcome)
+                return 2
+
+            local.setattr(scanner, "_SCAN_DEADLINE_SECONDS", 1.0)
+            local.setattr(scanner, "time", SimpleNamespace(monotonic=lambda: tick[0]))
+            local.setattr(scanner, "json", SimpleNamespace(dumps=format_report))
+            local.setattr(scanner, "_load_review_policy_module", lambda: policy)
+            local.setattr(scanner, "_capture_review_repository", capture)
+            local.setattr(scanner, "_scan_range", range_scan)
+            local.setattr(scanner, "_emit_outcome", emit_refusal)
+            status = scanner._emit_history_diagnostics(root, "origin", "destination", "source", None)
+            stdout = capsys.readouterr().out
+
+            if state == "earlier-refusal":
+                assert status == 2 and len(captures) == 1 and not stdout
+                assert len(refusals) == 1 and refusals[0] is earlier
+            else:
+                assert len(captures) == 2 and captures[0] is captures[1]
+                if state == "settled":
+                    assert status == 0 and not refusals
+                    parsed = json.loads(stdout)
+                    assert parsed["reportComplete"] is True and parsed["publicationAuthority"] is False
+                else:
+                    assert status == 2 and not stdout and len(refusals) == 1
+                    assert refusals[0].kind == "refusal"
+                    assert refusals[0].refusal.failure_id == "PS-MSG-READ-TIMEOUT"
+
+
+def test_standalone_range_selection_keeps_one_live_or_fixed_deadline(monkeypatch):
+    scanner = _load_canonical_scanner("_orche_range_selection_inactivity_test")
+    request = scanner.RangeRequest("origin", "refs/heads/ordinary", "HEAD")
+    tip, prior, blob = ("a" * 40, "b" * 40, "c" * 40)
+    object_format = scanner._SHA1_OBJECT_FORMAT
+    endpoint = "ordinary-fixture-receiver"
+    revisions = f"{tip}\n^{prior}\n".encode("ascii")
+    parents = ((tip, (prior,)),)
+    objects = (tip, blob)
+
+    for kind in ("inactivity", "fixed", "expired-in-setup"):
+        with monkeypatch.context() as local:
+            tick = [10.0]
+            clock = lambda: tick[0]
+            budget = 13.0 if kind == "fixed" else scanner._ScanInactivity(13.0, 3.0, clock=clock)
+            expired = kind == "expired-in-setup"
+            # The loop clock has a different origin but advances at the same rate.
+            fake_loop = SimpleNamespace(time=lambda: 100.0 + tick[0] - 10.0)
+            active = kind == "inactivity"
+
+            def check_deadline(value, remaining):
+                if active:
+                    assert value is budget
+                    assert value.remaining() == remaining
+                else:
+                    assert value == 103.0
+                    assert value - fake_loop.time() == remaining
+
+            def resolve(source, timeout_seconds, *, object_format):
+                assert source == request.source and timeout_seconds == 3.0
+                assert object_format is scanner._SHA1_OBJECT_FORMAT
+                tick[0] = 13.0 if expired else 10.5
+                return tip
+
+            async def choose(remote, *, deadline):
+                assert remote == request.remote
+                check_deadline(deadline, 2.5)
+                tick[0] += 0.5
+                return endpoint
+
+            async def read_graph(*args, **kwargs):
+                check_deadline(kwargs["deadline"], 2.0)
+                tick[0] = 11.5
+                if active:
+                    assert budget.observe_unit() == tick[0]
+                return parents
+
+            async def read_objects(*args, **kwargs):
+                check_deadline(kwargs["deadline"], 3.0 if active else 1.5)
+                return objects
+
+            remotes = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout="origin\n"))
+            choose_destination = mock.AsyncMock(side_effect=choose)
+            destination_oid = mock.AsyncMock(return_value=prior)
+            graph = mock.AsyncMock(side_effect=read_graph)
+            object_ids = mock.AsyncMock(side_effect=read_objects)
+            local.setattr(scanner, "time", SimpleNamespace(monotonic=clock))
+            local.setattr(scanner, "asyncio", SimpleNamespace(get_running_loop=lambda: fake_loop))
+            local.setattr(scanner, "_run_range_git", remotes)
+            local.setattr(scanner, "_detect_git_object_format", mock.Mock(return_value=object_format))
+            local.setattr(scanner, "_graft_overlay_present", mock.Mock(return_value=False))
+            local.setattr(scanner, "_resolve_commit", resolve)
+            local.setattr(scanner, "_unique_push_destination", choose_destination)
+            local.setattr(scanner, "_remote_destination_oid", destination_oid)
+            local.setattr(scanner, "_read_parent_graph_bounded", graph)
+            local.setattr(scanner, "_read_git_oid_lines_bounded", object_ids)
+
+            selection = asyncio.run(scanner._range_selection(request, budget))
+            remotes.assert_called_once_with(["remote"], text=True, timeout=3.0)
+            if expired:
+                assert selection.failure_id == "PS-MSG-READ-TIMEOUT"
+                choose_destination.assert_not_awaited()
+                destination_oid.assert_not_awaited()
+                graph.assert_not_awaited()
+                object_ids.assert_not_awaited()
+                continue
+            shared_deadline = budget if active else 103.0
+            choose_destination.assert_awaited_once_with(request.remote, deadline=shared_deadline)
+            destination_oid.assert_awaited_once_with(
+                endpoint, request.destination, deadline=shared_deadline, object_format=object_format,
+            )
+            graph.assert_awaited_once_with(
+                scanner._range_git_argv("rev-list", "--parents", "--topo-order", "--stdin"),
+                deadline=shared_deadline, object_format=object_format, input_bytes=revisions,
+            )
+            object_ids.assert_awaited_once_with(
+                scanner._range_git_argv("rev-list", "--objects", "--no-object-names", "--stdin"),
+                count_cap=scanner._MAX_OBJECTS, byte_cap=object_format.list_byte_cap(scanner._MAX_OBJECTS),
+                deadline=shared_deadline, object_format=object_format, input_bytes=revisions,
+            )
+            assert isinstance(selection, scanner.RangeSelection)
+            assert (selection.tip, selection.destination_oid, selection.expected_oids) == (tip, prior, (tip,))
+            assert (selection.object_oids, selection.expected_parents, selection.prior_receiver_roots) == (
+                objects, parents, (prior,),
+            )

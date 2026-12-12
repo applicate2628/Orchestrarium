@@ -1,12 +1,25 @@
 """The publication coverage inventory does not depend on index build order."""
 from contextlib import closing
 from pathlib import Path
+import hashlib
 import runpy
 import sqlite3
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCANNER = ROOT / "scripts/universal-hooks/scripts/check-publication-safety.py"
+
+
+def test_git_object_oid_matches_the_canonical_frame_in_both_formats():
+    object_oid = runpy.run_path(str(SCANNER))["_git_object_oid"]
+    for algorithm in ("sha1", "sha256"):
+        blob = b"ordinary text\n"
+        blob_hash = hashlib.new(algorithm, b"blob 14\0ordinary text\n")
+        assert object_oid(algorithm, "blob", blob) == blob_hash.hexdigest()
+
+        tree = b"100644 ordinary.txt\0" + blob_hash.digest()
+        tree_oid = hashlib.new(algorithm, b"tree %d\0" % len(tree) + tree).hexdigest()
+        assert object_oid(algorithm, "tree", tree) == tree_oid
 
 
 def test_path_query_index_is_built_after_admission_without_changing_coverage():
@@ -306,3 +319,142 @@ def test_native_identity_seal_rejects_missing_or_out_of_scope_blobs():
                 assert tags.singleton == "selected-tag"
             else:
                 assert seal.reason == "blob-set"
+
+def test_receiver_overlap_progress_preserves_selection_and_does_not_revive_expiry(monkeypatch):
+    import asyncio
+
+    async def case(length, idle):
+        scanner = runpy.run_path(str(SCANNER))
+        subtract = scanner["_subtract_receiver_object_intersection"]
+        clock = [0]
+        seen = []
+        retained = "a" * length
+        old = "b" * length
+        prior = "c" * length
+        fmt = scanner["_SHA1_OBJECT_FORMAT" if length == 40 else "_SHA256_OBJECT_FORMAT"]
+        budget = scanner["_ScanInactivity"](10, 10, clock=lambda: clock[0])
+
+        async def records(argv, *, deadline, object_format, store_row, **kwargs):
+            assert deadline is budget and object_format is fmt
+            for elapsed, oid in ((2, old), (12 if idle else 6, prior), (6, "d" * length)):
+                clock[0] += elapsed
+                if deadline.remaining() <= 0:
+                    return scanner["_refusal"]("PS-MSG-READ-TIMEOUT", "deadline")
+                assert store_row(oid)
+            return ()
+
+        with monkeypatch.context() as scope, closing(sqlite3.connect("")) as db:
+            scope.setitem(subtract.__globals__, "_read_git_oid_lines_bounded", records)
+            scope.setitem(subtract.__globals__, "__injected_verified_completion__",
+                          lambda phase, count: seen.append((phase, count)))
+            index = scanner["_HistoryIndex"](db)
+            assert index.add_selected_object(retained)
+            assert index.add_selected_object(old)
+            refusal = await subtract(index, (prior,), fmt, budget)
+            if idle:
+                assert refusal.failure_id == "PS-MSG-READ-TIMEOUT"
+                assert budget.remaining() <= 0
+                assert set(index.selected_objects()) == {retained, old}
+                assert seen == [("receiver-objects", 1)]
+            else:
+                assert refusal is None
+                assert list(index.selected_objects()) == [retained]
+                assert seen[-1] == ("receiver-objects", 3)
+
+    for length in (40, 64):
+        for idle in (False, True):
+            asyncio.run(case(length, idle))
+
+def test_compatibility_selection_does_not_start_reader_after_resolved_tip_expires(monkeypatch):
+    import asyncio
+    import subprocess
+    import pytest
+
+    scanner = runpy.run_path(str(SCANNER))
+    selector = scanner["_native_commit_range_selection"]
+    owner = selector.__globals__
+    fmt = scanner["_SHA1_OBJECT_FORMAT"]
+    tip = "a" * 40
+    target = "refs/heads/left"
+    row = scanner["NativePushUpdate"](target.encode(), tip, target.encode(), "0" * 40)
+    req = scanner["NativePushRequest"](fmt, {}, "https://fixture.invalid", "", "", "", "", "", (row,))
+    clock = [0]
+    budget = scanner["_ScanInactivity"](10, 10, clock=lambda: clock[0])
+
+    async def roots(*args, **kwargs):
+        return ()
+
+    def resolve(*args, **kwargs):
+        clock[0] = 10
+        return tip
+
+    async def unexpected_reader(*args, **kwargs):
+        pytest.fail("An expired post-resolution window must not start a Git reader")
+
+    monkeypatch.setitem(owner, "_detect_git_object_format", lambda _: fmt)
+    monkeypatch.setitem(owner, "_graft_overlay_present", lambda _: False)
+    monkeypatch.setitem(owner, "_native_prior_receiver_roots", roots)
+    monkeypatch.setitem(owner, "_resolve_commit", resolve)
+    monkeypatch.setitem(owner, "_read_parent_graph_bounded", unexpected_reader)
+
+    async def check():
+        with scanner["_open_history_index"](budget) as index, pytest.raises(subprocess.TimeoutExpired):
+            await selector(scanner["RangeRequest"]("fixture", target, tip), req, budget, index)
+
+    asyncio.run(check())
+
+
+def test_compatibility_selection_keeps_accepted_work_live_across_refs(monkeypatch):
+    import asyncio
+
+    async def check(compact):
+        scanner = runpy.run_path(str(SCANNER))
+        selector = scanner["_native_commit_range_selection"]
+        owner = selector.__globals__
+        fmt = scanner["_SHA256_OBJECT_FORMAT"]
+        left, shared, right, left_tree, right_tree = (letter * 64 for letter in "abcde")
+        target = "refs/heads/left"
+        left_row = scanner["NativePushUpdate"](target.encode(), left, target.encode(), "0" * 64)
+        right_row = scanner["NativePushUpdate"](b"refs/heads/right", right, b"refs/heads/right", "0" * 64)
+        req = scanner["NativePushRequest"](fmt, {}, "https://fixture.invalid", "", "", "", "", "", (left_row, right_row))
+        clock = [0]
+        budget = scanner["_ScanInactivity"](10, 10, clock=lambda: clock[0])
+        emitted = []
+
+        async def roots(*args, **kwargs):
+            return ()
+
+        async def graph(argv, *, deadline, object_format, input_bytes, store_row, indexed_only):
+            assert deadline is budget and object_format is fmt and indexed_only is compact
+            tip = input_bytes.splitlines()[0].decode()
+            for oid, parents in ((tip, (shared,)), (shared, ())):
+                clock[0] += 2
+                assert deadline.remaining() > 0 and store_row(oid, parents)
+            return ()
+
+        async def objects(argv, *, deadline, object_format, input_bytes, store_row, **kw):
+            assert deadline is budget and object_format is fmt
+            tip = input_bytes.splitlines()[0].decode()
+            for oid in (tip, shared, left_tree if tip == left else right_tree):
+                clock[0] += 2
+                assert deadline.remaining() > 0 and store_row(oid)
+            return ()
+
+        with monkeypatch.context() as patch:
+            patch.setitem(owner, "_detect_git_object_format", lambda _: fmt)
+            patch.setitem(owner, "_graft_overlay_present", lambda _: False)
+            patch.setitem(owner, "_native_prior_receiver_roots", roots)
+            patch.setitem(owner, "_resolve_commit", lambda oid, *a, **k: oid)
+            patch.setitem(owner, "_read_parent_graph_bounded", graph)
+            patch.setitem(owner, "_read_git_oid_lines_bounded", objects)
+            patch.setitem(owner, "__injected_verified_completion__", lambda p, n: emitted.append((p, n)))
+            with scanner["_open_history_index"](budget) as index:
+                result = await selector(scanner["RangeRequest"]("fixture", target, left), req, budget, index, compact_graph=compact)
+                assert isinstance(result, scanner["RangeSelection"])
+                assert list(index.selected_commit_ids()) == [left, shared, right]
+                assert set(index.selected_objects()) == {left, shared, right, left_tree, right_tree}
+                assert len(result.object_oids) == 5 and clock[0] == 20
+                assert emitted[-1] == ("range-selection", 10)
+
+    asyncio.run(check(False))
+    asyncio.run(check(True))

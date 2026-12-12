@@ -3,12 +3,24 @@ from pathlib import Path
 import json
 import runpy
 import subprocess
+import tempfile
 import sys
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RESOLVER = ROOT / "scripts/resolve-agents-mode.py"
+
+
+class OfflineModelListResponse:
+    """Synthetic SDK shape: a missing cursor defaults to None unless unset fields are omitted."""
+    def __init__(self, payload):
+        self.payload = payload
+
+    def model_dump(self, *, mode, by_alias, exclude_unset=False):
+        if mode != "json" or by_alias is not True:
+            raise AssertionError("Use the SDK wire representation")
+        return self.payload if exclude_unset else {"nextCursor": None, **self.payload}
 
 
 class ModelCatalogueTests(unittest.TestCase):
@@ -36,8 +48,174 @@ class ModelCatalogueTests(unittest.TestCase):
         description = self.describe("--reported-model", "gpt-6.2-sol")
         self.assertEqual([row["model"] for row in description["modelCatalog"]], ["gpt-6.2-sol"])
 
+    def test_capture_codex_model_list_preserves_pairs_across_page_boundaries(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        rows = [
+            {"model": name, "id": "catalogue-" + name, "hidden": False,
+             "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
+            for name, effort in (("gpt-6.2-sol", "xhigh"), ("gpt-6.3-astra", "high"),
+                                 ("future-model", "medium"))
+        ]
+        for cut in range(len(rows) + 1):
+            with self.subTest(cut=cut):
+                pages = [{"data": rows[:cut], "nextCursor": "opaque / +="},
+                         {"data": rows[cut:], "nextCursor": None}]
+                calls = []
+
+                def request(method, params):
+                    calls.append((method, params))
+                    return OfflineModelListResponse(pages[len(calls) - 1])
+
+                result = capture(request, model_provider="selected", max_pages=2)
+                base = {"includeHidden": False, "modelProvider": "selected"}
+                self.assertEqual(calls, [("model/list", base),
+                                         ("model/list", {**base, "cursor": "opaque / +="})])
+                self.assertEqual(result, {"pages": [{"requestCursor": None, "result": pages[0]},
+                                                    {"requestCursor": "opaque / +=", "result": pages[1]}]})
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "synthetic-model-list.json"
+            report.write_text(json.dumps(result), encoding="utf-8")
+            description = self.describe("--host-model-list-json", str(report))
+            pairs = {(row["model"], row["effort"], row["hostCapability"]) for row in description["options"]}
+            self.assertEqual(pairs, {("gpt-6.3-astra", "high", "reported"), ("gpt-6.2-sol", "xhigh", "reported")})
+            self.assertIsNone(description.get("invocation"))
+
+    def test_capture_codex_model_list_stops_without_partial_or_defaulted_evidence(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        row = {"model": "future", "hidden": False, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
+        first = {"data": [row], "nextCursor": "opaque"}
+        last = {"data": [], "nextCursor": None}
+        for failure in ({"data": []}, {**last, "nextCursor": "opaque"},
+                        {**last, "data": [row]}, {**last, "data": [{**row, "model": "x", "hidden": True}]},
+                        {"models": [{"slug": "cache"}]}, TimeoutError("private provider details")):
+            with self.subTest(failure=failure):
+                calls = []
+
+                def request(method, params):
+                    calls.append((method, params))
+                    if len(calls) == 1:
+                        return OfflineModelListResponse(first)
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return OfflineModelListResponse(failure)
+
+                with self.assertRaisesRegex(ValueError, "model/list") as caught:
+                    capture(request, max_pages=3)
+                self.assertNotIn("private", str(caught.exception))
+                self.assertEqual(calls, [("model/list", {"includeHidden": False}),
+                                         ("model/list", {"includeHidden": False, "cursor": "opaque"})])
+
+    def test_capture_codex_model_list_accepts_terminal_empty_but_not_raw_or_interrupted(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        terminal = {"data": [], "nextCursor": None}
+        result = capture(lambda *_: OfflineModelListResponse(terminal), max_pages=1)
+        self.assertEqual(result, {"pages": [{"requestCursor": None, "result": terminal}]})
+        with self.assertRaisesRegex(ValueError, "model/list"):
+            capture(lambda *_: terminal, max_pages=1)
+
+        def interrupted(*_):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            capture(interrupted, max_pages=1)
+
+    def test_capture_codex_model_list_respects_owner_bounds(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        calls = []
+
+        def request(method, params):
+            calls.append((method, params))
+            return OfflineModelListResponse({"data": [], "nextCursor": str(len(calls))})
+
+        for params in ({"max_pages": 0}, {"max_pages": True}, {"max_pages": 1, "model_provider": " "}):
+            with self.assertRaisesRegex(ValueError, "model/list"):
+                capture(request, **params)
+        self.assertEqual(calls, [])
+        with self.assertRaisesRegex(ValueError, "incomplete model/list"):
+            capture(request, max_pages=2)
+        self.assertEqual(len(calls), 2)
+
+    def test_app_server_model_list_preserves_exact_pairs_and_declines_partial_pages(self):
+        rows = [
+            {"model": "gpt-6.2-astra", "id": "catalog-id-not-launch-name",
+             "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "High"}]},
+            {"model": "gpt-6.2-sol", "id": "other-catalog-id",
+             "supportedReasoningEfforts": [{"reasoningEffort": "xhigh", "description": "Extra high"}]},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            first = {"requestCursor": None, "result": {"data": rows[:1], "nextCursor": "p2"}}
+            second = {"requestCursor": "p2", "result": {"data": rows[1:], "nextCursor": None}}
+            for pages in ([first, second], [{"requestCursor": None, "result": {"data": rows, "nextCursor": None}}]):
+                report.write_text(json.dumps({"pages": pages}), encoding="utf-8")
+                description = self.describe("--host-model-list-json", str(report))
+                options = {(row["model"], row["effort"], row["hostCapability"]) for row in description["options"]}
+                self.assertEqual(options, {("gpt-6.2-astra", "high", "reported"), ("gpt-6.2-sol", "xhigh", "reported")})
+            for pages in ([first], [second], [first, {**second, "requestCursor": "gap"}],
+                          [{"requestCursor": None, "result": {"data": rows}}],
+                          [first, {**second, "result": {"data": rows[1:]}}],
+                          [first, {**second, "result": {"data": rows[1:], "nextCursor": "p2"}}],
+                          [{"requestCursor": None, "result": {"data": rows + [rows[0]], "nextCursor": None}}],
+                          [{"requestCursor": None, "result": {"data": [{"model": "gpt-6.2-sol",
+                                                                       "supportedReasoningEfforts": [{}]}],
+                                                             "nextCursor": None}}]):
+                report.write_text(json.dumps({"pages": pages}), encoding="utf-8")
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    self.describe("--host-model-list-json", str(report))
+                self.assertIn("complete Codex model/list", raised.exception.stderr)
+            # A bare terminal response carries no proof of a first request.
+            report.write_text(json.dumps(second["result"]), encoding="utf-8")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.describe("--host-model-list-json", str(report))
+
+
+    def test_host_inventory_via_stdin_reaches_the_critical_selector_without_a_file(self):
+        model = "gpt-6.3-astra"
+        rows = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]
+        inventory = json.dumps({"pages": [{"requestCursor": None, "result": {"data": rows, "nextCursor": None}}]})
+        checkpoint = {"checkpoint": "plan", "artifactSha256": "a" * 64, "risks": ["cross-owner"],
+                      "materialDissent": False}
+        args = [sys.executable, "-B", str(RESOLVER), "--provider", "codex", "--repo-root", str(ROOT),
+                "--host-controls", "explicit", "--critical-checkpoint-json", json.dumps(checkpoint),
+                "--ordinary-native-action", "resolve", "--json", "--caller-rationale", "offline",
+                "--approved-scope-json", '{"read":true}', "--host-model-list-json", "-", "--user-approved-launch"]
+        result = subprocess.run(args, input=inventory, capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout)["invocation"]["model"], model)
+        conflict = subprocess.run([*args, "--worker-skill-id", "other"], input=inventory,
+                                  capture_output=True, encoding="utf-8")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("stdin", conflict.stderr)
+
+    def test_app_server_model_list_rejects_ambiguous_properties(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            report.write_text(
+                '{"pages":[{"requestCursor":null,"result":{"data":[{"model":"gpt-6.2-sol",'
+                '"model":"gpt-6.3-astra","supportedReasoningEfforts":[{"reasoningEffort":"max"}]}],"nextCursor":null}}]}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.describe("--host-model-list-json", str(report))
+            self.assertIn("complete Codex model/list", raised.exception.stderr)
+
+    def test_app_server_model_list_malformed_depth_is_a_typed_refusal(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            report.write_text("[" * 10000 + "0" + "]" * 10000, encoding="utf-8")
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                self.describe("--host-model-list-json", str(report))
+            self.assertIn("complete Codex model/list", raised.exception.stderr)
+            self.assertNotIn("Traceback", raised.exception.stderr)
+
     def test_benchmark_uses_one_cost_unit_per_allowed_effort(self):
-        description = self.describe(role="worker", task="engineering")
+        efforts = {"gpt-6.2-astra": ["high"], "gpt-6.2-sol": ["medium", "high"], "gpt-6-luna": ["high"]}
+        rows = [{"model": model, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in supported]}
+                for model, supported in efforts.items()]
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "catalog.json"
+            report.write_text(json.dumps({"pages": [{"requestCursor": None,
+                "result": {"data": rows, "nextCursor": None}}]}), encoding="utf-8")
+            description = self.describe("--host-model-list-json", str(report), role="worker", task="engineering")
         basis = description["modelCatalogBenchmark"]
         self.assertEqual(basis["baseline"], {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"})
         self.assertEqual(basis["observedDate"], "2026-11-22")

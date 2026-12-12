@@ -131,7 +131,7 @@ def test_retained_package_does_not_downgrade_a_declared_matcher(tmp_path):
     data["publicationMatcher"] = {"path": "native/orche-publication-match.exe",
                                   "sha256": hashlib.sha256(b"fixture").hexdigest()}
     manifest.write_text(json.dumps(data), encoding="ascii")
-    assert bind(python) == (str(worker),)
+    assert bind(python) == worker
 
     worker.write_bytes(b"mismatch")
     with pytest.raises(ValueError, match="digest mismatch"):
@@ -140,54 +140,65 @@ def test_retained_package_does_not_downgrade_a_declared_matcher(tmp_path):
     with pytest.raises(OSError):
         bind(python)
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows x64 retained component")
-def test_combined_package_resolves_only_fixed_matcher_operation(tmp_path):
+
+def schema7_fixture(root, *, retained_copy, matcher):
     import hashlib
 
-    python = tmp_path / "python/python.exe"
-    worker = tmp_path / "native/orche-native.exe"
-    notices = worker.with_name("THIRD-PARTY-NOTICES.txt")
-    for member in (python, worker):
-        member.parent.mkdir()
-        member.write_bytes(b"fixture")
-    digest = hashlib.sha256(worker.read_bytes()).hexdigest()
-    notice = f"Combined operations fixture\nArtifact SHA-256: {digest}\n".encode()
-    notices.write_bytes(notice)
-    record = {"path": "native/orche-native.exe", "sha256": digest,
-              "noticesSha256": hashlib.sha256(notice).hexdigest()}
-    data = {"schemaVersion": 6, "target": "windows-x64", "product": "Orche",
-            "python": "python/python.exe", "entry": "app/install.py", "nativeOperations": record}
-    manifest = tmp_path / "bundle.json"
-    bind = WIRE["retained_matcher"]
+    launcher = runpy.run_path(str(Path(__file__).resolve().parents[1]
+                                  / "scripts/distribution/launch.py"))
+    evidence = b"scanner admission fixture\n"
+    digest = hashlib.sha256(evidence).hexdigest()
+    worker = root / "native/orche-publication-match.exe"
+    interpreter = root / "python/python.exe"
+    for path in (interpreter, worker):
+        path.parent.mkdir()
+        path.write_bytes(evidence)
+    (root / "runtime-evidence.json").write_bytes(evidence)
+    target = "windows-x64"
+    data = {"schemaVersion": 7, "product": "Orche", "release": "matcher-admission-test",
+            "target": target, "python": "python/python.exe", "entry": "app/install.py",
+            "runtimeProfile": "cpython-stdlib-only", "runtimeEvidence": "runtime-evidence.json",
+            "runtimeEvidenceSha256": digest, "nativeJournal": launcher["_native_journal_record"](target, digest)}
+    if retained_copy:
+        data["retainedCopy"] = launcher["_retained_copy_record"](target, digest, digest)
+    if matcher:
+        data["publicationMatcher"] = launcher["_publication_matcher_record"](target, digest)
+        data["publicationMatcherNoticesSha256"] = digest
+    manifest = root / "bundle.json"
+    manifest.write_text(json.dumps(data), encoding="ascii")
+    assert launcher["_manifest"](root) == data
+    return data, manifest, interpreter, worker
 
-    def save():
-        manifest.write_text(json.dumps(data), encoding="ascii")
 
-    save()
-    assert bind(python) == (str(worker), "publication-match")
-    record["selector"] = "mcp-usage-reminder"
-    save()
-    with pytest.raises(ValueError, match="declaration"):
-        bind(python)
-    del record["selector"]
-    data["publicationMatcher"] = {"path": "native/orche-publication-match.exe", "sha256": digest}
-    save()
-    with pytest.raises(ValueError, match="declaration"):
-        bind(python)
-    del data["publicationMatcher"]
-    save()
-    notices.write_bytes(notice + b"drift")
-    with pytest.raises(ValueError, match="notices"):
-        bind(python)
-    wrong = notice.replace(digest.encode(), b"0" * 64)
-    notices.write_bytes(wrong)
-    record["noticesSha256"] = hashlib.sha256(wrong).hexdigest()
-    save()
-    with pytest.raises(ValueError, match="notices"):
-        bind(python)
-    notices.write_bytes(notice)
-    record["noticesSha256"] = hashlib.sha256(notice).hexdigest()
-    save()
-    worker.write_bytes(b"wrong image")
-    with pytest.raises(ValueError, match="digest mismatch"):
-        bind(python)
+@pytest.mark.skipif(os.name != "nt", reason="Windows x64 retained component")
+@pytest.mark.parametrize("retained_copy", [False, True])
+@pytest.mark.parametrize("matcher", [False, True])
+def test_schema7_retained_matcher_agrees_with_bundle_manifest(tmp_path, retained_copy, matcher):
+    _, _, interpreter, worker = schema7_fixture(tmp_path, retained_copy=retained_copy, matcher=matcher)
+    assert WIRE["retained_matcher"](interpreter) == (worker if matcher else None)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows x64 retained component")
+@pytest.mark.parametrize("damage", ["missing-journal", "journal-abi", "journal-digest", "missing-notice",
+                                    "orphan-notice", "unexpected", "copy-path", "matcher-digest"])
+def test_schema7_invalid_declarations_do_not_downgrade(tmp_path, damage):
+    data, manifest, interpreter, worker = schema7_fixture(tmp_path, retained_copy=True, matcher=True)
+    if damage == "missing-journal":
+        del data["nativeJournal"]
+    elif damage == "journal-abi":
+        data["nativeJournal"]["abi"] = True
+    elif damage == "journal-digest":
+        data["nativeJournal"]["buildRecordSha256"] = "not-a-sha256"
+    elif damage == "missing-notice":
+        del data["publicationMatcherNoticesSha256"]
+    elif damage == "orphan-notice":
+        del data["publicationMatcher"]
+    elif damage == "unexpected":
+        data["anotherFormat"] = {}
+    elif damage == "copy-path":
+        data["retainedCopy"]["path"] = "native/unexpected.dll"
+    elif damage == "matcher-digest":
+        worker.write_bytes(b"corrupt declared matcher")
+    manifest.write_text(json.dumps(data), encoding="ascii")
+    with pytest.raises(ValueError):
+        WIRE["retained_matcher"](interpreter)
