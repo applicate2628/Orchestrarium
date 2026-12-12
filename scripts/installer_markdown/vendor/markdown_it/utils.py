@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
 from collections.abc import MutableMapping as MutableMappingABC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
@@ -41,6 +41,14 @@ class OptionsType(TypedDict):
 
     This is a Python only option, and is intended for the use of round-trip parsing.
     """
+    tasklists: NotRequired[bool]
+    """Enable GFM task list checkbox detection in list items."""
+    alerts: NotRequired[bool]
+    """Enable GitHub-style alert detection in blockquotes."""
+    tasklists_editable: NotRequired[bool]
+    """When True, rendered task list checkboxes are interactive (no disabled attribute)."""
+    strikethrough_single_tilde: NotRequired[bool]
+    """Allow single tilde ``~text~`` for strikethrough in addition to double."""
 
 
 class PresetType(TypedDict):
@@ -70,7 +78,7 @@ class OptionsDict(MutableMappingABC):  # type: ignore
     def __delitem__(self, key: str) -> None:
         del self._options[key]  # type: ignore
 
-    def __iter__(self) -> Iterable[str]:  # type: ignore
+    def __iter__(self) -> Iterator[str]:
         return iter(self._options)
 
     def __len__(self) -> int:
