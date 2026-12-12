@@ -62,6 +62,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-09
 
+- Update the installer's source-private Markdown parser to 4.3.0 and verify its distribution record. This does not add an installed helper or change the bundled URL parser.
+
 - On Windows, keep the target-local Git process tree owned during cancellation,
   so interrupting publication does not leave its scanner or Git helpers running.
   The command still uses native streams and the same mandatory pre-push checks.

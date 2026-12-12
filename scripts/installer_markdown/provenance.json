@@ -4,16 +4,16 @@
   "packages": [
     {
       "name": "markdown-it-py",
-      "version": "4.0.0",
-      "wheelFilename": "markdown_it_py-4.0.0-py3-none-any.whl",
-      "wheelUrl": "https://files.pythonhosted.org/packages/94/54/e7d793b573f298e1c9013b8c4dade17d481164aa517d1d7148619c2cedbf/markdown_it_py-4.0.0-py3-none-any.whl",
-      "wheelSha256": "87327c59b172c5011896038353a81343b6754500a08cd7a4973bb48c6d578147",
+      "version": "4.3.0",
+      "wheelFilename": "markdown_it_py-4.3.0-py3-none-any.whl",
+      "wheelUrl": "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl",
+      "wheelSha256": "7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa",
       "requiresPython": ">=3.10",
       "files": [
         {
           "path": "markdown_it/__init__.py",
           "bytes": 114,
-          "sha256": "47b7ccbc3c5a81e609e10e9da017229a8832d5cb5c575781b8216ee4fafc6db0",
+          "sha256": "d56194200a4bff284b3abfe61511e6a3ec3d67a66597679d070082a60dca2f97",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -35,94 +35,6 @@
           "unmodifiedWheelBytes": true
         },
         {
-          "path": "markdown_it/main.py",
-          "bytes": 12732,
-          "sha256": "bf3b93db72c9c8aacf28dc8728a01b38790d5a9c0895d38650cf881acbf60c73",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/parser_block.py",
-          "bytes": 3939,
-          "sha256": "f8ccae81707add37bbd6ce0d71241988ae5b13a04791d17266ffdbbe2b9ab5d2",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/parser_core.py",
-          "bytes": 1016,
-          "sha256": "4919898ea7bc742e865b310046959b6b9f5c066c630abdc6b20f21dbd3bcb109",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/parser_inline.py",
-          "bytes": 5024,
-          "sha256": "cb48c28a0f0227140eee1073d19637b06bcf940293a213b02206aa9e549a4b90",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/port.yaml",
-          "bytes": 2447,
-          "sha256": "8edfeb7703a77e870e5799dcdf9adebd3c9b00040c229ffed5f95aff9dbbb151",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/py.typed",
-          "bytes": 26,
-          "sha256": "f0f8f2675695a10a5156fb7bd66bafbaae6a13e8d315990af862c792175e6e67",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/renderer.py",
-          "bytes": 9947,
-          "sha256": "2f3af4825a9de68c452f5d0339f8e35bc920e06a78d62750e2f88441a138ee80",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/ruler.py",
-          "bytes": 9142,
-          "sha256": "78c02d5864407d2337dda88979dd24e7ddb704492e315b0cab572df2f53eaa5e",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/token.py",
-          "bytes": 6381,
-          "sha256": "716aedf64a1d7cf762cc7abfb58af3c8864db4960d30dd7cd770cf365ba7c138",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/tree.py",
-          "bytes": 11111,
-          "sha256": "e7a09d6f0bb602292cee4358a8efdf4195a93dbfe7e3c094965ce34107e0bb56",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it/utils.py",
-          "bytes": 5687,
-          "sha256": "9552de5fb01fdc668d15fc6632051bb27e69edc5dbc212eaed149fe7a516b911",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
           "path": "markdown_it/cli/__init__.py",
           "bytes": 0,
           "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -132,8 +44,8 @@
         },
         {
           "path": "markdown_it/cli/parse.py",
-          "bytes": 2881,
-          "sha256": "527dcdedfc861e1640428b86567471f9665ca4ac042b6385d3caf354010189ef",
+          "bytes": 4137,
+          "sha256": "423deb6345b0658ab80b648fe4519d7e18bc24885d9b87cda3534edf6823f929",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -164,24 +76,24 @@
         },
         {
           "path": "markdown_it/common/html_re.py",
-          "bytes": 926,
-          "sha256": "16080012ff482fc80742ab064e41dc7f7df7ad3a23c06d03409307f6856ed1f5",
+          "bytes": 1085,
+          "sha256": "0e7b924aa6240d7bbc12880cbe54660a20d8ebac18dd52dedc49f8e7473425d4",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/common/normalize_url.py",
-          "bytes": 2568,
-          "sha256": "6af3979cb77dc70e63535ab93cb7ed8c033da6f1b1f25f500c4926652cab3208",
+          "bytes": 3148,
+          "sha256": "06f4f1a08799d9cc94dfa89d5fa0267d4772547ce09235086ad6850f2caee8bb",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/common/utils.py",
-          "bytes": 8734,
-          "sha256": "a4c82f30e137656f81749ec77eece55cd2b20f522f93b8c712b73627f07c2793",
+          "bytes": 9721,
+          "sha256": "d8849d903c585c299cfe4534a3b1cb6240cfc2b0a51c86095b572a863ef40fa9",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -219,9 +131,49 @@
           "unmodifiedWheelBytes": true
         },
         {
+          "path": "markdown_it/main.py",
+          "bytes": 13081,
+          "sha256": "fdc215ff8f8fbd084e851de748132e14990ba927af0e6c968f7cfbd1ef7de2e8",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/parser_block.py",
+          "bytes": 4275,
+          "sha256": "ce01b9e64b37707f43ddb5bb4222632394f7e2cde1ebd92c1aae4f6fc5924001",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/parser_core.py",
+          "bytes": 1016,
+          "sha256": "4919898ea7bc742e865b310046959b6b9f5c066c630abdc6b20f21dbd3bcb109",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/parser_inline.py",
+          "bytes": 7580,
+          "sha256": "309db98ab79d6a9e3ac6f630def56d8d477f2f772df2c2da55c30e0120029aa3",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/port.yaml",
+          "bytes": 2850,
+          "sha256": "f9cf644944bc85e23cc0c8c74e0159c69929da8b2bb317f968d7f01704245a5e",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
           "path": "markdown_it/presets/__init__.py",
-          "bytes": 970,
-          "sha256": "db6bc5b7024463b8aa151b60559fa926d85c7ad7e9af53a283c5ce17dc75df6f",
+          "bytes": 1583,
+          "sha256": "ba7456fbc5eb5e06335e9a3ac445e3ed1fc1992297c151d9f04955877c7453e0",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -251,17 +203,41 @@
           "unmodifiedWheelBytes": true
         },
         {
+          "path": "markdown_it/py.typed",
+          "bytes": 26,
+          "sha256": "f0f8f2675695a10a5156fb7bd66bafbaae6a13e8d315990af862c792175e6e67",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/renderer.py",
+          "bytes": 11704,
+          "sha256": "e8c85b68992da0857485310142d933810d901f030b74a1936abeeca27149187b",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/ruler.py",
+          "bytes": 9780,
+          "sha256": "563a0c05452b5e29f793dd0b224632a191f11a4f3b7f7414a41cd40d2c5cef02",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
           "path": "markdown_it/rules_block/__init__.py",
-          "bytes": 553,
-          "sha256": "490a60d28726b077882cf01644787380b80930a21c36443210b1f5de8ffa2ad7",
+          "bytes": 593,
+          "sha256": "cb53e56a32385f60b961ab8eb20a63e67fbcbd7dfb25ea5d8c0c2eceeaed256e",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/blockquote.py",
-          "bytes": 8887,
-          "sha256": "eeeca64b7e9d72b9de7770ec21a45ca9c6c5535365ca686fb19a445d30f7fe7f",
+          "bytes": 11506,
+          "sha256": "1f86d7caa71af3bcad51b0815c8109189c1b3d3121e0fd5189f5a5706d98eeb6",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -276,16 +252,16 @@
         },
         {
           "path": "markdown_it/rules_block/fence.py",
-          "bytes": 2537,
-          "sha256": "049814f8fa99e2f0250aa19cadcf14b5d2e9249c8c79158df86f8ea7ecf1acc7",
+          "bytes": 4756,
+          "sha256": "760d7170d143d9dea89861a981e2c678caafe389b6fc41dc2042dad6d8d34fdd",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/heading.py",
-          "bytes": 1745,
-          "sha256": "e0b875e6bc2856c4231358558696e189d43493dc4a1e28608c079849bc203b99",
+          "bytes": 1810,
+          "sha256": "f0399a561549960d2b0bc323c0731d3642be0b107b2ee9475ffa84b476bbd851",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -300,32 +276,32 @@
         },
         {
           "path": "markdown_it/rules_block/html_block.py",
-          "bytes": 2721,
-          "sha256": "c00f296f7e0bb59af50642004e018a4012065f98d034e930665f54184aaf6f93",
+          "bytes": 3495,
+          "sha256": "76c91f27b4b60952e7caac4168f95e1f97753df810d99b2fc9f0b2d1a3cfbb32",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/lheading.py",
-          "bytes": 2625,
-          "sha256": "7d6a04b94a3b4b6b2faf950c2a6c9032487486179800783680c336eba32882ce",
+          "bytes": 2659,
+          "sha256": "5ffe6ebeca5939151ea04f21be0294434d2637f120c894dcbb5e8dfb06c5798f",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/list.py",
-          "bytes": 9668,
-          "sha256": "808a1d900245c8e2322826428f994094bee3223e64033ac36fe2bed8c14da656",
+          "bytes": 12202,
+          "sha256": "e4e2cbb6f9d6df6699f4f5a818a749e1003e47789f180f44e06ca0320e1dc601",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/paragraph.py",
-          "bytes": 1819,
-          "sha256": "f69982c00ede32ee0b05d5787d62b30b811dc1a3a8686c3691f79849088bc9ef",
+          "bytes": 1853,
+          "sha256": "06d2bc709584c24ab6420d7b51fbede5f1b00b318a1778f64dbf57214818458a",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -333,23 +309,23 @@
         {
           "path": "markdown_it/rules_block/reference.py",
           "bytes": 6983,
-          "sha256": "b9ed6a65b51a50fd0622fc138e1ea70f552d0a28fcbb0b0832e616d710647247",
+          "sha256": "e9914468c05e0e7c207a25bc76fd4dda294f684f038d4028aad16e3d8a40c50f",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/state_block.py",
-          "bytes": 8422,
-          "sha256": "1e8c2c432cb98465226c7e0745958a7cb2255de0d49ee58bee4a45d3ead2c283",
+          "bytes": 8854,
+          "sha256": "527709a3959e1c9b48847374e2b285d0835b5ae2f568ccb688804e30f7d04661",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_block/table.py",
-          "bytes": 7682,
-          "sha256": "f2731df4e34639f7c447b05799cf646db87190b8eda57efd7552d1d226ad1a73",
+          "bytes": 7690,
+          "sha256": "e1fa72916c40f798b766b7eeeef72d84a9177d3dcea4588f1968a74a38662560",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -405,7 +381,7 @@
         {
           "path": "markdown_it/rules_core/smartquotes.py",
           "bytes": 7443,
-          "sha256": "8b32bd7d2cae4f303ecc0506911933f4ac300905a8e34891a9c08aa8e8456c41",
+          "sha256": "513de7dbc75aea82067df80d828a189416d7cbfa05997f92fd74de8a59a96622",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -420,8 +396,8 @@
         },
         {
           "path": "markdown_it/rules_core/text_join.py",
-          "bytes": 1173,
-          "sha256": "acb5f136e2e1fdeb3946f1f7d46b178bb7a7f1b30d3bd509e676c930304f96d6",
+          "bytes": 2108,
+          "sha256": "f56460a1d91a36197a554389b44115eaace179c94be75155b9c69d374f24bd45",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -444,8 +420,8 @@
         },
         {
           "path": "markdown_it/rules_inline/backticks.py",
-          "bytes": 2037,
-          "sha256": "27b6dece38cdc625e52aabc77347c99076701fbfb69c1b1756370ac9d93c1383",
+          "bytes": 2425,
+          "sha256": "5385d49cdb38b7765e20750a1228d7a059cc3ffae24d3603be0cfbbf98dc84af",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -468,8 +444,8 @@
         },
         {
           "path": "markdown_it/rules_inline/entity.py",
-          "bytes": 1651,
-          "sha256": "084f00206322e62b046b6e1136c7a8d304664d36a3e582db81315d0e605eb005",
+          "bytes": 1873,
+          "sha256": "09a2096fb85959287f59bba2727fecd8c85957dc6b00ed3b06d11b29827f311d",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -484,16 +460,16 @@
         },
         {
           "path": "markdown_it/rules_inline/fragments_join.py",
-          "bytes": 1493,
-          "sha256": "ff725bc16609cfbe2044779993a4fc79d5494f62154ac8bb15f98926589e4250",
+          "bytes": 1984,
+          "sha256": "cbad6c1ec13e382cbf6e1c2f8882e549390b93998458a7235351e6a302f2476a",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_inline/html_inline.py",
-          "bytes": 1130,
-          "sha256": "48183a1d1d0746a09dae491e73475f398b90740ab27de2d114b790820b608ef8",
+          "bytes": 2356,
+          "sha256": "f9681b0bb53d287e17dbf870bbe55060624993d32944d3a37b11333247c8fd36",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
@@ -524,38 +500,86 @@
         },
         {
           "path": "markdown_it/rules_inline/newline.py",
-          "bytes": 1297,
-          "sha256": "df6f6bd15dda0e3ccdb4972fcc0de5b05623ce006b4a12c0579b9ff61c102ff3",
+          "bytes": 1296,
+          "sha256": "7fdb0be37a97a8fe5b1855d0cbf1845921ae23cb308d344b3371e5d4de95adef",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_inline/state_inline.py",
-          "bytes": 5003,
-          "sha256": "77e99e9c5cdbcf9143cb524d806045f810126ac9d523ef51b8ec56cfd3e72a7e",
+          "bytes": 8441,
+          "sha256": "31f217e6ef1f6b0f77d7cdf59c7014ebb8b710a0b9b398c685d6ad7072157686",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_inline/strikethrough.py",
-          "bytes": 3214,
-          "sha256": "a7070f972864879a6a155c51092add5b974d0883ad5387838aded35434cf2150",
+          "bytes": 5171,
+          "sha256": "38eb1485e7262170d34adef1ef4f3c4fa2fbcf84de7f1506a5ebcad3b5494330",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
           "path": "markdown_it/rules_inline/text.py",
-          "bytes": 1119,
-          "sha256": "150a9a41152a6e730b3bd65258f59050c10a1fa26a5924929a5679222f4fe3ca",
+          "bytes": 564,
+          "sha256": "f7b3482b004e34dd120044eb06027de45810d65c4472edfddb94aaec6f400e3d",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
         },
         {
-          "path": "markdown_it_py-4.0.0.dist-info/entry_points.txt",
+          "path": "markdown_it/token.py",
+          "bytes": 6439,
+          "sha256": "144b1a820330eef64639b25fb2b757b64a304d431d7def37c3ec799136b79955",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/tree.py",
+          "bytes": 12094,
+          "sha256": "c7dc2c6f59f2c0e4a49efe3e3ef3588ad525f37093c1a68269333714de720350",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it/utils.py",
+          "bytes": 6126,
+          "sha256": "52d47b674082a7803d8945f44654672b39474ad7cb96162759c91eb41129961d",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it_py-4.3.0.dist-info/METADATA",
+          "bytes": 7945,
+          "sha256": "d681c81bdf30501ff38f4ada3902d04c447c0949058eea47011308e301e9ef3e",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it_py-4.3.0.dist-info/RECORD",
+          "bytes": 6640,
+          "sha256": "d8c734bc47c2cb434ee6d5ced9f65fb4c063d0eb7059227999d09fda2d531a6a",
+          "recordHashVerified": false,
+          "recordSizeVerified": false,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it_py-4.3.0.dist-info/WHEEL",
+          "bytes": 81,
+          "sha256": "acb244f0e2cf0596f3eedab1b35c83fb003e0036b511ce4fb9853e63f3cd5832",
+          "recordHashVerified": true,
+          "recordSizeVerified": true,
+          "unmodifiedWheelBytes": true
+        },
+        {
+          "path": "markdown_it_py-4.3.0.dist-info/entry_points.txt",
           "bytes": 58,
           "sha256": "4fcd65edf1d0de9965a50e3052d40ae9af20fe9eb0c506e78ca5470a4d96306e",
           "recordHashVerified": true,
@@ -563,7 +587,7 @@
           "unmodifiedWheelBytes": true
         },
         {
-          "path": "markdown_it_py-4.0.0.dist-info/licenses/LICENSE",
+          "path": "markdown_it_py-4.3.0.dist-info/licenses/LICENSE",
           "bytes": 1078,
           "sha256": "4a2260d6e2cd0f5a151a1e86dbfe7d3ed552b1e2beabf9941c1ba5c49cbce484",
           "recordHashVerified": true,
@@ -571,41 +595,17 @@
           "unmodifiedWheelBytes": true
         },
         {
-          "path": "markdown_it_py-4.0.0.dist-info/licenses/LICENSE.markdown-it",
+          "path": "markdown_it_py-4.3.0.dist-info/licenses/LICENSE.markdown-it",
           "bytes": 1073,
           "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
           "recordHashVerified": true,
           "recordSizeVerified": true,
           "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it_py-4.0.0.dist-info/WHEEL",
-          "bytes": 82,
-          "sha256": "1b68144734c4b66791f27add5d425f3620775585718a03d0f9b110ba3a4d88db",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it_py-4.0.0.dist-info/METADATA",
-          "bytes": 7288,
-          "sha256": "e9fcaa1e2daf3f96d840a09fbaaa394feaadf37a36d88a7b6b6b672487c65bfb",
-          "recordHashVerified": true,
-          "recordSizeVerified": true,
-          "unmodifiedWheelBytes": true
-        },
-        {
-          "path": "markdown_it_py-4.0.0.dist-info/RECORD",
-          "bytes": 6562,
-          "sha256": "0254257b89f1aba93bd34ff820ba886e5a0f168fdbe76242436dfeea685b0f27",
-          "recordHashVerified": false,
-          "recordSizeVerified": false,
-          "unmodifiedWheelBytes": true
         }
       ],
       "licensesAndNotices": [
         {
-          "path": "markdown_it_py-4.0.0.dist-info/licenses/LICENSE",
+          "path": "markdown_it_py-4.3.0.dist-info/licenses/LICENSE",
           "bytes": 1078,
           "sha256": "4a2260d6e2cd0f5a151a1e86dbfe7d3ed552b1e2beabf9941c1ba5c49cbce484",
           "recordHashVerified": true,
@@ -613,7 +613,7 @@
           "unmodifiedWheelBytes": true
         },
         {
-          "path": "markdown_it_py-4.0.0.dist-info/licenses/LICENSE.markdown-it",
+          "path": "markdown_it_py-4.3.0.dist-info/licenses/LICENSE.markdown-it",
           "bytes": 1073,
           "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
           "recordHashVerified": true,
