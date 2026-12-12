@@ -9,6 +9,20 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 - When `--retain-only` fails, the launcher now distinguishes an initial bundle or runner check from an unconfirmed copy, assembly or readback. Operators can tell when to inspect a possible partial destination before retrying. Neither failure starts installation or prints private paths.
 
+- The installation guide now distinguishes staging with `--retain-only` from installing with `--retain-to`. Ordinary and SDK previews do not stage a copy; shared-hook previews require `--permanent-runtime`.
+
+- Keep still-valid acceptance results when Lead resumes interrupted work. Lead now records planned checks and rerun reasons together, runs focused checks during changes, and verifies the assembled batch without repeating unrelated checks. Required fresh evidence and existing gates still apply.
+
+- Codex callers with an already authorized client can collect all visible model/effort pages for the existing resolver input. A missing terminal cursor, interrupted read or exhausted query budget now refuses the capture instead of supplying partial evidence. No client starts automatically and selection and launch policy are unchanged.
+
+- Check workflow inventory against its recorded fixture and current coverage against the current role, skill and hook owners. This keeps Windows checkouts byte-exact and lets maintainers update those owners without rewriting historical evidence.
+
+- The shared investigation rule and its external prompt now keep related findings visible without authorizing unrelated edits. Use the existing record for evidence and next steps, send separate causes to their owners, and consult the design glossary for review questions rather than adding gates.
+
+- Both Codex routing summaries now explain that omitting the model and effort cannot turn an unobserved preference into a default launch. Refresh the target's available pairs or explicitly choose another eligible pair on an ordinary route.
+
+- Define what must hold, for whom and when before choosing a mechanism. The shared instructions and external prompt now require evidence during a failure when the guarantee applies then; successful recovery alone cannot prove it held.
+
 ## 2026-12-11
 
 - Avoid a second copy of private row-event snapshots during ledger context checks, including ordinary launch settlement. Each observation still validates and detaches its source; locks and custody checks are unchanged.

@@ -276,6 +276,24 @@ class TestWorkflowEconomyContract(unittest.TestCase):
     def _assert_retired_rule_absent(self, relative: str, text: str, retired: str) -> None:
         self.assertTrue(retired not in text, f"{relative} retains retired rule: {retired!r}")
 
+    def test_diagnostic_scope_retains_neighboring_defects(self) -> None:
+        rule = selected_unit(self._read(SPINE), "Scope and ownership discipline", "General-case over local symptoms:")
+        required = {
+            "defect-class": "A reported defect starts the investigation; it does not define the defect class.",
+            "retain-and-verify": (
+                "Record credible neighboring defects in the existing tracker or acceptance record; "
+                "verify before calling them confirmed."
+            ),
+            "bounded-routing": (
+                "Fix shared causes at their owner and route distinct causes separately "
+                "without expanding authorized changes."
+            ),
+        }
+        for duty, present in relationships(rule, required).items():
+            with self.subTest(duty=duty):
+                self.assertTrue(present)
+        self.assertIn(rule, self._read("shared/external-prompt-governance.md"))
+
     def test_qa_separates_functional_capture_and_visual_evidence(self) -> None:
         section = selected_section(self._read(SPINE), "Core delegation principles")
         rows = [line.strip() for line in section.splitlines() if line.lstrip().startswith("**QA/correction.** ")]

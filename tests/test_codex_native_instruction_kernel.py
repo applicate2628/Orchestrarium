@@ -87,7 +87,7 @@ class CodexNativeInstructionKernelTests(unittest.TestCase):
         self.require(section(read(OWNER), owner),
                      "before the first selection", "reportedModelEfforts",
                      "supportedReasoningEfforts", "reasoningEffort", "requestCursor", "nextCursor",
-                     "--host-model-list-json", "both `describe` and `resolve`",
+                     "capture_codex_model_list", "--host-model-list-json", "both `describe` and `resolve`",
                      "--worker-skill-id", "gpt-6.3-astra", "gpt-6.2-astra",
                      "require an explicit null `nextCursor` on the last result",
                      "requires `model: gpt-6.3-astra` in the grant; an omitted `model` is legacy 6.2 only")

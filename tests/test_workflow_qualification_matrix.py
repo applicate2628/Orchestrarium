@@ -1,4 +1,4 @@
-"""Verify qualification coverage against the checked-out owners; no model calls."""
+"""Verify the frozen workflow inventory and current coverage separately; no model calls."""
 import hashlib
 import json
 from pathlib import Path
@@ -36,9 +36,19 @@ class WorkflowQualificationMatrixTest(unittest.TestCase):
         self.assertEqual(len(result), len(selected), kind)
         return result
 
-    def test_source_owners_are_pinned(self):
-        for rel, digest in self.matrix["source_sha256"].items():
-            self.assertEqual(sha(ROOT / rel), digest, rel)
+    def test_snapshot_matches_recorded_fixture(self):
+        # The receipt binds every original owner hash, input and run ID, not today's files.
+        report = read("tests/evidence/workflow-qualification/20261203-wave-policy-delta-interrupted.json")
+        digest = sha(ROOT / FIXTURE)
+        self.assertEqual(digest, report["fixture_sha256"])
+        cases = self.entries("workflow")
+        self.assertEqual(report["planned_requests"],
+                         sum(len(case["run_ids"]) for case in cases.values() if "policy_key" in case))
+        self.assertTrue(report["complete_pairs"])
+        for pair in report["complete_pairs"]:
+            receipt = pair["receipt"]
+            self.assertEqual(receipt["fixture_sha256"], digest)
+            self.assertEqual(receipt["run_ids"], cases[receipt["case"]]["run_ids"])
 
     def test_role_and_skill_coverage(self):
         policy = read("shared/role-routing-policy.v1.json")
@@ -48,23 +58,30 @@ class WorkflowQualificationMatrixTest(unittest.TestCase):
         claude = names("adapters/claude/agents", "*.md")
         codex_skills = names("src.codex/skills", "*/SKILL.md")
         claude_skills = names("adapters/claude/skills", "*/SKILL.md")
-        expected_roles = native | set(policy["skillOnlyRoles"]) | external | set(claude)
+        skill_only = set(policy["skillOnlyRoles"])
+        forms = (dict.fromkeys(claude, "claude-agent-with-skill")
+                 | dict.fromkeys(external, "external-taxonomy-only")
+                 | dict.fromkeys(skill_only, "skill-only")
+                 | dict.fromkeys(native, "native"))
         choices = self.entries("role-choice")
-        handoffs = self.entries("role-handoff")
-        self.assertEqual(set(choices), expected_roles)
-        self.assertEqual(set(handoffs), expected_roles)
-        for identity, file in claude.items():
-            self.assertEqual(choices[identity]["claude_agent_source_sha256"], sha(file))
+        for entries in (choices, self.entries("role-handoff")):
+            self.assertEqual({id: row["form"] for id, row in entries.items()}, forms)
+        self.assertEqual({id for id, row in choices.items() if "claude_agent_source_sha256" in row},
+                         set(claude))
         procedures = self.entries("standalone-skill")
         linked = {id: row for id, row in choices.items() if row.get("combined_skill_delivery")}
-        self.assertEqual(set(linked), (set(claude) - native - set(policy["skillOnlyRoles"]) - external)
-                         & (set(codex_skills) | set(claude_skills)))
-        self.assertEqual(set(procedures) | set(linked),
-                         (set(codex_skills) | set(claude_skills)) - expected_roles | set(linked))
+        skills = set(codex_skills) | set(claude_skills)
+        self.assertEqual(set(linked), (set(claude) - native - skill_only - external) & skills)
+        self.assertEqual(set(procedures), skills - set(forms))
+
+        validator = runpy.run_path(str(ROOT / "scripts/skill_pack_validator_runtime.py"))
+        for files in (claude, codex_skills, claude_skills):
+            for identity, path in files.items():
+                self.assertTrue(validator["skill_frontmatter_valid"](path, identity), path)
         for identity, row in (procedures | linked).items():
-            expected = {pack: sha(files[identity]) for pack, files in
-                        (("codex", codex_skills), ("claude", claude_skills)) if identity in files}
-            self.assertEqual({r["pack"]: r["sha256"] for r in row["variants"]}, expected)
+            expected = {pack for pack, files in (("codex", codex_skills), ("claude", claude_skills))
+                        if identity in files}
+            self.assertCountEqual([r["pack"] for r in row["variants"]], expected, identity)
 
     def test_provider_binding_and_advice_coverage(self):
         manifest = runpy.run_path(str(ROOT / "scripts/universal_hooks_manifest.py"))
@@ -78,9 +95,11 @@ class WorkflowQualificationMatrixTest(unittest.TestCase):
             self.assertEqual((case["event"], case["matcher"]), metadata[id.split(":", 1)[1]])
         self.assertTrue(self.entries("hook-cue").keys() <= cases.keys())
 
-    def test_production_installer_projects_exact_hook_binding(self):
+    def test_production_installer_binds_current_roles_and_hooks(self):
         with patch.object(sys, "path", [str(ROOT), *sys.path]):
             installer = runpy.run_path(str(ROOT / "scripts/production_installer.py"))
+        # Validate the current policy, manifest and role files at their release owner.
+        installer["_source_codex_role_manifest"](ROOT, ROOT / "src.codex/agents")
         binding_rows = self.entries("hook-binding")
         project = ROOT / "unused-hook-matrix-test-project"
         for provider in ("codex", "claude"):

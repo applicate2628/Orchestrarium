@@ -152,6 +152,15 @@ REVIEW_RESTORED_TEETH = [
     "also invocable inline",                                         # delegate-style common-skill fallback
 ]
 
+RESPONSIBILITY_DRIVEN_ENGINEERING_TEETH = [
+    "Before selecting or changing a mechanism for material behavior, state the verifiable invariant",
+    "which owner enforces it, which consumers rely on it, when it applies and what observation would falsify it",
+    "ordinary operation, refusal, failure, interruption and replacement, including permitted intermediate states",
+    "the original case, affected adjacent paths and negative cases",
+    "For a guarantee that must hold during failure, observe its effects during failure",
+    "Later recovery verifies only the recovery postcondition",
+]
+
 GENERAL_CASE_TEETH = [
     "General-case over local symptoms",
     "correct concept/abstraction level",
@@ -244,6 +253,7 @@ MANIFEST: dict[str, list[str]] = {
     "required availability probes": REQUIRED_PROBES,
     "safety clauses": SAFETY_CLAUSES,
     "review-restored teeth": REVIEW_RESTORED_TEETH,
+    "responsibility-driven engineering teeth": RESPONSIBILITY_DRIVEN_ENGINEERING_TEETH,
     "general-case teeth": GENERAL_CASE_TEETH,
     "textual-revision teeth": TEXTUAL_REVISION_TEETH,
     "reuse-before-hand-rolling teeth": REUSE_BEFORE_HAND_ROLLING_TEETH,

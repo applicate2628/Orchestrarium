@@ -14,7 +14,7 @@ import stat
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 PROVIDER_DIRS = {
@@ -1529,6 +1529,70 @@ def _host_report_values(values: object) -> bool:
             and len(values) == len(set(values)))
 
 
+def _merge_codex_model_page(
+    result: object, report: dict[str, list[str]], seen: set[str],
+) -> str | None:
+    if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
+            or "nextCursor" not in result):
+        raise ValueError("invalid model/list result")
+    cursor = result["nextCursor"]
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+            raise ValueError("invalid model/list continuation cursor")
+        seen.add(cursor)
+    for item in result["data"]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid model/list row")
+        model, options = item.get("model"), item.get("supportedReasoningEfforts")
+        if (not isinstance(model, str) or not model.strip() or model in report
+                or not isinstance(options, list) or any(not isinstance(option, dict) for option in options)):
+            raise ValueError("invalid model/list row")
+        efforts = [option.get("reasoningEffort") for option in options]
+        if not _host_report_values(efforts):
+            raise ValueError("invalid model/list efforts")
+        report[model] = efforts
+    return cursor
+
+
+def capture_codex_model_list(
+    request: Callable[[str, dict[str, Any]], Any], *, max_pages: int, model_provider: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build --host-model-list-json input from one authorized, initialized client.
+
+    The caller binds request to ModelListResponse, owns profile, deadline and
+    query budget, and must discard the capture if the selected route changes.
+    No client startup, cache conversion, model selection or launch authority.
+    """
+    if type(max_pages) is not int or max_pages < 1 or (
+        model_provider is not None and (not isinstance(model_provider, str) or not model_provider.strip())
+    ):
+        raise ValueError("invalid model/list request")
+    pages = []
+    report: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    cursor = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"includeHidden": False}
+        if model_provider is not None:
+            params["modelProvider"] = model_provider
+        if cursor is not None:
+            params["cursor"] = cursor
+        try:
+            response = request("model/list", params)
+            # The SDK defaults an absent nextCursor to None. Preserve absence.
+            result = response.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        except Exception:
+            raise ValueError("model/list request or typed response failed") from None
+        next_cursor = _merge_codex_model_page(result, report, seen)
+        if any(row.get("hidden") is not False for row in result["data"]):
+            raise ValueError("invalid model/list picker visibility")
+        pages.append({"requestCursor": cursor, "result": result})
+        if next_cursor is None:
+            return {"pages": pages}
+        cursor = next_cursor
+    raise ValueError("incomplete model/list pages")
+
+
 def _read_codex_model_list(path: Path) -> dict[str, list[str]]:
     """Preserve exact pairs from the selected host's first-to-terminal page chain."""
     def unique_properties(items):
@@ -1549,26 +1613,7 @@ def _read_codex_model_list(path: Path) -> dict[str, list[str]]:
         if (not isinstance(page, dict) or "requestCursor" not in page
                 or page["requestCursor"] != cursor or (index > 0 and cursor is None)):
             raise ValueError("discontinuous model/list pages")
-        result = page.get("result")
-        if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
-                or "nextCursor" not in result):
-            raise ValueError("invalid model/list result")
-        cursor = result["nextCursor"]
-        if cursor is not None:
-            if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
-                raise ValueError("invalid model/list continuation cursor")
-            seen.add(cursor)
-        for item in result["data"]:
-            if not isinstance(item, dict):
-                raise ValueError("invalid model/list row")
-            model, options = item.get("model"), item.get("supportedReasoningEfforts")
-            if (not isinstance(model, str) or not model.strip() or model in report
-                    or not isinstance(options, list) or any(not isinstance(option, dict) for option in options)):
-                raise ValueError("invalid model/list row")
-            efforts = [option.get("reasoningEffort") for option in options]
-            if not _host_report_values(efforts):
-                raise ValueError("invalid model/list efforts")
-            report[model] = efforts
+        cursor = _merge_codex_model_page(page.get("result"), report, seen)
     if cursor is not None:
         raise ValueError("incomplete model/list pages")
     return report

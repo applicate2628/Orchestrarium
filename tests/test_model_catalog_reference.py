@@ -12,6 +12,17 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOLVER = ROOT / "scripts/resolve-agents-mode.py"
 
 
+class OfflineModelListResponse:
+    """Synthetic SDK shape: a missing cursor defaults to None unless unset fields are omitted."""
+    def __init__(self, payload):
+        self.payload = payload
+
+    def model_dump(self, *, mode, by_alias, exclude_unset=False):
+        if mode != "json" or by_alias is not True:
+            raise AssertionError("Use the SDK wire representation")
+        return self.payload if exclude_unset else {"nextCursor": None, **self.payload}
+
+
 class ModelCatalogueTests(unittest.TestCase):
     def describe(self, *extra, role="computational-scientist", task="critical-design"):
         result = subprocess.run([
@@ -36,6 +47,93 @@ class ModelCatalogueTests(unittest.TestCase):
     def test_catalogue_never_adds_host_filtered_models(self):
         description = self.describe("--reported-model", "gpt-6.2-sol")
         self.assertEqual([row["model"] for row in description["modelCatalog"]], ["gpt-6.2-sol"])
+
+    def test_capture_codex_model_list_preserves_pairs_across_page_boundaries(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        rows = [
+            {"model": name, "id": "catalogue-" + name, "hidden": False,
+             "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
+            for name, effort in (("gpt-6.2-sol", "xhigh"), ("gpt-6.3-astra", "high"),
+                                 ("future-model", "medium"))
+        ]
+        for cut in range(len(rows) + 1):
+            with self.subTest(cut=cut):
+                pages = [{"data": rows[:cut], "nextCursor": "opaque / +="},
+                         {"data": rows[cut:], "nextCursor": None}]
+                calls = []
+
+                def request(method, params):
+                    calls.append((method, params))
+                    return OfflineModelListResponse(pages[len(calls) - 1])
+
+                result = capture(request, model_provider="selected", max_pages=2)
+                base = {"includeHidden": False, "modelProvider": "selected"}
+                self.assertEqual(calls, [("model/list", base),
+                                         ("model/list", {**base, "cursor": "opaque / +="})])
+                self.assertEqual(result, {"pages": [{"requestCursor": None, "result": pages[0]},
+                                                    {"requestCursor": "opaque / +=", "result": pages[1]}]})
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "synthetic-model-list.json"
+            report.write_text(json.dumps(result), encoding="utf-8")
+            description = self.describe("--host-model-list-json", str(report))
+            pairs = {(row["model"], row["effort"], row["hostCapability"]) for row in description["options"]}
+            self.assertEqual(pairs, {("gpt-6.3-astra", "high", "reported"), ("gpt-6.2-sol", "xhigh", "reported")})
+            self.assertIsNone(description.get("invocation"))
+
+    def test_capture_codex_model_list_stops_without_partial_or_defaulted_evidence(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        row = {"model": "future", "hidden": False, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
+        first = {"data": [row], "nextCursor": "opaque"}
+        last = {"data": [], "nextCursor": None}
+        for failure in ({"data": []}, {**last, "nextCursor": "opaque"},
+                        {**last, "data": [row]}, {**last, "data": [{**row, "model": "x", "hidden": True}]},
+                        {"models": [{"slug": "cache"}]}, TimeoutError("private provider details")):
+            with self.subTest(failure=failure):
+                calls = []
+
+                def request(method, params):
+                    calls.append((method, params))
+                    if len(calls) == 1:
+                        return OfflineModelListResponse(first)
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return OfflineModelListResponse(failure)
+
+                with self.assertRaisesRegex(ValueError, "model/list") as caught:
+                    capture(request, max_pages=3)
+                self.assertNotIn("private", str(caught.exception))
+                self.assertEqual(calls, [("model/list", {"includeHidden": False}),
+                                         ("model/list", {"includeHidden": False, "cursor": "opaque"})])
+
+    def test_capture_codex_model_list_accepts_terminal_empty_but_not_raw_or_interrupted(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        terminal = {"data": [], "nextCursor": None}
+        result = capture(lambda *_: OfflineModelListResponse(terminal), max_pages=1)
+        self.assertEqual(result, {"pages": [{"requestCursor": None, "result": terminal}]})
+        with self.assertRaisesRegex(ValueError, "model/list"):
+            capture(lambda *_: terminal, max_pages=1)
+
+        def interrupted(*_):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            capture(interrupted, max_pages=1)
+
+    def test_capture_codex_model_list_respects_owner_bounds(self):
+        capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
+        calls = []
+
+        def request(method, params):
+            calls.append((method, params))
+            return OfflineModelListResponse({"data": [], "nextCursor": str(len(calls))})
+
+        for params in ({"max_pages": 0}, {"max_pages": True}, {"max_pages": 1, "model_provider": " "}):
+            with self.assertRaisesRegex(ValueError, "model/list"):
+                capture(request, **params)
+        self.assertEqual(calls, [])
+        with self.assertRaisesRegex(ValueError, "incomplete model/list"):
+            capture(request, max_pages=2)
+        self.assertEqual(len(calls), 2)
 
     def test_app_server_model_list_preserves_exact_pairs_and_declines_partial_pages(self):
         rows = [

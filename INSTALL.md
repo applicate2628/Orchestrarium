@@ -78,13 +78,11 @@ environment path, then preview through its public launcher:
 & "$RETAINED_ROOT/orche.ps1" --permanent-runtime --sdk-setup codex --sdk-venv $SDK_VENV
 ```
 
-This uses the already retained bundle; it does not create another runtime copy.
-The SDK setup preview does not accept `--dry-run`; omit `--apply` for the
-proposal, and add `--apply` only for the authorized installation. Do not add
-`--retain-to` to this preview: that option creates a retained copy even when
-the underlying SDK setup is only a preview.
+The example uses `--permanent-runtime` because the bundle is already retained.
+Omit `--apply` to preview SDK setup; `--dry-run` is not accepted here. The
+preview creates no copy even with a valid `--retain-to` destination.
 
-Only the separately authorized `--apply` performs that installation. Before using
+Only the separately authorized `--apply` installs the SDK. Before using
 the resulting `SDK_PYTHON` (the venv's `Scripts/python.exe`), verify that
 `sys.base_prefix` identifies `RETAINED_ROOT/python`. The observed Codex handoff
 used `openai-codex` and `openai-codex-cli-bin` **0.170.0**, including the selected
@@ -465,25 +463,32 @@ there is no system-Python fallback. It delegates to the existing pack installer:
 ./orche --clients codex --target /path/to/project --allow-unsafe-target --dry-run
 ```
 
-Before actual apply, retain the complete bundle in its permanent location: current
-hooks record the installer's absolute interpreter path. The shared launcher offers
-an explicit create-only retention operation, using the same bundle builder:
+Hooks record the installer's absolute interpreter path. Keep the bundle in
+place while its hooks use it. To copy it without starting the installer, run
+`./orche --retain-only ABSOLUTE_DIRECTORY` with no installer arguments.
+To retain the bundle and install in one step:
 
 ```sh
 ./orche --retain-to /absolute/permanent/orche/development --clients codex \
   --target /path/to/project --allow-unsafe-target
 ```
 
-`--retain-to` must precede installer arguments. It copies the complete payload,
-then restarts through the retained Python before invoking the pack installer.
-The destination must be absent and absolute; existing releases are never replaced
-or automatically removed. The copy is an explicit effect even if the forwarded
-installer is in dry-run mode. For repeat installs, invoke the retained `orche`
-with `--permanent-runtime` instead of `--retain-to`. This explicit acknowledgement
-means the selected runtime will be kept while its installed hooks depend on it.
-Mutating apply without either lifetime choice is refused; listing/help and dry-run
-need no placement acknowledgement. An interrupted copy stays for diagnosis and has no
-completed manifest. Moving/deleting a retained location after apply requires
+Put the lifetime option before installer arguments. For a command that can
+apply changes, `--retain-to` copies the bundle and restarts through the
+retained Python. Both copy modes require an absolute destination that does
+not yet exist. Existing releases are never replaced or automatically removed.
+For a bundle already in place, use `--permanent-runtime` instead. Commands
+that can apply changes, including an interactive menu, require either
+`--retain-to` or `--permanent-runtime`.
+
+Help, client listing and ordinary read-only previews need no lifetime option
+and create no copy even with a valid `--retain-to` destination. A shared-hook
+preview requires `--permanent-runtime` and rejects `--retain-to`.
+
+If retention fails, inspect any partial copy before retrying. A manifest
+alone does not confirm successful readback.
+
+Moving/deleting a retained location after apply requires
 explicit re-registration; relative archive paths alone do not make that safe.
 Automatic retained-release placement, remote authenticity verification and npm/irm
 acquisition are not implemented. Do not use this as an authenticated internet
@@ -685,7 +690,7 @@ Notes:
 - For this installer monorepo itself, the absence of project-local `.agents/.agents-mode.yaml` inside `Orchestrarium/` is not automatically a bug when the maintainer is working against the global install. Ordinary reads should fall back to `~/.codex/.agents-mode.yaml` before treating the state as missing.
 - Decision-driving reads should resolve through the Codex read order (highest to lowest precedence, per-key): `.agents/.agents-mode.yaml`, local legacy `.agents/.agents-mode`, pack-local global `~/.codex/.agents-mode.yaml`, pack-local global legacy `~/.codex/.agents-mode`, the shared cross-pack global `~/.agents-mode.yaml` (legacy `~/.agents-mode` only when the canonical pathname is absent), built-in defaults. Resolution never writes files. An explicitly authorized installer or full-configuration normalization normalizes the effective file to the canonical format in the same scope without recreating a legacy file or introducing an implicit local override. A Second Opinion toggle updates only the local consultant key; it does not normalize or pin inherited settings.
 - `externalProvider: auto` is lane-driven rather than host-pack-driven. It resolves through the active production priority profile documented in [`docs/agents-mode-reference.md`](docs/agents-mode-reference.md), stays on the Codex/Claude pair, and must not silently self-bounce into the same provider line. The shipped production profiles are `balanced` for the quiet default and `quality-first` for maximum result quality.
-- The external-prompt governance capsule is canon at `shared/external-prompt-governance.md` and is projected to installed wrapper directories as `scripts/external-prompt-governance.md`; do not replace that projection with a raw provider-prompt policy copy.
+- The installer copies `shared/external-prompt-governance.md` to the wrapper directory as `scripts/external-prompt-governance.md`. The source validator binds that capsule to the marked block in `shared/AGENTS.shared.md`. A raw provider prompt cannot substitute for that projection.
 - `externalModelMode` is the shared production model policy: for `runtime-default`, the caller obtains the installed runtime's observed supported model and effort and passes them explicitly at launch; if not observed, the route is unavailable. `pinned-top-pro` starts on the strongest documented provider-native model/profile and does not authorize a retired-model fallback on provider exhaustion.
 - The current external Codex profiles are `default`, `gpt-6.2-sol-high`, `gpt-6.2-sol-xhigh` and `gpt-6.2-sol-max`. The shipped default is `gpt-6.2-sol-xhigh`; `default` uses `externalModelMode` with an explicitly observed, currently admitted runtime model/effort. Named Sol profiles request GPT-6.2 Sol at their stated effort. Max remains approval-gated. Retired profiles are not launchable and are not silently rewritten or used as quota fallbacks.
 - `reserve` is the advisory/review-only supplemental profile candidate after primary `claude`/`codex`. It is symbolic rather than a scalar provider key: `reserveResolver: claude-sonnet | claude-wrapper | wrapper:<command> | disabled` binds it to a concrete read-only resolver. Use `wrapper:<command>` for a PATH-resolved command or repo-relative wrapper path, and keep it out of implementation/editing fallback.
