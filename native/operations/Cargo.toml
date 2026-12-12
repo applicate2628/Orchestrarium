@@ -30,6 +30,7 @@ path = "tests/publication_line_index.rs"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Memory"] }
 
 [features]
+native-dispatcher = ["publication-match"]
 publication-match = ["dep:orche-publication-match"]
 retained-copy-module = []
 hotship-journal-module = []
@@ -41,3 +42,8 @@ path = "tests/hotship_journal.rs"
 [[test]]
 name = "hotship_frames"
 path = "tests/hotship_frames.rs"
+
+[[bin]]
+name = "orche-native"
+path = "src/main.rs"
+required-features = ["native-dispatcher"]

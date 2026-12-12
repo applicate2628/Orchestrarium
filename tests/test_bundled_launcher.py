@@ -227,7 +227,8 @@ def test_retain_only_failure_identifies_phase_without_disclosing_paths(
     private = str(tmp_path / 'private-runtime-path')
     copies = []
 
-    def refuse_admission(*args):
+    def refuse_admission(*args, retain_only=False):
+        assert retain_only is True
         raise OSError(private)
 
     def refuse_copy(source, target):

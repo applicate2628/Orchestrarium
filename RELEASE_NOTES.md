@@ -7,7 +7,7 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-12
 
-- Native developers can opt into the existing matcher protocol with the `publication-match` feature of `native/operations`. Keep both crates side by side for Cargo resolution even when the feature is off. The default compiled dependency graph and standalone interface stay unchanged. Qualify the Windows journal again before packaging: its source and lockfile identities have changed.
+- Native developers can build `orche-native` on Windows x64 with the opt-in `native-dispatcher` feature to exercise the shared matcher protocol and a Windows-only SessionStart reminder. Keep both native crates side by side for Cargo resolution even with the feature off. The default compiled dependency graph, standalone interface and installed hook selection stay unchanged. Requalify the Windows journal before packaging because its source and lockfile identities have changed. Windows x64 maintainers can retain the qualified combined executable with its matching notices and build record in a separate package; it cannot install or activate either consumer.
 
 - Maintainers can use `--policy-preflight` with `--policy-root` to check historical policy inputs without calling a model or writing a file. Check `ready` and each case’s `state`: exit code 0 alone does not mean every input is ready.
 

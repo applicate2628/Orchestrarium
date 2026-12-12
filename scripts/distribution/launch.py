@@ -29,6 +29,9 @@ RETAINED_COPY_NOTICES = 'native/RETAINED-COPY-NOTICES.txt'
 JOURNAL_DLL = 'orche-hotship-journal.dll'
 JOURNAL_NOTICES = 'HOTSHIP-JOURNAL-NOTICES.txt'
 JOURNAL_BUILD_RECORD = 'hotship-journal-build.json'
+OPERATIONS_EXE = 'orche-native.exe'
+OPERATIONS_NOTICES = 'THIRD-PARTY-NOTICES.txt'
+OPERATIONS_BUILD_RECORD = 'orche-native-build.json'
 _MANIFEST_V3_FIELDS = {'schemaVersion', 'product', 'release', 'target', 'python', 'entry',
                        'runtimeProfile', 'runtimeEvidence', 'runtimeEvidenceSha256'}
 
@@ -143,29 +146,34 @@ def _native_journal_record(target: str, digest: object) -> dict:
     return {'abi': 1, 'buildRecordSha256': digest}
 
 
-def verify_native_journal(directory: Path, target: str, digest: str) -> dict:
-    """Verify a fixed native asset set; verification never loads the library."""
-    _native_journal_record(target, digest)
-    record = directory / JOURNAL_BUILD_RECORD
-    info = _ordinary_native_member(record, label='Native journal build record')
+def _native_build_record(record: Path, digest: str, *, feature: str, hashes: tuple[str, ...],
+                         label: str) -> dict:
+    info = _ordinary_native_member(record, label=label + ' build record')
     if not 0 < info.st_size <= 4096:
-        raise ValueError('Native journal build record exceeds its bound')
+        raise ValueError(f'{label} build record exceeds its bound')
     with record.open('rb') as stream:
         opened = os.fstat(stream.fileno())
         raw = stream.read(4097)
     if (not os.path.samestat(info, opened) or len(raw) != info.st_size
             or hashlib.sha256(raw).hexdigest() != digest):
-        raise ValueError('Native journal build record differs from its qualified SHA-256')
+        raise ValueError(f'{label} build record differs from its qualified SHA-256')
     data = json.loads(raw)
-    fields = {'schemaVersion', 'target', 'profile', 'feature', 'cargoLockSha256',
-              'nativeSourceSha256', 'librarySha256', 'noticesSha256'}
+    fields = {'schemaVersion', 'target', 'profile', 'feature', *hashes}
     if (type(data) is not dict or set(data) != fields or type(data['schemaVersion']) is not int
-            or data['schemaVersion'] != 1 or data['target'] != target or data['profile'] != 'release'
-            or data['feature'] != 'hotship-journal-module'
-            or any(type(data[k]) is not str or re.fullmatch(r'[0-9a-f]{64}', data[k]) is None
-                   for k in ('cargoLockSha256', 'nativeSourceSha256', 'librarySha256', 'noticesSha256'))
+            or data['schemaVersion'] != 1 or data['target'] != 'windows-x64' or data['profile'] != 'release'
+            or data['feature'] != feature
+            or any(type(data[k]) is not str or re.fullmatch(r'[0-9a-f]{64}', data[k]) is None for k in hashes)
             or raw != (json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode()):
-        raise ValueError('Invalid qualified native journal build record')
+        raise ValueError(f'Invalid qualified {label.lower()} build record')
+    return data
+
+
+def verify_native_journal(directory: Path, target: str, digest: str) -> dict:
+    """Verify a fixed native asset set; verification never loads the library."""
+    _native_journal_record(target, digest)
+    data = _native_build_record(directory / JOURNAL_BUILD_RECORD, digest, label='Native journal',
+                                feature='hotship-journal-module',
+                                hashes=('cargoLockSha256', 'nativeSourceSha256', 'librarySha256', 'noticesSha256'))
     _verify_windows_x64_executable(directory / JOURNAL_DLL, data['librarySha256'],
                                    label='Native journal module', dynamic_library=True)
     _verify_native_notices(directory / JOURNAL_NOTICES, data['noticesSha256'], label='Native journal')
@@ -177,6 +185,42 @@ def native_journal(root: Path, manifest: dict) -> dict | None:
     if record is None:
         return None
     return verify_native_journal(root / 'native', manifest['target'], record['buildRecordSha256'])
+
+
+def _native_operations_record(target: str, executable: object, notices: object, build: object) -> dict:
+    if (target != 'windows-x64' or any(type(value) is not str or re.fullmatch(r'[0-9a-f]{64}', value) is None
+                                       for value in (executable, notices, build))):
+        raise ValueError('Native operations require the qualified Windows x64 asset and build digests')
+    return {'path': 'native/' + OPERATIONS_EXE, 'sha256': executable,
+            'notices': 'native/' + OPERATIONS_NOTICES, 'noticesSha256': notices, 'buildRecordSha256': build}
+
+
+def verify_native_operations(directory: Path, target: str, digest: str) -> dict:
+    """Check an independently pinned dispatcher without executing it or selecting a hook."""
+    if target != 'windows-x64' or type(digest) is not str or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('Invalid native operations qualification')
+    data = _native_build_record(
+        directory / OPERATIONS_BUILD_RECORD, digest, label='Native operations', feature='native-dispatcher',
+        hashes=('cargoLockSha256', 'nativeSourceSha256', 'matcherSourceSha256', 'reminderSourceSha256',
+                'reminderPayloadSha256', 'executableSha256', 'noticesSha256'))
+    _verify_windows_x64_executable(directory / OPERATIONS_EXE, data['executableSha256'], label='Native operations')
+    notice = _verify_native_notices(directory / OPERATIONS_NOTICES, data['noticesSha256'], label='Native operations')
+    with notice.open('rb') as stream:
+        if (not stream.readline(4097).endswith(b'\n')
+                or stream.readline(4097).rstrip(b'\r\n') != b'Artifact SHA-256: ' + data['executableSha256'].encode()):
+            raise ValueError('Native operations notices do not identify this executable')
+    return data
+
+
+def native_operations(root: Path, data: dict) -> dict | None:
+    record = data.get('nativeOperations')
+    if record is None:
+        return None
+    proof = verify_native_operations(root / 'native', data['target'], record['buildRecordSha256'])
+    if (proof['executableSha256'] != record['sha256'] or proof['noticesSha256'] != record['noticesSha256']
+            or os.path.lexists(root / PUBLICATION_MATCHER_PATH)):
+        raise ValueError('Native operations must have one unambiguous qualified executable and notices')
+    return proof
 
 
 def current_target() -> str:
@@ -201,7 +245,7 @@ def _member(root: Path, relative: object) -> Path:
     return result
 
 
-def _manifest(root: Path) -> dict:
+def _manifest(root: Path, *, retain_only: bool = False) -> dict:
     with _member(root, 'bundle.json').open('rb') as stream:
         raw = stream.read(16385)
     if len(raw) > 16384:
@@ -217,14 +261,20 @@ def _manifest(root: Path) -> dict:
     version = data.get('schemaVersion') if type(data) is dict else None
     fields = _MANIFEST_V3_FIELDS
     matcher = version == 4 or (version in (6, 7) and 'publicationMatcher' in data)
-    retention = version == 6 or (version == 7 and 'retainedCopy' in data)
+    operations = version == 9
+    retention = version == 6 or (version in (7, 9) and 'retainedCopy' in data)
+    journal = version == 7 or (operations and 'nativeJournal' in data)
+    if operations:
+        if retain_only is not True or data.get('python') != 'python/python.exe':
+            raise ValueError('Native operations bundles are for retention only')
+        fields = fields | {'nativeOperations'}
     if matcher:
         fields = fields | {'publicationMatcher', 'publicationMatcherNoticesSha256'}
     if retention:
         fields = fields | {'retainedCopy'}
-    if version == 7:
+    if journal:
         fields = fields | {'nativeJournal'}
-    if (type(version) is not int or version not in (3, 4, 6, 7)
+    if (type(version) is not int or version not in (3, 4, 6, 7, 9)
         or set(data) != fields
         or data['runtimeProfile'] != 'cpython-stdlib-only'
         or data['product'] != 'Orche' or type(data['release']) is not str or not data['release'].strip()
@@ -245,7 +295,12 @@ def _manifest(root: Path) -> dict:
         if (type(record) is not dict or record != _retained_copy_record(
                 data['target'], record.get('sha256'), record.get('noticesSha256'))):
             raise ValueError('Invalid retained copy record')
-    if version == 7:
+    if operations:
+        record = data['nativeOperations']
+        if (type(record) is not dict or record != _native_operations_record(
+                data['target'], record.get('sha256'), record.get('noticesSha256'), record.get('buildRecordSha256'))):
+            raise ValueError('Invalid native operations record')
+    if journal:
         record = data['nativeJournal']
         if (type(record) is not dict or type(record.get('abi')) is not int
                 or record != _native_journal_record(data['target'], record.get('buildRecordSha256'))):
@@ -256,9 +311,11 @@ def _manifest(root: Path) -> dict:
     return data
 
 
-def resolve_launch(root: Path, executable: Path, qualified_journal: dict | None = None) -> tuple[Path, Path]:
+def resolve_launch(root: Path, executable: Path, qualified_journal: dict | None = None, *,
+                   retain_only: bool = False) -> tuple[Path, Path]:
     root = root.resolve(strict=True)
-    data = _manifest(root)
+    data = _manifest(root, retain_only=retain_only)
+    native_operations(root, data)
     publication_matcher(root, data)
     retained_copy(root, data)
     journal = native_journal(root, data)
@@ -266,6 +323,8 @@ def resolve_launch(root: Path, executable: Path, qualified_journal: dict | None 
     entry = _member(root, data['entry'])
     if not os.path.samefile(python, executable):
         raise ValueError('Launch with this bundle\'s Python; no system fallback')
+    if 'nativeOperations' in data:
+        return python, _member(root, 'launch.py')  # Never expose the installer entry for a retention-only asset.
     if qualified_journal is not None and journal is not None:
         qualified_journal.update(journal)
     return python, entry
@@ -297,6 +356,9 @@ def _assemble_retained_bundle(root, destination, data, builder=None):
         helper_options.update(journal_assets=root / 'native',
                               journal_build_sha256=data['nativeJournal']['buildRecordSha256'],
                               _retaining=True)
+    if native_operations(root, data) is not None:
+        helper_options.update(native_operations_assets=root / 'native', _retaining=True,
+                              native_operations_build_sha256=data['nativeOperations']['buildRecordSha256'])
     if builder is None:
         builder = _distribution_module(root, 'app/scripts/distribution/build.py', 'orche_bundle_build')
     return builder.build(root / 'app', root / 'python', destination,
@@ -314,20 +376,21 @@ def retain_bundle(root: Path, destination: Path) -> tuple[Path, Path]:
     if not destination.is_absolute():
         raise ValueError('Retention requires an absolute destination')
     root = root.resolve(strict=True)
-    data = _manifest(root)
+    data = _manifest(root, retain_only=True)
     destination = _assemble_retained_bundle(root, destination, data).resolve(strict=True)
     # Re-read the retained manifest and selected native member before handing
     # the output to either a retain-only caller or the retained launch.
-    retained = _manifest(destination)
+    retained = _manifest(destination, retain_only=data['schemaVersion'] == 9)
     if any(retained.get(field) != data.get(field)
            for field in ('publicationMatcher', 'publicationMatcherNoticesSha256')):
         raise ValueError('Retained publication matcher or notices differ from the original')
     publication_matcher(destination, retained)
-    if data['schemaVersion'] in (6, 7):
+    if data['schemaVersion'] in (6, 7, 9):
         if retained != data:
             raise ValueError('Retained bundle manifest differs from the original')
         retained_copy(destination, retained)
         native_journal(destination, retained)
+        native_operations(destination, retained)
     return _member(destination, data['python']), _member(destination, 'launch.py')
 
 
@@ -535,7 +598,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = Path(__file__).resolve().parent
         qualified_journal: dict = {}
-        python, entry = resolve_launch(root, Path(sys.executable), qualified_journal)
+        if lifetime == '--retain-only':
+            python, entry = resolve_launch(root, Path(sys.executable), retain_only=True)
+        else:
+            python, entry = resolve_launch(root, Path(sys.executable), qualified_journal)
         admitted = True
         if lifetime == '--retain-private-slot':
             if len(args) != 5 or any(value.startswith('--') for value in args[1:]):

@@ -194,3 +194,143 @@ def test_matcher_notices_follow_the_exact_artifact(payload, tmp_path, monkeypatc
     else:
         payload.launcher.retain_bundle(root, retained)
         assert (retained / "native/THIRD-PARTY-NOTICES.txt").read_bytes() == notice.read_bytes()
+
+
+# Only transport metadata and inert bytes. These fixtures never run a helper,
+# issue a qualification, or authorize an installation or scanner callback.
+@pytest.fixture
+def combined(payload, tmp_path, monkeypatch):
+    from synthetic_bundle_support import synthetic_notice_root
+    from test_bundled_launcher import synthetic_application
+
+    # Retention imports the copied builder and its own launcher; they read these same platform inputs.
+    monkeypatch.setattr(payload.launcher.sys, "platform", "win32")
+    monkeypatch.setattr(payload.launcher.platform, "machine", lambda: "AMD64")
+    source = synthetic_application(payload.builder, tmp_path)
+    notices = synthetic_notice_root(source, "windows-x64")
+    notices.mkdir(parents=True)
+    (notices / "fixture.txt").write_bytes(b"Synthetic runtime notice\n")
+    evidence = synthetic_record(payload.builder, payload.runtime, notices.parents[1], "windows-x64")
+    payload.options["runtime_evidence"].write_text(json.dumps(evidence), encoding="ascii")
+    for crate, unit in (("operations", "reminder.rs"), ("publication-match", "protocol.rs")):
+        root = source / "native" / crate
+        (root / "src").mkdir(parents=True)
+        for name in ("Cargo.lock", "Cargo.toml", "src/lib.rs", "src/main.rs", "src/" + unit):
+            (root / name).write_bytes((crate + "/" + name).encode())
+    hooks = source / "scripts/universal-hooks/scripts"
+    hooks.mkdir(parents=True)
+    for name in ("mcp-usage-reminder.py", "hook_common.py", "mcp_continuity_policy.py"):
+        (hooks / name).write_bytes(name.encode())
+
+    assets = tmp_path / "combined"
+    assets.mkdir()
+    (assets / "orche-native.exe").write_bytes(payload.candidate.read_bytes())
+    notice = f"Synthetic notices\nArtifact SHA-256: {payload.digest}\n".encode()
+    (assets / "THIRD-PARTY-NOTICES.txt").write_bytes(notice)
+    record = dict(schemaVersion=1, target="windows-x64", profile="release", feature="native-dispatcher",
+                  executableSha256=payload.digest, noticesSha256=hashlib.sha256(notice).hexdigest(),
+                  reminderPayloadSha256=hashlib.sha256(b"fixture\r\n").hexdigest(),
+                  **payload.builder.native_operations_inputs(source))
+    return SimpleNamespace(source=source, assets=assets, record=record, output=tmp_path / "bundle")
+
+
+def build_combined(payload, combined, **options):
+    raw = (json.dumps(combined.record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    (combined.assets / "orche-native-build.json").write_bytes(raw)
+    options.setdefault("native_operations_build_sha256", hashlib.sha256(raw).hexdigest())
+    return payload.builder.build(combined.source, payload.runtime, combined.output, **payload.options,
+                                 native_operations_assets=combined.assets, **options)
+
+
+def test_combined_is_retain_only_not_callback_authority(payload, combined, tmp_path, monkeypatch):
+    from test_publication_match_manifest import windows_matcher
+
+    root = build_combined(payload, combined)
+    launcher = payload.launcher
+    python = root / "python/python.exe"
+    data = launcher._manifest(root, retain_only=True)
+    assert data["schemaVersion"] == 9
+    record = combined.assets / "orche-native-build.json"
+    assert data["nativeOperations"] == {
+        "path": "native/orche-native.exe", "sha256": payload.digest,
+        "notices": "native/THIRD-PARTY-NOTICES.txt", "noticesSha256": combined.record["noticesSha256"],
+        "buildRecordSha256": hashlib.sha256(record.read_bytes()).hexdigest(),
+    }
+    with pytest.raises(ValueError):
+        launcher._manifest(root)
+    with pytest.raises(ValueError):
+        launcher.resolve_launch(root, python)
+    assert launcher.resolve_launch(root, python, retain_only=True) == (python, root / "launch.py")
+    monkeypatch.setattr(launcher, "__file__", str(root / "launch.py"))
+    monkeypatch.setattr(launcher.sys, "executable", str(python))
+    monkeypatch.setattr(launcher, "_exec_child", lambda *args: pytest.fail("unexpected child"))
+    monkeypatch.setattr(launcher, "_installer_intent", lambda *args: pytest.fail("unexpected installer"))
+    retained = tmp_path / "retained"
+    assert launcher.main(["--retain-only", str(retained)]) == 0
+    assert launcher._manifest(retained, retain_only=True) == data
+    assert {p.name: p.read_bytes() for p in (retained / "native").iterdir()} == {
+        p.name: p.read_bytes() for p in combined.assets.iterdir()
+    }
+    with pytest.raises(ValueError, match="invalid retained matcher declaration"):
+        windows_matcher()(retained / "python/python.exe")
+
+
+@pytest.mark.parametrize("member", [
+    "native/orche-native.exe", "native/THIRD-PARTY-NOTICES.txt", "native/orche-native-build.json",
+    "app/scripts/universal-hooks/scripts/mcp-usage-reminder.py",
+])
+@pytest.mark.parametrize("damage", ["missing", "changed"])
+def test_combined_member_damage_stops_retention(payload, combined, tmp_path, member, damage):
+    root = build_combined(payload, combined)
+    path = root / member
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(path.read_bytes() + b"x")
+    retained = tmp_path / "retained"
+    with pytest.raises((ValueError, FileNotFoundError)):
+        payload.launcher.retain_bundle(root, retained)
+    assert not retained.exists()
+
+
+@pytest.mark.parametrize("damage", ["standalone", "argv", "missing-pin", "wrong-pin",
+                                    "missing-payload", "wrong-input", "wrong-artifact"])
+def test_combined_rejects_inconsistent_build_before_copy(payload, combined, damage):
+    options = {}
+    if damage == "standalone":
+        options.update(publication_matcher=payload.candidate, publication_matcher_sha256=payload.digest,
+                       publication_matcher_notices=payload.notice,
+                       publication_matcher_notices_sha256=payload.notice_digest)
+    elif damage == "argv":
+        combined.record["argv"] = ["publication-match", "--serial"]
+    elif damage in ("missing-pin", "wrong-pin"):
+        options["native_operations_build_sha256"] = None if damage == "missing-pin" else "0" * 64
+    elif damage == "missing-payload":
+        del combined.record["reminderPayloadSha256"]
+    elif damage == "wrong-input":
+        combined.record["reminderSourceSha256"] = "0" * 64
+    else:
+        notice = b"Synthetic notices\nArtifact SHA-256: " + b"0" * 64 + b"\n"
+        (combined.assets / "THIRD-PARTY-NOTICES.txt").write_bytes(notice)
+        combined.record["noticesSha256"] = hashlib.sha256(notice).hexdigest()
+    # A fresh pin over inconsistent metadata cannot legitimize it.
+    with pytest.raises(ValueError):
+        build_combined(payload, combined, **options)
+    assert not combined.output.exists()
+
+
+@pytest.mark.parametrize("damage", ["argv", "standalone", "extra-payload"])
+def test_combined_manifest_has_no_command_or_second_matcher(payload, combined, damage):
+    root = build_combined(payload, combined)
+    manifest = root / "bundle.json"
+    data = json.loads(manifest.read_bytes())
+    if damage == "argv":
+        data["nativeOperations"]["argv"] = ["publication-match"]
+    elif damage == "standalone":
+        data.update(publicationMatcher={"path": MATCHER, "sha256": payload.digest},
+                    publicationMatcherNoticesSha256=payload.notice_digest)
+    else:
+        data["nativeOperations"]["reminderPayloadSha256"] = combined.record["reminderPayloadSha256"]
+    manifest.write_text(json.dumps(data), encoding="ascii")
+    with pytest.raises(ValueError):
+        payload.launcher._manifest(root, retain_only=True)
