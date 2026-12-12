@@ -431,6 +431,15 @@ def test_general_disposition_moves_disposable_artifacts_to_purgable_trash_first(
         "a move grants no purge permission",
         "does not rewrite internal atomic replacement, transaction rollback or live-resource release contracts",
         "no-overwrite semantics",
+        "For a copy-based move, including across volumes, bind the source inventory first.",
+        "Bind each relative path to its entry type, including empty directories, "
+        "and each file path to its bytes or a strong digest.",
+        "Counts and sizes alone are insufficient.",
+        "Before any authorized source retirement, read back the complete destination "
+        "against that inventory and independently recheck the source identity and unchanged contents.",
+        "If either proof is missing, preserve the source.",
+        "A verified copy grants no removal authority.",
+        "After interruption reconcile both ends; a copy with its source retained is not a completed move.",
         "source absence",
         "current source/destination authority",
     ):

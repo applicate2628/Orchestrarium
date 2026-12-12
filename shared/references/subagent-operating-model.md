@@ -26,7 +26,7 @@ confinement from a hook or path check. Worker results remain nonauthorizing and
 require independent verification of actual changes; uncertain effects are not
 a reason to replay or roll back automatically.
 
-For remote work, see the [shared remote execution rule](../AGENTS.shared.md#assistance-and-owner-equivalent-execution-binding).
+For remote work, see the [shared remote execution rule](../AGENTS.shared.md#remote-execution).
 Scope includes the actual working directory or workspace where applicable; the
 connection label is not evidence of the host or session that will run the work.
 Preparing command text for transport does not run it on the target.

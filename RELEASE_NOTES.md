@@ -7,6 +7,14 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-12
 
+- Remote collaborators verify the destination host, shell, execution environment, workspace, and scope before using project tools. After a disconnect they re-establish and recheck the target; transport choice does not change the rule.
+
+- Before a copy-based move can retire the source, the producing owner verifies the destination against the original per-path inventory and proves the source identity and bytes are intact. Neither matching size alone nor a private retained-release copy authorizes ordinary source removal.
+
+- The Codex model catalogue uses one visibility check for captured and saved pages. An invalid page returns no partial model recommendation or hidden row contents; existing launch approval requirements are unchanged.
+
+- Windows test fixtures preserve quoted and spaced paths when creating junctions, avoiding incorrect skips before product code runs.
+
 - A repeated ordinary work-item close preserves an already current board file instead of replacing it with identical bytes. It still repairs a stale generated board and checks the archived closure and remaining cleanup.
 
 - Native developers can build `orche-native` on Windows x64 with the opt-in `native-dispatcher` feature to exercise the shared matcher protocol and a Windows-only SessionStart reminder. Keep both native crates side by side for Cargo resolution even with the feature off. The default compiled dependency graph, standalone interface and installed hook selection stay unchanged. Requalify the Windows journal before packaging because its source and lockfile identities have changed. Windows x64 maintainers can retain the qualified combined executable with its matching notices and build record in a separate package; it cannot install or activate either consumer. An internal development package can exercise the two existing consumer owners in isolation, without changing the public builder, ordinary publication checks, or working profiles.

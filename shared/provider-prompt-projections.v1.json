@@ -9,7 +9,7 @@
     },
     "provider_prompt.py": {
       "source": "scripts/provider_prompt.py",
-      "sha256": "b60d3f0d3f42bfe226123b32b4753cee3317bd2d1f0f35f234aeb5b33fcdb29e",
+      "sha256": "bdb16a711ab5905376f692ee8a11f4cd2abb1c666429ca1252e8f88f1884f48c",
       "destination": "scripts/provider_prompt.py"
     },
     "process_supervision/process_runner.py": {
@@ -44,7 +44,7 @@
     },
     "external-prompt-governance.md": {
       "source": "shared/external-prompt-governance.md",
-      "sha256": "f299f36bb928c4bce4a0cc45c278889266de7fa17dcc767fa69d0594455aa403",
+      "sha256": "6dfc6e4b8640503e66f95ee6650413bbe8766984ac8edcdb6402ce90f7a94631",
       "destination": "scripts/external-prompt-governance.md"
     },
     "external-role-taxonomy.v1.json": {

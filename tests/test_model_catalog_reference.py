@@ -119,6 +119,26 @@ class ModelCatalogueTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             capture(interrupted, max_pages=1)
 
+    def test_hidden_later_page_refuses_entire_stdin_without_echo(self):
+        marker = "SYNTHETIC-HIDDEN-ROW"
+        efforts = [{"reasoningEffort": "high"}]
+        first = {"model": "gpt-6.2-sol", "hidden": False, "supportedReasoningEfforts": efforts}
+        last = {"model": "gpt-6.3-astra", "id": marker, "hidden": True, "supportedReasoningEfforts": efforts}
+        inventory = {"pages": [
+            {"requestCursor": None, "result": {"data": [first], "nextCursor": "page-2"}},
+            {"requestCursor": "page-2", "result": {"data": [last], "nextCursor": None}},
+        ]}
+        result = subprocess.run([
+            sys.executable, "-I", "-B", str(RESOLVER), "--provider", "codex", "--repo-root", str(ROOT),
+            "--project-root", str(ROOT), "--home", str(ROOT), "--host-controls", "explicit",
+            "--task-class", "critical-design", "--role", "computational-scientist",
+            "--ordinary-native-action", "describe", "--json", "--host-model-list-json", "-",
+        ], input=json.dumps(inventory), cwd=ROOT, capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("complete Codex model/list", result.stderr)
+        self.assertNotIn(marker, result.stderr)
+
     def test_capture_codex_model_list_respects_owner_bounds(self):
         capture = runpy.run_path(str(RESOLVER))["capture_codex_model_list"]
         calls = []
@@ -185,6 +205,37 @@ class ModelCatalogueTests(unittest.TestCase):
                                   capture_output=True, encoding="utf-8")
         self.assertEqual(conflict.returncode, 2)
         self.assertIn("stdin", conflict.stderr)
+
+    def test_model_list_visibility_survives_import(self):
+        resolver = runpy.run_path(str(RESOLVER))
+        read = resolver["_read_codex_model_list"]
+        capture = resolver["capture_codex_model_list"]
+        row = {"model": "example", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
+        # Reduced imports may omit visibility. Typed captures may not.
+        cases = [({}, True, False), ({"hidden": False}, True, True)]
+        cases.extend(({"hidden": value}, False, False) for value in (True, None, 0, "false"))
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "model-list.json"
+            for visibility, allow_import, allow_capture in cases:
+                result = {"data": [{**row, **visibility}], "nextCursor": None}
+                pages = {"pages": [{"requestCursor": None, "result": result}]}
+
+                def request(*_, payload=result):
+                    return OfflineModelListResponse(payload)
+
+                with self.subTest(source="import", visibility=visibility):
+                    report.write_text(json.dumps(pages), encoding="utf-8")
+                    if allow_import:
+                        self.assertEqual(read(report), {"example": ["high"]})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "model/list picker visibility"):
+                            read(report)
+                with self.subTest(source="capture", visibility=visibility):
+                    if allow_capture:
+                        self.assertEqual(capture(request, max_pages=1), pages)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "model/list picker visibility"):
+                            capture(request, max_pages=1)
 
     def test_app_server_model_list_rejects_ambiguous_properties(self):
         with tempfile.TemporaryDirectory() as td:

@@ -24,10 +24,10 @@ def load_methods():
             nodes.extend(child for child in node.body if isinstance(child, ast.FunctionDef)
                          and child.name == "_create_owned_projection")
         if isinstance(node, ast.ClassDef) and node.name == "_WindowsBoundNode":
-            method = next(child for child in node.body if isinstance(child, ast.FunctionDef)
-                          and child.name == "target_reparse_data")
+            methods = [child for child in node.body if isinstance(child, ast.FunctionDef)
+                       and child.name in {"_creation_api", "target_reparse_data"}]
             nodes.append(ast.ClassDef(name="NativeCodec", bases=[], keywords=[],
-                                     body=[method], decorator_list=[]))
+                                     body=methods, decorator_list=[]))
     ns = {"stat": stat, "os": SimpleNamespace(name="nt")}
     future = ast.parse("from __future__ import annotations").body
     exec(compile(ast.fix_missing_locations(ast.Module(body=future + nodes, type_ignores=[])),

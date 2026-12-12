@@ -34,6 +34,8 @@ The shared Engineering hygiene **Artifact disposition and project hygiene** rule
 
 Trash is safe for complete manual emptying: no required evidence, unique changes, active material or unresolved recovery depends on it. Producing owners apply trash-first during ordinary work; a failed deletion is not its prerequisite.
 
+For a copy-based trash move, receive separate evidence from the producing owner for the complete destination readback and the unchanged source before any authorized retirement. Swapping two same-sized files must fail even if the unordered set of digests matches. If retirement fails, report the observed state of both ends. A verified copy with the source still present is not a completed handoff; recheck before retrying rather than overwriting or duplicating the copy.
+
 Use the existing `ResourceRowV1` fields to bind the selected disposition, actual identity, owner proof and observed remaining action. A proved user-selected manual-deletion handoff may satisfy the agent duty while physical trash remains listed: report `moved to trash; not deleted`, never physical deletion. Unproved handoff, lost bytes, collision, active writer, foreign/valuable evidence, denied action or an explicit unmet physical-deletion outcome still fails its dependent predicate. The coordinator neither grants a move nor asks the human to empty already accepted trash merely to advance independent work. Existing lifecycle scratch/receipt and creator-resource contracts stay distinct.
 
 ## Universal no-self-residue invariant
