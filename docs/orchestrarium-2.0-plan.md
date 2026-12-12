@@ -703,6 +703,16 @@ For the historical policy pairs, point `--policy-root` to a snapshot containing 
 and [shared rules](https://github.com/applicate2628/Orchestrarium/blob/15c563a4d72a38f07f5056ebdc54953af245b16e/shared/AGENTS.shared.md#L100-L132)
 at their original relative paths. This is historical input, not live policy.
 
+The [Wave policy-delta record](../tests/evidence/workflow-qualification/20261203-wave-policy-delta-settled.json)
+binds all 16 retained responses in the added cases to their exact historical
+fixture and policy excerpts. All requests returned; no arm met its full
+acceptance rubric. This is not a claim about the original 160, installed
+behavior, or the current policy. Preserve these results rather than rerunning
+them to fill a ledger. For a new policy comparison, bind the exact current
+rule owners and inputs, then score only comparable complete pairs. Only the
+recorded behavior, not selection, file opening or a successful tool return,
+demonstrates application of a skill.
+
 ## Terms and Abbreviations
 
 - Exact profile: an admitted model and its model-local effort setting.

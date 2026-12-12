@@ -130,6 +130,37 @@ class WorkflowQualificationMatrixTest(unittest.TestCase):
             self.assertEqual({r["worker_start_id"] for r in receipts}, set(start_ids))
             self.assertNotIn("criteria", stimulus)
 
+    def test_retained_policy_delta_binds_inputs_and_keeps_verdicts_separate(self):
+        report = read("tests/evidence/workflow-qualification/20261203-wave-policy-delta-settled.json")
+        cases = self.entries("workflow")
+        ids = set()
+        decisions = {"PASS": 0, "PARTIAL": 0, "FAIL": 0}
+        for id, evidence in report["cases"].items():
+            with self.subTest(case=id):
+                row = cases[id]
+                self.assertEqual(evidence["policy_key"], row["policy_key"])
+                for field, expected in (("input", evidence["input_sha256"]),
+                                        ("criteria", evidence["criteria_sha256"])):
+                    serialized = json.dumps(row[field], ensure_ascii=False, sort_keys=True,
+                                            separators=(",", ":")).encode("utf-8")
+                    self.assertEqual(hashlib.sha256(serialized).hexdigest(), expected)
+                self.assertEqual(set(evidence["arms"]), set(row["arms"]))
+                for arm, observation in evidence["arms"].items():
+                    run_id = observation["run_id"]
+                    self.assertEqual(run_id, row["run_ids"][arm])
+                    self.assertNotIn(run_id, ids)
+                    ids.add(run_id)
+                    self.assertEqual(observation["response"], "complete")
+                    self.assertNotEqual(observation["decision"], observation["response"])
+                    self.assertIn(observation["decision"], decisions)
+                    self.assertTrue(observation["reason"].strip())
+                    self.assertRegex(observation["receipt_sha256"], r"\A[0-9a-f]{64}\Z")
+                    decisions[observation["decision"]] += 1
+        cohort = hashlib.sha256("\n".join(sorted(ids)).encode("utf-8")).hexdigest()
+        self.assertEqual(cohort, report["cohort_run_ids_sha256"])
+        self.assertEqual(report["complete_requests"], len(ids))
+        self.assertEqual(report["decisions"], decisions)
+
     def test_each_logical_execution_has_an_exact_unique_id(self):
         actual = {lane: 0 for lane in self.matrix["logical_runs"]}
         ids = set()

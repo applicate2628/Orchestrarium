@@ -7,6 +7,8 @@ local installation. For the frozen pre-SDK baseline and draft follow-up, see
 
 ## 2026-12-12
 
+- Maintainers can use `--policy-preflight` with `--policy-root` to check historical policy inputs without calling a model or writing a file. Check `ready` and each case’s `state`: exit code 0 alone does not mean every input is ready.
+
 - When `--retain-only` fails, the launcher now distinguishes an initial bundle or runner check from an unconfirmed copy, assembly or readback. Operators can tell when to inspect a possible partial destination before retrying. Neither failure starts installation or prints private paths.
 
 - The installation guide now distinguishes staging with `--retain-only` from installing with `--retain-to`. Ordinary and SDK previews do not stage a copy; shared-hook previews require `--permanent-runtime`.

@@ -4,6 +4,7 @@ import importlib.util
 import inspect
 import json
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -1582,9 +1583,93 @@ def test_revoke_after_transition_is_frozen(tmp_path: Path) -> None:
             "late-revoke", "2026-08-18T00:04:00Z",
         )
     assert caught.value.failure_id == "WI-LEDGER-MIGRATION-REVOCATION-FROZEN"
-def test_archive_with_successor_crash_matrix(tmp_path: Path, capsys) -> None:
+
+
+def _transition_seed_inputs(fixture):
+    """Freeze plain, relative fixture data, not a root or loaded owner."""
+    root = fixture["root"]
+    stem = f"work-items/active/{fixture['slug']}"
+    if fixture.get("item") != root / stem:
+        return None
+    receipt = fixture.get("migration")
+    if not isinstance(receipt, dict) or (receipt.get("sourcePath"), receipt.get("receiptPath")) != (
+        f"{stem}/agent-runs.jsonl", f"{stem}/ledger-migration-receipts/{receipt.get('operationId')}.json"
+    ):
+        return None
+
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        return None
+    spellings = (str(root), root.as_posix(), root.as_uri(), json.dumps(str(root))[1:-1])
+    root_bytes = tuple(value.lower().encode("utf-8") for value in spellings)
+    entries, pending, current_receipt = [], [root], None
+    while pending:
+        for path in sorted(pending.pop().iterdir()):
+            metadata = path.lstat()
+            if getattr(metadata, "st_file_attributes", 0) & 0x400:
+                return None
+            relative = path.relative_to(root)
+            permissions = stat.S_IMODE(metadata.st_mode)
+            if stat.S_ISDIR(metadata.st_mode):
+                entries.append((relative, permissions, None))
+                pending.append(path)
+            elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+                raw = path.read_bytes()
+                # A later root-bearing fixture must use its ordinary setup.
+                key = raw.lower()
+                if any(value in key for value in root_bytes):
+                    return None
+                if relative.as_posix() == receipt["receiptPath"]:
+                    current_receipt = raw
+                entries.append((relative, permissions, raw))
+            else:
+                return None
+    if current_receipt is None or json.loads(current_receipt) != receipt:
+        return None
+
+    names = ("slug", "closure", "instant", "successorSlug", "successor",
+             "operationId", "ledgerSha", "readmeSha")
+    arguments = tuple((name, fixture[name]) for name in names)
+    if not all(type(value) in (str, bytes) for _, value in arguments):
+        return None
+    return tuple(entries), arguments
+
+
+@pytest.fixture
+def prepared_transition(tmp_path_factory):
+    """Reuse only the input image, with new files and a fresh owner for each boundary."""
+    seed = transition_fixture(tmp_path_factory.mktemp("hash-seed-ordinary"))
+    image = _transition_seed_inputs(seed)
+
+    def create(root):
+        if image is None:
+            return transition_fixture(root)
+        root.mkdir(exist_ok=True)
+        metadata = root.lstat()
+        assert stat.S_ISDIR(metadata.st_mode) and not getattr(metadata, "st_file_attributes", 0) & 0x400
+        assert not any(root.iterdir())
+        entries, arguments = image
+        for relative, _, raw in entries:
+            destination = root / relative
+            if raw is None:
+                destination.mkdir()
+            else:
+                with destination.open("xb") as stream:
+                    stream.write(raw)
+        for relative, permissions, _ in reversed(entries):
+            (root / relative).chmod(permissions)
+
+        owner_name = "crash_case_lifecycle_" + sha256(str(root).encode("utf-8"))
+        values = dict(arguments)
+        item = root / "work-items" / "active" / values["slug"]
+        return {**values, "root": root, "item": item, "lifecycle": load_script(LIFECYCLE, owner_name)}
+
+    return create
+
+
+def test_archive_with_successor_crash_matrix(tmp_path: Path, capsys, prepared_transition) -> None:
     for boundary in (f"T{i}" for i in range(10)):
-        fixture = transition_fixture(tmp_path / boundary)
+        fixture = prepared_transition(tmp_path / boundary)
         with pytest.raises(fixture["lifecycle"].LifecycleError):
             run_transition(fixture, inject=boundary)
         receipt_at_boundary = fixture["item"] / "bug-dispositions-receipt.json"
